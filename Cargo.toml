@@ -13,7 +13,7 @@ publish = false
 nc-journal = { path = "crates/nc-journal" }
 nc-platform = { path = "crates/nc-platform" }
 nc-dav = { path = "crates/nc-dav" }
-rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 regex = "1.13.1"
 thiserror = "2.0.21"
 md-5 = "0.11.0"
