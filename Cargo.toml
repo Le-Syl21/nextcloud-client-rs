@@ -13,7 +13,7 @@ publish = false
 nc-journal = { path = "crates/nc-journal" }
 nc-platform = { path = "crates/nc-platform" }
 nc-dav = { path = "crates/nc-dav" }
-rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 regex = "1.13.1"
 thiserror = "2.0.21"
 md-5 = "0.11.0"
@@ -40,11 +40,13 @@ futures-util = "0.3.34"
 quick-xml = "0.42.0"
 base64 = "0.23.1"
 uuid = { version = "1.27.0", features = ["v4"] }
-jiff = "0.2.38"
+jiff = "1.0.3"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 env_logger = "0.11.11"
 rpassword = "7.5.4"
-trash = { version = "5.2.9", default-features = false, features = ["coinit_multithreaded"] }
+# trash 5.4 moved the Linux backend behind the `freedesktop` feature (on by default,
+# but default features are off here to keep only the COM mode we need on Windows).
+trash = { version = "5.4", default-features = false, features = ["coinit_multithreaded", "freedesktop"] }
 rustix = { version = "1.1.5", features = ["fs", "process", "system"] }
 nix = { version = "0.31.3", default-features = false, features = ["user"] }
 inotify = { version = "0.11.5", default-features = false }
@@ -63,7 +65,7 @@ windows-native-keyring-store = "1.1.0"
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

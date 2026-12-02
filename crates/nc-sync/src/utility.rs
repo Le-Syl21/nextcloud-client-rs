@@ -63,7 +63,7 @@ pub fn current_secs_since_epoch() -> i64 {
 /// `QDateTime::fromSecsSinceEpoch(t).toString("yyyy-MM-dd hhmmss")` in local time.
 fn local_conflict_timestamp(t: i64) -> String {
     let ts = jiff::Timestamp::from_second(t).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    ts.to_zoned(TimeZone::system())
+    ts.to_zoned_datetime(TimeZone::system())
         .strftime("%Y-%m-%d %H%M%S")
         .to_string()
 }
@@ -327,8 +327,8 @@ mod tests {
         let sec: u64 = 1000;
         let hour: u64 = 3600 * sec;
 
-        let current = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
-        let msecs_to = |later: jiff::Zoned| {
+        let current = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let msecs_to = |later: jiff::ZonedDateTime| {
             (later.timestamp().as_millisecond() - current.timestamp().as_millisecond()) as u64
         };
         let in_4y5m2d23h = || {
