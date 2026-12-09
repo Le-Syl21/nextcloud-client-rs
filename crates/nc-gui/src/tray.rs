@@ -63,26 +63,29 @@ impl Action {
     }
 }
 
+/// The `monoIcons` setting ("Use monochrome icons").
+static MONO: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+
 /// The icon flavour of the tray on this OS (`monoIcons` off: colours;
-/// macOS: a template image tinted by the menu bar).
+/// on: white glyphs, or on macOS a template image tinted by the menu bar).
 fn flavour() -> Flavour {
-    if cfg!(target_os = "macos") {
+    if !MONO.load(std::sync::atomic::Ordering::Relaxed) {
+        Flavour::Colored
+    } else if cfg!(target_os = "macos") {
         Flavour::Black
     } else {
-        Flavour::Colored
+        Flavour::White
     }
 }
 
-/// Shows `state` (a template image on macOS).
+/// Shows `state` (a template image on macOS with monochrome icons).
 fn set_icon(tray: &TrayIcon, state: StateIcon) -> tray_icon::Result<()> {
     #[cfg(target_os = "macos")]
-    {
-        tray.set_icon_templated(tray_icon(state))
+    if flavour() == Flavour::Black {
+        return tray.set_icon_templated(tray_icon(state));
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        tray.set_icon(tray_icon(state))
-    }
+    tray.set_icon(tray_icon(state))
 }
 
 /// The pixel size asked of the icons (the backends scale it).
@@ -265,6 +268,14 @@ impl Tray {
 
     /// Shows `state` and the menu of `model`. Returns when to call again
     /// for a throttled menu rebuild.
+    /// Switches between coloured and monochrome icons.
+    pub fn set_mono(&mut self, mono: bool) {
+        if MONO.swap(mono, std::sync::atomic::Ordering::Relaxed) != mono {
+            // redraw the icon on the next update
+            self.state = None;
+        }
+    }
+
     pub fn update(&mut self, state: TrayState, model: &Model) -> Option<Duration> {
         if self.state.as_ref().map(|s| s.icon) != Some(state.icon)
             && let Err(e) = set_icon(&self.icon, state.icon)

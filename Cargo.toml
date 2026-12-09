@@ -67,6 +67,7 @@ tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] 
 rust-i18n = "4.2.4"
 sys-locale = "0.3.2"
 opener = "0.9.0"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
 windows-registry = "0.101.0"
 nc-gui = { path = "crates/nc-gui" }

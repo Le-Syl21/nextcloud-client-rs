@@ -1,30 +1,42 @@
 // SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! The eframe application: the main window (status and settings pages),
+//! The eframe application: the main window (the settings dialog of the
+//! official client: a sidebar with the overview, one page per account,
+//! General, Advanced and Info), its dialogs (the account wizard, the folder
+//! wizard, the selective sync dialog, the ignore editors, confirmations),
 //! the tray, and the engine's events.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use nc_daemon::client::PendingResponse;
-use nc_daemon::control::Request;
+use nc_daemon::control::{Request, Secret, TransferLimit};
 use nc_daemon::sync_result::SyncStatus;
 use nc_daemon::tray_status::{StateIcon, TooltipStyle, sync_state_icon};
-use nc_daemon::ui_event::{AccountSnapshot, FolderSnapshot, Snapshot};
+use nc_daemon::ui_event::{AccountSnapshot, FolderSnapshot, ProgressPhase, Snapshot, UiEvent};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::autostart::Autostart;
+use crate::calls::{Call, Calls, Owner, error_of};
 use crate::engine::{Engine, Notice, Waker};
+use crate::folder_wizard::{self, FolderWizard};
 use crate::icons::{self, Flavour};
+use crate::ignore_editor::{self, IgnoreEditor};
 use crate::model::Model;
+use crate::selective::{self, Mode, Tree};
 use crate::theme::{self, Theme};
 use crate::tray::{Action, Tray};
+use crate::wizard::{self, Wizard};
 
 /// The key of [`Prefs`] in eframe's storage.
 const PREFS_KEY: &str = "nc-client-prefs";
+
+/// The project's home page (Info).
+pub const HOME_PAGE: &str = "https://github.com/Le-Syl21/nextcloud-client-rs";
 
 /// The window's own preferences (upstream has no such keys, so they stay
 /// out of `nextcloud.cfg`).
@@ -47,10 +59,47 @@ impl Default for Prefs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
     Status,
-    Settings,
+    Account(String),
+    General,
+    Advanced,
+    Info,
+}
+
+/// A question before a destructive request.
+pub struct Confirm {
+    pub title: String,
+    pub text: String,
+    pub button: String,
+    pub request: Request,
+}
+
+/// The selective sync dialog of one folder.
+pub struct Selective {
+    pub folder: String,
+    pub old: BTreeSet<String>,
+    pub tree: Option<Tree>,
+    pub remote: String,
+    pub error: Option<String>,
+}
+
+pub enum Dialog {
+    Wizard(Box<Wizard>),
+    FolderWizard(Box<FolderWizard>),
+    Selective(Box<Selective>),
+    Ignore(Box<IgnoreEditor>),
+}
+
+/// A big folder waiting for the user's decision
+/// (`newBigFolder`/`ExistingFolderNowBig`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BigFolder {
+    pub folder: String,
+    pub path: String,
+    pub external: bool,
+    pub existing: bool,
 }
 
 /// What the window needs besides the engine.
@@ -76,7 +125,7 @@ pub struct App {
     pub prefs: Prefs,
     autostart: Autostart,
     autostart_error: Option<String>,
-    pending_status: Option<PendingResponse>,
+    calls: Calls,
     /// Recompute the tray at this time (2 s after a sync is done).
     recompute_at: Option<Instant>,
     visible: bool,
@@ -85,6 +134,26 @@ pub struct App {
     config_file: String,
     textures: HashMap<StateIcon, egui::TextureHandle>,
     started: bool,
+    pub dialog: Option<Dialog>,
+    pub confirm: Option<Confirm>,
+    /// The last failed request.
+    pub banner: Option<String>,
+    /// The client-wide settings (`get-settings`), once read.
+    pub settings: Option<Value>,
+    /// The quota of the accounts: (used, available) bytes.
+    quotas: HashMap<String, (i64, i64)>,
+    /// Accounts that asked for new credentials.
+    needs_login: BTreeSet<String>,
+    pub big_folders: Vec<BigFolder>,
+    /// The folders whose files were all deleted on one side and restored.
+    restored: Vec<String>,
+    /// The answer of a folder picker running on its own thread.
+    picked: Option<mpsc::Receiver<Option<PathBuf>>>,
+    /// The wizard opens by itself once when there is no account.
+    wizard_offered: bool,
+    /// The connection settings being edited, per account:
+    /// (upload, download) in KB/s, 0 = no limit.
+    limits: HashMap<String, (u32, u32)>,
 }
 
 impl App {
@@ -115,8 +184,15 @@ impl App {
     /// model is given; it starts on its first [`Self::draw`].
     pub fn for_test(snapshot: Snapshot) -> Self {
         let (_tx, rx) = mpsc::channel();
-        let mut app = Self::with_parts(None, rx, Waker::default(), Model::new(snapshot), Prefs::default());
+        let mut app = Self::with_parts(
+            None,
+            rx,
+            Waker::default(),
+            Model::new(snapshot),
+            Prefs::default(),
+        );
         app.prefs.language = Some("en".to_owned());
+        app.wizard_offered = true;
         app
     }
 
@@ -142,7 +218,7 @@ impl App {
             prefs,
             autostart: Autostart::native(),
             autostart_error: None,
-            pending_status: None,
+            calls: Calls::default(),
             recompute_at: None,
             visible: true,
             quitting: false,
@@ -152,6 +228,17 @@ impl App {
             config_file: String::new(),
             textures: HashMap::new(),
             started: false,
+            dialog: None,
+            confirm: None,
+            banner: None,
+            settings: None,
+            quotas: HashMap::new(),
+            needs_login: BTreeSet::new(),
+            big_folders: Vec::new(),
+            restored: Vec::new(),
+            picked: None,
+            wizard_offered: false,
+            limits: HashMap::new(),
         }
     }
 
@@ -178,6 +265,7 @@ impl App {
         if let (Some(engine), Some(tx)) = (&self.engine, &self.notices_tx) {
             crate::engine::pump(engine.subscribe(), tx.clone(), self.waker.clone());
         }
+        self.call(Call::Settings, Request::GetSettings);
         self.refresh_tray();
     }
 
@@ -189,11 +277,16 @@ impl App {
         self.engine.as_ref().is_some_and(Engine::is_attached)
     }
 
-    fn request(&self, request: Request) {
+    /// Sends a request whose answer is handled by `call`'s owner.
+    fn call(&mut self, call: Call, request: Request) {
         if let Some(engine) = &self.engine {
-            // the answer shows up as events
-            drop(engine.request(request));
+            self.calls.push(call, engine.request(request));
         }
+    }
+
+    /// Sends a request whose answer only matters when it fails.
+    fn request(&mut self, request: Request) {
+        self.call(Call::Other, request);
     }
 
     fn show_window(&mut self, ctx: &egui::Context) {
@@ -209,19 +302,51 @@ impl App {
         }
     }
 
+    fn open_url(url: &str) {
+        if let Err(e) = opener::open_browser(url) {
+            log::warn!(target: "nextcloud.gui", "cannot open {url}: {e}");
+        }
+    }
+
+    /// Local folders already synchronized.
+    fn used_folders(&self) -> Vec<String> {
+        self.model
+            .snapshot
+            .folders
+            .iter()
+            .map(|f| f.local_path.clone())
+            .collect()
+    }
+
+    pub fn open_wizard(&mut self) {
+        if !matches!(self.dialog, Some(Dialog::Wizard(_))) {
+            self.dialog = Some(Dialog::Wizard(Box::new(Wizard::new(self.used_folders()))));
+        }
+    }
+
+    fn open_reauth(&mut self, account: &str) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(a) = self.model.account(account) else {
+            return;
+        };
+        let (w, start) = Wizard::reauth(account, &a.url);
+        self.dialog = Some(Dialog::Wizard(Box::new(w)));
+        self.wizard_out(vec![start]);
+    }
+
     fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Open => {
-                self.page = Page::Status;
                 self.show_window(ctx);
             }
-            // The wizard comes with P5: the status page says what to do.
             Action::AddAccount => {
-                self.page = Page::Status;
+                self.open_wizard();
                 self.show_window(ctx);
             }
             Action::Settings => {
-                self.page = Page::Settings;
+                self.page = Page::General;
                 self.show_window(ctx);
             }
             Action::PauseAll => self.request(Request::Pause { folder: None }),
@@ -231,7 +356,13 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::OpenFolder(alias) => {
-                if let Some(f) = self.model.snapshot.folders.iter().find(|f| f.alias == alias) {
+                if let Some(f) = self
+                    .model
+                    .snapshot
+                    .folders
+                    .iter()
+                    .find(|f| f.alias == alias)
+                {
                     Self::open_path(&f.local_path);
                 }
             }
@@ -243,21 +374,73 @@ impl App {
         }
     }
 
-    /// Takes in the engine's notices and the tray's actions.
+    /// The events the dialogs and prompts care about (the model takes the
+    /// rest).
+    fn on_event(&mut self, ctx: &egui::Context, e: &UiEvent) {
+        let home = PathBuf::from(&self.home);
+        match e {
+            UiEvent::LoginFinished {
+                login,
+                account,
+                error,
+            } => {
+                if let Some(Dialog::Wizard(w)) = &mut self.dialog {
+                    let out =
+                        w.on_login_finished(*login, account.as_deref(), error.as_deref(), &home);
+                    self.wizard_out(out);
+                }
+            }
+            UiEvent::CredentialsNeeded { account } => {
+                if self.needs_login.insert(account.clone()) {
+                    self.open_reauth(account);
+                    self.show_window(ctx);
+                }
+            }
+            UiEvent::AccountStateChanged { account } if account.connected => {
+                self.needs_login.remove(&account.id);
+            }
+            UiEvent::NewBigFolder {
+                folder,
+                path,
+                external,
+            } => self.add_big_folder(folder, path, *external, false),
+            UiEvent::ExistingFolderNowBig { folder, path } => {
+                self.add_big_folder(folder, path, false, true)
+            }
+            UiEvent::AllFilesDeletedRestored { folder } if !self.restored.contains(folder) => {
+                self.restored.push(folder.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn add_big_folder(&mut self, folder: &str, path: &str, external: bool, existing: bool) {
+        let b = BigFolder {
+            folder: folder.to_owned(),
+            path: path.to_owned(),
+            external,
+            existing,
+        };
+        if !self.big_folders.contains(&b) {
+            self.big_folders.push(b);
+        }
+    }
+
+    /// Takes in the engine's notices, the answers and the tray's actions.
     fn drain(&mut self, ctx: &egui::Context) {
         let mut changed = false;
         while let Ok(n) = self.notices.try_recv() {
             match n {
                 Notice::Show => self.show_window(ctx),
                 Notice::Ui(e) => {
+                    self.on_event(ctx, &e);
                     let a = self.model.apply(*e);
                     changed |= a.changed;
                     if a.done {
                         self.recompute_at = Some(Instant::now() + Duration::from_secs(2));
                     }
-                    if a.resync && self.pending_status.is_none() {
-                        self.pending_status =
-                            self.engine.as_ref().map(|e| e.request(Request::Status));
+                    if a.resync && !self.calls.waiting(&Call::Status) {
+                        self.call(Call::Status, Request::Status);
                     }
                 }
                 Notice::Closed => {
@@ -266,21 +449,24 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &mut self.pending_status {
+        for (call, v) in self.calls.poll() {
+            changed |= self.answer(call, v);
+        }
+        if !self.calls.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some(rx) = &self.picked {
             match rx.try_recv() {
-                Ok(r) => {
-                    if let Some(s) = Snapshot::from_response(&r) {
-                        self.model.snapshot = s;
-                        changed = true;
+                Ok(p) => {
+                    self.picked = None;
+                    if let Some(p) = p {
+                        self.folder_picked(p);
                     }
-                    self.pending_status = None;
                 }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(100));
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
                 }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    self.pending_status = None;
-                }
+                Err(mpsc::TryRecvError::Disconnected) => self.picked = None,
             }
         }
         while let Ok(a) = self.actions.try_recv() {
@@ -293,6 +479,12 @@ impl App {
         if let Some(t) = self.recompute_at {
             ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
+        if !self.wizard_offered && self.visible && self.model.snapshot.accounts.is_empty() {
+            self.wizard_offered = true;
+            if !self.is_attached() {
+                self.open_wizard();
+            }
+        }
         if changed {
             self.refresh_tray();
         }
@@ -304,6 +496,259 @@ impl App {
             )
         {
             ctx.request_repaint_after(after);
+        }
+    }
+
+    /// Handles an answer; true when the model changed.
+    fn answer(&mut self, call: Call, v: Value) -> bool {
+        let home = PathBuf::from(&self.home);
+        match call {
+            Call::Status => {
+                if let Some(s) = Snapshot::from_response(&v) {
+                    self.model.snapshot = s;
+                    return true;
+                }
+            }
+            Call::Settings => {
+                if v["ok"] == true {
+                    if let Some(tray) = &mut self.tray {
+                        tray.set_mono(v["monoIcons"] == true);
+                    }
+                    self.settings = Some(v);
+                    return true;
+                }
+            }
+            Call::StartLogin => {
+                if let Some(Dialog::Wizard(w)) = &mut self.dialog {
+                    let out = w.on_login_started(&v);
+                    self.wizard_out(out);
+                }
+            }
+            Call::AddAccount => {
+                if let Some(Dialog::Wizard(w)) = &mut self.dialog {
+                    let out = w.on_account_added(&v, &home);
+                    self.wizard_out(out);
+                }
+            }
+            Call::ListRemote(owner, path) => {
+                let tree = match (&mut self.dialog, owner) {
+                    (Some(Dialog::Wizard(w)), Owner::Wizard) => w.tree.as_mut(),
+                    (Some(Dialog::FolderWizard(w)), Owner::FolderWizard) => {
+                        if w.page == folder_wizard::Page::Selective
+                            && w.selective
+                                .as_ref()
+                                .is_some_and(|t| t.nodes.contains_key(&path))
+                        {
+                            w.selective.as_mut()
+                        } else {
+                            Some(&mut w.remote)
+                        }
+                    }
+                    (Some(Dialog::Selective(s)), Owner::Selective) => s.tree.as_mut(),
+                    _ => None,
+                };
+                if let Some(t) = tree {
+                    t.loaded(&path, &v);
+                }
+            }
+            Call::CreateRemoteFolder => {
+                if let Some(Dialog::FolderWizard(w)) = &mut self.dialog {
+                    let out = w.on_created(&v);
+                    self.folder_wizard_out(out);
+                }
+            }
+            Call::AddFolder(exclude) => {
+                if v["ok"] == true
+                    && !exclude.is_empty()
+                    && let Some(folder) = v["folder"].as_str()
+                {
+                    self.request(Request::SelectiveSync {
+                        folder: folder.to_owned(),
+                        exclude: exclude.clone(),
+                        include: Vec::new(),
+                    });
+                }
+                match &mut self.dialog {
+                    Some(Dialog::Wizard(w)) => {
+                        let out = w.on_folder_added(&v);
+                        if v["ok"] == true && !self.autostart.enabled() {
+                            // the wizard turns autostart on (upstream)
+                            let _ = self.autostart.set_enabled(true);
+                        }
+                        self.wizard_out(out);
+                    }
+                    Some(Dialog::FolderWizard(w)) => {
+                        let out = w.on_added(&v);
+                        self.folder_wizard_out(out);
+                    }
+                    _ => {
+                        if let Some(e) = error_of(&v) {
+                            self.banner = Some(e);
+                        }
+                    }
+                }
+            }
+            Call::Blacklist(folder) => {
+                if let Some(Dialog::Selective(s)) = &mut self.dialog
+                    && s.folder == folder
+                {
+                    match error_of(&v) {
+                        Some(e) => s.error = Some(e),
+                        None => {
+                            let old: BTreeSet<String> = v["blacklist"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|x| x.as_str())
+                                .map(selective::normalize)
+                                .collect();
+                            s.tree = Some(Tree::new(&s.remote, Mode::Check, old.clone()));
+                            s.old = old;
+                        }
+                    }
+                }
+            }
+            Call::Quota(account) => {
+                if let (Some(u), Some(a)) =
+                    (v["quota_used"].as_i64(), v["quota_available"].as_i64())
+                {
+                    self.quotas.insert(account, (u, a));
+                }
+            }
+            Call::Other => {
+                if let Some(e) = error_of(&v) {
+                    self.banner = Some(e);
+                }
+            }
+        }
+        false
+    }
+
+    fn pick_folder(&mut self) {
+        if self.picked.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
+        let start = PathBuf::from(&self.home);
+        std::thread::spawn(move || {
+            let p = rfd::FileDialog::new().set_directory(start).pick_folder();
+            let _ = tx.send(p);
+            waker.wake();
+        });
+        self.picked = Some(rx);
+    }
+
+    fn folder_picked(&mut self, p: PathBuf) {
+        let s = p.to_string_lossy().into_owned();
+        match &mut self.dialog {
+            Some(Dialog::Wizard(w)) => w.local = s,
+            Some(Dialog::FolderWizard(w)) => w.local = s,
+            _ => {}
+        }
+    }
+
+    fn wizard_out(&mut self, out: Vec<wizard::Out>) {
+        for o in out {
+            match o {
+                wizard::Out::StartLogin(server_url) => {
+                    self.call(Call::StartLogin, Request::StartLogin { server_url })
+                }
+                wizard::Out::CancelLogin(login) => self.request(Request::CancelLogin { login }),
+                wizard::Out::AddAccount {
+                    server,
+                    user,
+                    password,
+                } => self.call(
+                    Call::AddAccount,
+                    Request::AddAccount {
+                        server_url: server,
+                        login_name: user,
+                        app_password: Secret(password),
+                    },
+                ),
+                wizard::Out::ListRemote(path) => {
+                    let account = match &self.dialog {
+                        Some(Dialog::Wizard(w)) => match &w.step {
+                            wizard::Step::SyncOptions { account } => account.clone(),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    self.call(
+                        Call::ListRemote(Owner::Wizard, path.clone()),
+                        Request::ListRemote { account, path },
+                    );
+                }
+                wizard::Out::AddFolder {
+                    account,
+                    local,
+                    exclude,
+                } => self.call(
+                    Call::AddFolder(exclude),
+                    Request::AddFolder {
+                        local_path: local,
+                        remote_path: "/".to_owned(),
+                        account: Some(account),
+                    },
+                ),
+                wizard::Out::OpenUrl(u) => Self::open_url(&u),
+                wizard::Out::CopyText(text) => {
+                    if let Some(ctx) = self.waker.context() {
+                        ctx.copy_text(text);
+                    }
+                }
+                wizard::Out::PickFolder => self.pick_folder(),
+                wizard::Out::SignIn(account) => {
+                    self.needs_login.remove(&account);
+                    self.request(Request::SignIn { account });
+                }
+                wizard::Out::Close(account) => {
+                    self.dialog = None;
+                    if let Some(a) = account {
+                        self.page = Page::Account(a);
+                    }
+                }
+            }
+        }
+    }
+
+    fn folder_wizard_out(&mut self, out: Vec<folder_wizard::Out>) {
+        let account = match &self.dialog {
+            Some(Dialog::FolderWizard(w)) => w.account.clone(),
+            _ => return,
+        };
+        for o in out {
+            match o {
+                folder_wizard::Out::ListRemote(path) => self.call(
+                    Call::ListRemote(Owner::FolderWizard, path.clone()),
+                    Request::ListRemote {
+                        account: account.clone(),
+                        path,
+                    },
+                ),
+                folder_wizard::Out::CreateRemoteFolder(path) => self.call(
+                    Call::CreateRemoteFolder,
+                    Request::CreateRemoteFolder {
+                        account: account.clone(),
+                        path,
+                    },
+                ),
+                folder_wizard::Out::PickFolder => self.pick_folder(),
+                folder_wizard::Out::AddFolder {
+                    local,
+                    remote,
+                    exclude,
+                } => self.call(
+                    Call::AddFolder(exclude),
+                    Request::AddFolder {
+                        local_path: local,
+                        remote_path: remote,
+                        account: Some(account.clone()),
+                    },
+                ),
+                folder_wizard::Out::Close => self.dialog = None,
+            }
         }
     }
 
@@ -334,6 +779,56 @@ impl App {
         ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(18.0, 18.0)));
     }
 
+    fn account_icon(&self, account: &AccountSnapshot) -> StateIcon {
+        if !account.connected || account.signed_out {
+            return StateIcon::Offline;
+        }
+        let folders: Vec<&FolderSnapshot> = self.model.folders_of(&account.id).collect();
+        if folders.iter().any(|f| f.syncing) {
+            StateIcon::Sync
+        } else if !folders.is_empty() && folders.iter().all(|f| f.paused) {
+            StateIcon::Pause
+        } else if folders
+            .iter()
+            .any(|f| matches!(f.status, SyncStatus::Error | SyncStatus::SetupError))
+        {
+            StateIcon::Error
+        } else if folders
+            .iter()
+            .any(|f| f.unresolved_conflicts || f.status == SyncStatus::Problem)
+        {
+            StateIcon::Warning
+        } else {
+            StateIcon::Ok
+        }
+    }
+
+    // ----- pages -----
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.selectable_value(&mut self.page, Page::Status, t!("page_status"));
+        ui.separator();
+        let accounts = self.model.snapshot.accounts.clone();
+        for a in &accounts {
+            let icon = self.account_icon(a);
+            ui.horizontal(|ui| {
+                self.state_icon(ui, icon);
+                let page = Page::Account(a.id.clone());
+                let label = crate::tray::elide_middle(&a.display_name, 22);
+                ui.selectable_value(&mut self.page, page, label)
+                    .on_hover_text(format!("{} ({})", a.display_name, a.url));
+            });
+        }
+        if ui.button(t!("page_add_account")).clicked() {
+            self.open_wizard();
+        }
+        ui.separator();
+        ui.selectable_value(&mut self.page, Page::General, t!("page_general"));
+        ui.selectable_value(&mut self.page, Page::Advanced, t!("page_advanced"));
+        ui.selectable_value(&mut self.page, Page::Info, t!("page_info"));
+    }
+
     fn status_page(&mut self, ui: &mut egui::Ui) {
         if self.model.disconnected {
             ui.colored_label(ui.visuals().error_fg_color, t!("status_disconnected"));
@@ -346,49 +841,76 @@ impl App {
         if self.model.snapshot.accounts.is_empty() {
             ui.heading(t!("status_no_account"));
             ui.add_space(4.0);
-            ui.label(t!("status_no_account_hint"));
+            if ui.button(t!("page_add_account")).clicked() {
+                self.open_wizard();
+            }
             return;
         }
         let accounts = self.model.snapshot.accounts.clone();
         for account in &accounts {
-            self.account_section(ui, account);
+            let icon = self.account_icon(account);
+            ui.horizontal(|ui| {
+                self.state_icon(ui, icon);
+                if ui
+                    .link(egui::RichText::new(&account.display_name).heading())
+                    .clicked()
+                {
+                    self.page = Page::Account(account.id.clone());
+                }
+            });
+            ui.label(self.connection_label(account));
+            let folders: Vec<FolderSnapshot> =
+                self.model.folders_of(&account.id).cloned().collect();
+            if folders.is_empty() {
+                ui.label(t!("status_no_folders"));
+            }
+            for f in &folders {
+                ui.separator();
+                self.folder_row(ui, f, false);
+            }
             ui.add_space(12.0);
         }
     }
 
-    fn account_section(&mut self, ui: &mut egui::Ui, account: &AccountSnapshot) {
-        let icon = if !account.connected || account.signed_out {
-            StateIcon::Offline
-        } else {
-            StateIcon::Ok
-        };
-        ui.horizontal(|ui| {
-            self.state_icon(ui, icon);
-            ui.heading(&account.display_name);
-        });
-        let state = if account.signed_out {
-            t!("account_signed_out").into_owned()
-        } else if account.connected {
-            t!("account_connected").into_owned()
-        } else {
-            account.state_string.clone()
-        };
-        ui.label(format!("{} — {state}", account.url));
-        for e in &account.errors {
-            ui.colored_label(ui.visuals().warn_fg_color, e);
+    /// The account page's connection label
+    /// (`AccountSettings::slotAccountStateChanged`).
+    fn connection_label(&self, a: &AccountSnapshot) -> String {
+        let server = &a.url;
+        if a.signed_out {
+            return t!("account_signed_out").into_owned();
         }
-        let folders: Vec<FolderSnapshot> = self.model.folders_of(&account.id).cloned().collect();
-        if folders.is_empty() {
-            ui.label(t!("status_no_folders"));
+        if a.connected {
+            let mut s = t!("account_connected_as", server = server, user = a.user).into_owned();
+            if let Some((used, avail)) = self.quotas.get(&a.id)
+                && *avail >= 0
+            {
+                s.push(' ');
+                s.push_str(&t!(
+                    "account_quota",
+                    used = selective::human_size(*used),
+                    total = selective::human_size(used + avail)
+                ));
+            }
+            return s;
         }
-        for f in &folders {
-            ui.separator();
-            self.folder_row(ui, f);
+        if self.needs_login.contains(&a.id) {
+            return t!("account_reauth_needed", server = server).into_owned();
         }
+        let mut s = t!(
+            "account_not_connected",
+            server = server,
+            state = a.state_string
+        )
+        .into_owned();
+        for e in &a.errors {
+            s.push_str("\n• ");
+            s.push_str(e);
+        }
+        s
     }
 
-    fn folder_row(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot) {
-        let icon = if f.paused {
+    fn folder_icon(f: &FolderSnapshot) -> StateIcon {
+        if f.paused {
             StateIcon::Pause
         } else if f.syncing {
             StateIcon::Sync
@@ -396,7 +918,11 @@ impl App {
             StateIcon::Warning
         } else {
             sync_state_icon(f.status)
-        };
+        }
+    }
+
+    fn folder_row(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot, full: bool) {
+        let icon = Self::folder_icon(f);
         ui.horizontal(|ui| {
             self.state_icon(ui, icon);
             ui.strong(nc_daemon::tray_status::short_gui_local_path(
@@ -404,6 +930,13 @@ impl App {
                 &self.home,
             ));
             ui.weak(&f.remote_path);
+            if full {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("…", |ui| self.folder_menu(ui, f))
+                        .response
+                        .on_hover_text(t!("folder_menu"));
+                });
+            }
         });
         // the folder's line of the tray tooltip (upstream's wording)
         let mut status = nc_daemon::tray_status::tray_tooltip_status_string(
@@ -416,33 +949,401 @@ impl App {
             status = f.status_string.clone();
         }
         ui.label(status);
+        if f.syncing
+            && let Some(p) = &f.progress
+            && p.status == ProgressPhase::Propagation
+            && p.total_size > 0
+        {
+            let frac = p.completed_size as f32 / p.total_size as f32;
+            ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).text(t!(
+                "folder_progress_files",
+                done = selective::human_size(p.completed_size),
+                total = selective::human_size(p.total_size),
+                file = p.current_file.max(p.completed_files),
+                files = p.total_files
+            )));
+        }
+        if f.unresolved_conflicts {
+            ui.colored_label(ui.visuals().warn_fg_color, t!("folder_conflicts"));
+        }
         for e in &f.errors {
             ui.colored_label(ui.visuals().warn_fg_color, e);
         }
-        ui.horizontal(|ui| {
-            let folder = Some(f.alias.clone());
-            if f.paused {
-                if ui.button(t!("folder_resume")).clicked() {
-                    self.request(Request::Resume { folder });
-                }
-            } else if ui.button(t!("folder_pause")).clicked() {
-                self.request(Request::Pause { folder });
+        if !full {
+            ui.horizontal(|ui| self.folder_buttons(ui, f));
+        }
+    }
+
+    fn folder_buttons(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot) {
+        let folder = Some(f.alias.clone());
+        if f.paused {
+            if ui.button(t!("folder_resume")).clicked() {
+                self.request(Request::Resume { folder });
             }
-            if ui
-                .add_enabled(!f.paused, egui::Button::new(t!("folder_sync_now")))
-                .clicked()
-            {
-                self.request(Request::SyncNow {
-                    folder: Some(f.alias.clone()),
+        } else if ui.button(t!("folder_pause")).clicked() {
+            self.request(Request::Pause { folder });
+        }
+        if ui
+            .add_enabled(!f.paused, egui::Button::new(t!("folder_sync_now")))
+            .clicked()
+        {
+            self.request(Request::SyncNow {
+                folder: Some(f.alias.clone()),
+            });
+        }
+        if ui.button(t!("folder_open")).clicked() {
+            Self::open_path(&f.local_path);
+        }
+    }
+
+    /// The root folder's context menu
+    /// (`AccountSettings::slotCustomContextMenuRequested`).
+    fn folder_menu(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot) {
+        if ui.button(t!("folder_open")).clicked() {
+            Self::open_path(&f.local_path);
+            ui.close();
+        }
+        if ui.button(t!("folder_edit_ignored")).clicked() {
+            let path = Path::new(&f.local_path).join(".sync-exclude.lst");
+            self.dialog = Some(Dialog::Ignore(Box::new(IgnoreEditor::open(path, false))));
+            ui.close();
+        }
+        if ui.button(t!("folder_choose_what")).clicked() {
+            self.open_selective(f);
+            ui.close();
+        }
+        let label = if f.syncing {
+            t!("folder_restart_sync")
+        } else {
+            t!("folder_force_sync")
+        };
+        if ui
+            .add_enabled(!f.paused, egui::Button::new(label))
+            .clicked()
+        {
+            self.request(Request::SyncNow {
+                folder: Some(f.alias.clone()),
+            });
+            ui.close();
+        }
+        let folder = Some(f.alias.clone());
+        if f.paused {
+            if ui.button(t!("folder_resume_sync")).clicked() {
+                self.request(Request::Resume { folder });
+                ui.close();
+            }
+        } else if ui.button(t!("folder_pause_sync")).clicked() {
+            self.request(Request::Pause { folder });
+            ui.close();
+        }
+        if ui.button(t!("folder_remove")).clicked() {
+            self.confirm = Some(Confirm {
+                title: t!("folder_remove_title").into_owned(),
+                text: t!("folder_remove_text", path = f.local_path).into_owned(),
+                button: t!("folder_remove_button").into_owned(),
+                request: Request::RemoveFolder {
+                    folder: f.alias.clone(),
+                    force: false,
+                },
+            });
+            ui.close();
+        }
+    }
+
+    fn open_selective(&mut self, f: &FolderSnapshot) {
+        self.dialog = Some(Dialog::Selective(Box::new(Selective {
+            folder: f.alias.clone(),
+            old: BTreeSet::new(),
+            tree: None,
+            remote: f.remote_path.clone(),
+            error: None,
+        })));
+        self.call(
+            Call::Blacklist(f.alias.clone()),
+            Request::SelectiveSync {
+                folder: f.alias.clone(),
+                exclude: Vec::new(),
+                include: Vec::new(),
+            },
+        );
+    }
+
+    fn account_page(&mut self, ui: &mut egui::Ui, id: &str) {
+        let Some(account) = self.model.account(id).cloned() else {
+            self.page = Page::Status;
+            return;
+        };
+        if account.connected
+            && !self.quotas.contains_key(id)
+            && !self.calls.waiting(&Call::Quota(id.to_owned()))
+        {
+            self.call(
+                Call::Quota(id.to_owned()),
+                Request::ListRemote {
+                    account: id.to_owned(),
+                    path: "/".to_owned(),
+                },
+            );
+        }
+        let icon = self.account_icon(&account);
+        ui.horizontal(|ui| {
+            self.state_icon(ui, icon);
+            ui.heading(&account.display_name);
+        });
+        ui.label(self.connection_label(&account));
+        if !account.server_version.is_empty() {
+            ui.weak(t!(
+                "account_server_version",
+                version = account.server_version
+            ));
+        }
+        ui.add_space(8.0);
+
+        // big folders waiting for a decision
+        let big: Vec<BigFolder> = self
+            .big_folders
+            .iter()
+            .filter(|b| {
+                self.model
+                    .snapshot
+                    .folders
+                    .iter()
+                    .any(|f| f.alias == b.folder && f.account == id)
+            })
+            .cloned()
+            .collect();
+        for b in &big {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let text = if b.existing {
+                    t!("big_folder_existing", path = b.path)
+                } else if b.external {
+                    t!("big_folder_external", path = b.path)
+                } else {
+                    t!("big_folder_new", path = b.path)
+                };
+                ui.label(text);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("big_folder_sync")).clicked() {
+                        self.request(Request::SelectiveSync {
+                            folder: b.folder.clone(),
+                            exclude: Vec::new(),
+                            include: vec![b.path.clone()],
+                        });
+                        self.big_folders.retain(|x| x != b);
+                    }
+                    if ui.button(t!("big_folder_skip")).clicked() {
+                        self.request(Request::SelectiveSync {
+                            folder: b.folder.clone(),
+                            exclude: vec![b.path.clone()],
+                            include: Vec::new(),
+                        });
+                        self.big_folders.retain(|x| x != b);
+                    }
+                });
+            });
+        }
+
+        let folders: Vec<FolderSnapshot> = self.model.folders_of(id).cloned().collect();
+        for f in &folders {
+            if let Some(i) = self.restored.iter().position(|r| *r == f.alias) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(t!("all_files_restored", path = f.local_path));
+                    if ui.button(t!("dismiss")).clicked() {
+                        self.restored.remove(i);
+                    }
                 });
             }
-            if ui.button(t!("folder_open")).clicked() {
-                Self::open_path(&f.local_path);
+        }
+        if folders.is_empty() {
+            ui.label(t!("status_no_folders"));
+        }
+        for f in &folders {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.folder_row(ui, f, true);
+            });
+        }
+        ui.add_space(4.0);
+        if ui
+            .add_enabled(
+                account.connected,
+                egui::Button::new(t!("account_add_folder")),
+            )
+            .clicked()
+        {
+            let synced = folders.iter().map(|f| f.remote_path.clone()).collect();
+            self.dialog = Some(Dialog::FolderWizard(Box::new(FolderWizard::new(
+                id, synced,
+            ))));
+        }
+
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new(t!("account_connection_settings"))
+            .id_salt(("connection", id))
+            .show(ui, |ui| self.connection_settings(ui, id));
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let attached = self.is_attached();
+            if account.signed_out || self.needs_login.contains(id) {
+                if ui.button(t!("account_log_in")).clicked() {
+                    if self.needs_login.contains(id) {
+                        self.open_reauth(id);
+                    } else {
+                        self.request(Request::SignIn {
+                            account: id.to_owned(),
+                        });
+                    }
+                }
+            } else if attached {
+                // D10: a daemon could only come back through a new login
+                let all_paused = folders.iter().all(|f| f.paused);
+                if !folders.is_empty() && !all_paused && ui.button(t!("folder_pause")).clicked() {
+                    for f in &folders {
+                        self.request(Request::Pause {
+                            folder: Some(f.alias.clone()),
+                        });
+                    }
+                }
+                if ui.button(t!("account_log_out_ellipsis")).clicked() {
+                    self.confirm = Some(Confirm {
+                        title: t!("account_log_out").into_owned(),
+                        text: t!("account_log_out_attached").into_owned(),
+                        button: t!("account_log_out").into_owned(),
+                        request: Request::SignOut {
+                            account: id.to_owned(),
+                        },
+                    });
+                }
+            } else if ui.button(t!("account_log_out")).clicked() {
+                self.request(Request::SignOut {
+                    account: id.to_owned(),
+                });
+            }
+            if ui.button(t!("account_remove")).clicked() {
+                self.confirm = Some(Confirm {
+                    title: t!("account_remove_title").into_owned(),
+                    text: t!("account_remove_text", account = account.display_name).into_owned(),
+                    button: t!("account_remove_button").into_owned(),
+                    request: Request::RemoveAccount {
+                        account: id.to_owned(),
+                        force: true,
+                    },
+                });
             }
         });
     }
 
-    fn settings_page(&mut self, ui: &mut egui::Ui) {
+    /// The bandwidth limits of an account ("Connection settings",
+    /// `NetworkSettings` per account), read from the configuration file.
+    fn connection_settings(&mut self, ui: &mut egui::Ui, id: &str) {
+        if !self.limits.contains_key(id) {
+            let current = nc_daemon::settings::Settings::load(&self.config_file)
+                .ok()
+                .and_then(|s| nc_daemon::account_config::load_account(&s, id))
+                .map(|a| {
+                    let of = |manual: bool, kbps: i64| {
+                        if manual {
+                            kbps.clamp(1, i64::from(u32::MAX)) as u32
+                        } else {
+                            0
+                        }
+                    };
+                    let manual = nc_daemon::account_config::LimitSetting::ManualLimit;
+                    (
+                        of(a.upload_limit_setting == manual, a.upload_limit),
+                        of(a.download_limit_setting == manual, a.download_limit),
+                    )
+                })
+                .unwrap_or((0, 0));
+            self.limits.insert(id.to_owned(), current);
+        }
+        let Some((mut up, mut down)) = self.limits.get(id).copied() else {
+            return;
+        };
+        let before = (up, down);
+        let row = |ui: &mut egui::Ui, label: String, v: &mut u32| {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let mut limited = *v > 0;
+                if ui.checkbox(&mut limited, t!("limit_to")).changed() {
+                    *v = if limited { 100 } else { 0 };
+                }
+                if limited {
+                    ui.add(egui::DragValue::new(v).range(1..=1_000_000).suffix(" KB/s"));
+                } else {
+                    ui.weak(t!("limit_none"));
+                }
+            });
+        };
+        row(ui, t!("limit_upload").into_owned(), &mut up);
+        row(ui, t!("limit_download").into_owned(), &mut down);
+        ui.weak(t!("proxy_hint"));
+        if (up, down) != before {
+            self.limits.insert(id.to_owned(), (up, down));
+            let limit = |v: u32| TransferLimit {
+                manual: v > 0,
+                kbps: v.max(1),
+            };
+            self.request(Request::SetNetworkLimits {
+                account: id.to_owned(),
+                upload: Some(limit(up)),
+                download: Some(limit(down)),
+            });
+        }
+    }
+
+    /// A boolean of the client-wide settings, written at once.
+    fn setting_checkbox(&mut self, ui: &mut egui::Ui, key: &str, label: String) -> bool {
+        let Some(s) = &mut self.settings else {
+            return false;
+        };
+        let mut v = s[key] == true;
+        if ui.checkbox(&mut v, label).changed() {
+            s[key] = Value::Bool(v);
+            let mut values = serde_json::Map::new();
+            values.insert(key.to_owned(), Value::Bool(v));
+            self.request(Request::SetSettings { values });
+            return true;
+        }
+        false
+    }
+
+    /// An integer of the client-wide settings, written once edited.
+    fn setting_number(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        scale: i64,
+        range: std::ops::RangeInclusive<i64>,
+        suffix: &str,
+        enabled: bool,
+    ) -> egui::Response {
+        let mut written = None;
+        let r = {
+            let s = self.settings.get_or_insert_with(|| json!({}));
+            let mut v = s[key].as_i64().unwrap_or(0) / scale;
+            let r = ui.add_enabled(
+                enabled,
+                egui::DragValue::new(&mut v).range(range).suffix(suffix),
+            );
+            if r.changed() {
+                s[key] = json!(v * scale);
+            }
+            if r.drag_stopped() || r.lost_focus() {
+                written = Some(v * scale);
+            }
+            r
+        };
+        if let Some(v) = written {
+            let mut values = serde_json::Map::new();
+            values.insert(key.to_owned(), json!(v));
+            self.request(Request::SetSettings { values });
+        }
+        r
+    }
+
+    fn general_page(&mut self, ui: &mut egui::Ui) {
         let before = self.prefs.clone();
         ui.heading(t!("settings_appearance"));
         egui::Grid::new("appearance")
@@ -507,13 +1408,26 @@ impl App {
             theme::apply(ui.ctx(), self.prefs.theme, self.prefs.zoom);
             self.refresh_tray();
         }
+        if self.setting_checkbox(ui, "monoIcons", t!("settings_mono_icons").into_owned()) {
+            let mono = self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s["monoIcons"] == true);
+            if let Some(tray) = &mut self.tray {
+                tray.set_mono(mono);
+            }
+            self.refresh_tray();
+        }
 
         ui.add_space(16.0);
         ui.heading(t!("settings_general"));
         let system = self.autostart.system_enabled();
         let mut on = system || self.autostart.enabled();
         let r = ui
-            .add_enabled(!system, egui::Checkbox::new(&mut on, t!("settings_autostart")))
+            .add_enabled(
+                !system,
+                egui::Checkbox::new(&mut on, t!("settings_autostart")),
+            )
             .on_disabled_hover_text(t!("settings_autostart_system"));
         if r.changed() {
             self.autostart_error = self
@@ -521,10 +1435,47 @@ impl App {
                 .set_enabled(on)
                 .err()
                 .map(|e| t!("settings_autostart_error", error = e.to_string()).into_owned());
+            if self.autostart_error.is_none() {
+                let mut values = serde_json::Map::new();
+                values.insert("launchOnSystemStartup".to_owned(), Value::Bool(on));
+                self.request(Request::SetSettings { values });
+            }
         }
         if let Some(e) = &self.autostart_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+
+        ui.add_space(16.0);
+        ui.heading(t!("settings_notifications"));
+        self.setting_checkbox(
+            ui,
+            "optionalServerNotifications",
+            t!("settings_server_notifications").into_owned(),
+        );
+        let server = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s["optionalServerNotifications"] == true);
+        ui.add_enabled_ui(server, |ui| {
+            ui.indent("server-notifications", |ui| {
+                self.setting_checkbox(
+                    ui,
+                    "showChatNotifications",
+                    t!("settings_chat_notifications").into_owned(),
+                );
+                self.setting_checkbox(
+                    ui,
+                    "showCallNotifications",
+                    t!("settings_call_notifications").into_owned(),
+                );
+                self.setting_checkbox(
+                    ui,
+                    "showQuotaWarningNotifications",
+                    t!("settings_quota_notifications").into_owned(),
+                );
+            });
+        });
+
         ui.add_space(8.0);
         if self.tray.is_some() {
             ui.label(t!("settings_close_to_tray"));
@@ -540,23 +1491,255 @@ impl App {
         }
     }
 
+    fn advanced_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading(t!("page_advanced"));
+        if self.settings.is_none() {
+            ui.spinner();
+            return;
+        }
+        let limit_on = |s: &Option<Value>| {
+            s.as_ref()
+                .is_some_and(|s| s["useNewBigFolderSizeLimit"] == true)
+        };
+        ui.horizontal(|ui| {
+            self.setting_checkbox(
+                ui,
+                "useNewBigFolderSizeLimit",
+                t!("advanced_big_folder").into_owned(),
+            );
+            let on = limit_on(&self.settings);
+            self.setting_number(ui, "newBigFolderSizeLimit", 1, 0..=999_999, " MB", on);
+        });
+        let on = limit_on(&self.settings);
+        ui.add_enabled_ui(on, |ui| {
+            ui.indent("existing-big", |ui| {
+                self.setting_checkbox(
+                    ui,
+                    "notifyExistingFoldersOverLimit",
+                    t!("advanced_notify_existing").into_owned(),
+                );
+                self.setting_checkbox(
+                    ui,
+                    "stopSyncingExistingFoldersOverLimit",
+                    t!("advanced_stop_existing").into_owned(),
+                );
+            });
+        });
+        self.setting_checkbox(
+            ui,
+            "confirmExternalStorage",
+            t!("advanced_external_storage").into_owned(),
+        );
+        self.setting_checkbox(ui, "moveToTrash", t!("advanced_move_to_trash").into_owned());
+        ui.horizontal(|ui| {
+            let l = ui.label(t!("advanced_poll_interval"));
+            self.setting_number(ui, "remotePollInterval", 1000, 5..=3600, " s", true)
+                .labelled_by(l.id);
+        });
+        ui.add_space(12.0);
+        if ui.button(t!("advanced_edit_ignored")).clicked() {
+            let path = Path::new(&self.config_file)
+                .parent()
+                .map(|d| d.join("sync-exclude.lst"))
+                .unwrap_or_else(|| PathBuf::from("sync-exclude.lst"));
+            self.dialog = Some(Dialog::Ignore(Box::new(IgnoreEditor::open(path, true))));
+        }
+    }
+
+    fn info_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading(format!("nc-client {}", env!("CARGO_PKG_VERSION")));
+        ui.add_space(4.0);
+        ui.label(t!("info_about"));
+        ui.add_space(8.0);
+        ui.hyperlink_to(t!("info_home_page"), HOME_PAGE);
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(t!("info_legal")).show(ui, |ui| {
+            ui.label(t!("info_legal_text"));
+        });
+    }
+
+    // ----- dialogs -----
+
+    fn selective_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(Dialog::Selective(s)) = &mut self.dialog else {
+            return;
+        };
+        ui.heading(t!("selective_title"));
+        ui.label(t!("selective_text"));
+        let mut wanted = Vec::new();
+        let mut close = false;
+        let mut changes = None;
+        if let Some(e) = &s.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        if let Some(tree) = &mut s.tree {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| wanted = tree.ui(ui));
+            });
+            if let Some(size) = tree.estimated_size() {
+                ui.weak(t!("wizard_size", size = selective::human_size(size)));
+            }
+            let (exclude, include) = selective::diff(&s.old, &tree.blacklist);
+            if !exclude.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, t!("selective_removed_warning"));
+            }
+            if !exclude.is_empty() || !include.is_empty() {
+                changes = Some((exclude, include));
+            }
+        } else if s.error.is_none() {
+            ui.spinner();
+        }
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            if ui.button(t!("wizard_cancel")).clicked() {
+                close = true;
+            }
+            if ui
+                .add_enabled(changes.is_some(), egui::Button::new(t!("selective_apply")))
+                .clicked()
+            {
+                apply = true;
+                close = true;
+            }
+        });
+        let folder = s.folder.clone();
+        let account = self
+            .model
+            .snapshot
+            .folders
+            .iter()
+            .find(|f| f.alias == folder)
+            .map(|f| f.account.clone())
+            .unwrap_or_default();
+        for p in wanted {
+            self.call(
+                Call::ListRemote(Owner::Selective, p.clone()),
+                Request::ListRemote {
+                    account: account.clone(),
+                    path: p,
+                },
+            );
+        }
+        if apply && let Some((exclude, include)) = changes {
+            self.request(Request::SelectiveSync {
+                folder: folder.clone(),
+                exclude,
+                include,
+            });
+            self.request(Request::SyncNow {
+                folder: Some(folder),
+            });
+        }
+        if close {
+            self.dialog = None;
+        }
+    }
+
+    fn dialog_ui(&mut self, ui: &mut egui::Ui) {
+        match &mut self.dialog {
+            None => {}
+            Some(Dialog::Wizard(w)) => {
+                let out = w.ui(ui);
+                self.wizard_out(out);
+            }
+            Some(Dialog::FolderWizard(w)) => {
+                let out = w.ui(ui);
+                self.folder_wizard_out(out);
+            }
+            Some(Dialog::Selective(_)) => self.selective_ui(ui),
+            Some(Dialog::Ignore(e)) => match e.ui(ui) {
+                Some(ignore_editor::Out::Saved { global }) => {
+                    if global {
+                        self.request(Request::Reload {
+                            config: Some(self.config_file.clone()),
+                            wipe: Vec::new(),
+                        });
+                    }
+                    self.dialog = None;
+                }
+                Some(ignore_editor::Out::Close) => self.dialog = None,
+                None => {}
+            },
+        }
+    }
+
+    fn confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.confirm else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(&c.title);
+            ui.label(&c.text);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t!("wizard_cancel")).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(&c.button).clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                if let Some(c) = self.confirm.take() {
+                    if let Request::RemoveAccount { account, .. } = &c.request {
+                        self.quotas.remove(account);
+                        self.limits.remove(account);
+                        self.page = Page::Status;
+                    }
+                    self.request(c.request);
+                }
+            }
+            Some(false) => self.confirm = None,
+            None => {}
+        }
+    }
+
     /// The window's content (also what the UI tests drive).
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         if !self.started {
             self.start(ui.ctx());
         }
-        egui::Panel::top("pages").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.page, Page::Status, t!("page_status"));
-                ui.selectable_value(&mut self.page, Page::Settings, t!("page_settings"));
+        if let Some(b) = self.banner.clone() {
+            egui::Panel::top("banner").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, b);
+                    if ui.small_button(t!("dismiss")).clicked() {
+                        self.banner = None;
+                    }
+                });
             });
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| match self.page {
-                Page::Status => self.status_page(ui),
-                Page::Settings => self.settings_page(ui),
+        }
+        if self.dialog.is_some() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.dialog_ui(ui));
             });
-        });
+        } else {
+            egui::Panel::left("sidebar")
+                .resizable(false)
+                .default_size(170.0)
+                .show(ui, |ui| self.sidebar(ui));
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| match self.page.clone() {
+                    Page::Status => self.status_page(ui),
+                    Page::Account(id) => self.account_page(ui, &id),
+                    Page::General => self.general_page(ui),
+                    Page::Advanced => self.advanced_page(ui),
+                    Page::Info => self.info_page(ui),
+                });
+            });
+        }
+        let ctx = ui.ctx().clone();
+        self.confirm_ui(&ctx);
+    }
+
+    /// Applies an engine event as if it came from the engine (tests).
+    pub fn apply_event(&mut self, ctx: &egui::Context, e: UiEvent) {
+        self.on_event(ctx, &e);
+        self.model.apply(e);
     }
 }
 

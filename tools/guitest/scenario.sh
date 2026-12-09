@@ -13,12 +13,24 @@ mkdir -p "$HOME/Nextcloud" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 wait_s() { read -rt "$1" <> <(:) 2>/dev/null; }
 Xvfb :7 -screen 0 800x720x24 >/dev/null 2>&1 & xvfb=$!
 eval "$(dbus-launch --sh-syntax)"
+# a Secret Service with an unlocked "login" collection (the default alias)
+echo -n ncrs-guitest | gnome-keyring-daemon --login >/dev/null 2>&1
+gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1
 cfg=$XDG_CONFIG_HOME/ncsyncd/ncsyncd.cfg
 mkdir -p "$(dirname "$cfg")"
-# no Secret Service in the container: the app password comes from a file
-printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=admin\n0\\url=http://127.0.0.1:18080\n0\\webflow_user=admin\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' > "$cfg"
-ncsync folder add "$HOME/Nextcloud" >/dev/null
+if [ "$scenario" != wizard ]; then
+    # no Secret Service in the container: the app password comes from a file
+    printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=admin\n0\\url=http://127.0.0.1:18080\n0\\webflow_user=admin\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' > "$cfg"
+    ncsync folder add "$HOME/Nextcloud" >/dev/null
+fi
 case "$scenario" in
+wizard)
+    # a first start: no configuration; walk.py drives the window from the
+    # host through the inspection port, then creates /w/stop
+    EGUI_INSPECTION=1 RUST_LOG=info nc-client > /w/gui.log 2>&1 & gui=$!
+    for _ in $(seq 1 600); do [ -e /w/stop ] && break; wait_s 1; done
+    kill $gui
+    ;;
 tray)
     rm -f /w/tray.jsonl
     python3 /w/sni_watcher.py /w/tray.jsonl 3 & watcher=$!

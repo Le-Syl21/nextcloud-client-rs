@@ -46,6 +46,10 @@ impl Waker {
             ctx.request_repaint();
         }
     }
+
+    pub fn context(&self) -> Option<&egui::Context> {
+        self.0.get()
+    }
 }
 
 /// What the engine thread tells the GUI besides the [`UiEvent`]s.
@@ -135,7 +139,12 @@ impl DaemonHooks for GuiHooks {
         self.inner.started(tx);
     }
 
-    fn reload(&mut self, fm: &mut FolderMan, config: Option<&str>, wipe: &[String]) -> ReloadResult {
+    fn reload(
+        &mut self,
+        fm: &mut FolderMan,
+        config: Option<&str>,
+        wipe: &[String],
+    ) -> ReloadResult {
         self.inner.reload(fm, config, wipe)
     }
 

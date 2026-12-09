@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! The requests in flight to the engine, and who waits for each answer.
+
+use nc_daemon::client::PendingResponse;
+use serde_json::{Value, json};
+use tokio::sync::oneshot::error::TryRecvError;
+
+/// Who handles an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    Status,
+    Settings,
+    /// The account wizard's `start-login`.
+    StartLogin,
+    /// The account wizard's `add-account` (password page).
+    AddAccount,
+    /// A `list-remote` for a tree: (owner, path).
+    ListRemote(Owner, String),
+    /// The folder wizard's "Create folder".
+    CreateRemoteFolder,
+    /// The account wizard's or the folder wizard's `add-folder`, then the
+    /// given exclusions.
+    AddFolder(Vec<String>),
+    /// The current blacklist of a folder (`selective-sync` without
+    /// changes), for the selective sync dialog.
+    Blacklist(String),
+    /// The quota of an account (`list-remote` of its root).
+    Quota(String),
+    /// Anything else: only an error is shown.
+    Other,
+}
+
+/// The tree a listing is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Wizard,
+    FolderWizard,
+    Selective,
+}
+
+#[derive(Default)]
+pub struct Calls {
+    pending: Vec<(Call, PendingResponse)>,
+}
+
+impl Calls {
+    pub fn push(&mut self, call: Call, rx: PendingResponse) {
+        self.pending.push((call, rx));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub fn waiting(&self, call: &Call) -> bool {
+        self.pending.iter().any(|(c, _)| c == call)
+    }
+
+    /// The answers that arrived (a dropped request answers with an error).
+    pub fn poll(&mut self) -> Vec<(Call, Value)> {
+        let mut out = Vec::new();
+        self.pending.retain_mut(|(call, rx)| match rx.try_recv() {
+            Ok(v) => {
+                out.push((call.clone(), v));
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Closed) => {
+                out.push((
+                    call.clone(),
+                    json!({"ok": false, "error": "the engine did not answer"}),
+                ));
+                false
+            }
+        });
+        out
+    }
+}
+
+/// The error text of a failed answer.
+pub fn error_of(v: &Value) -> Option<String> {
+    if v["ok"] == true {
+        None
+    } else {
+        Some(v["error"].as_str().unwrap_or("error").to_owned())
+    }
+}

@@ -64,7 +64,12 @@ impl Model {
         };
         match event {
             UiEvent::AccountStateChanged { account } => {
-                match self.snapshot.accounts.iter_mut().find(|a| a.id == account.id) {
+                match self
+                    .snapshot
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == account.id)
+                {
                     Some(a) if *a == account => out.changed = false,
                     Some(a) => *a = account,
                     None => self.snapshot.accounts.push(account),

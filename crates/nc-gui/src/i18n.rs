@@ -29,7 +29,9 @@ pub fn system_language() -> &'static str {
 
 /// Uses `code` (a [`LANGUAGES`] code; `None`: the system's language).
 pub fn apply(code: Option<&str>) {
-    let code = code.and_then(match_language).unwrap_or_else(system_language);
+    let code = code
+        .and_then(match_language)
+        .unwrap_or_else(system_language);
     rust_i18n::set_locale(code);
 }
 

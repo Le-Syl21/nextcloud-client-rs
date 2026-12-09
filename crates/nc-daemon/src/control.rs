@@ -154,6 +154,40 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
+    /// The subfolders of a remote folder of an account (the folder wizard's
+    /// tree and the selective sync dialog, `LsColJob` with `resourcetype`
+    /// and `oc:size`): answered with `entries` (`path` relative to the DAV
+    /// root, `size`) and the folder's own `size` and quota.
+    ListRemote {
+        account: String,
+        #[serde(default = "root_path")]
+        path: String,
+    },
+    /// The folder wizard's "Create folder" (`MkColJob`).
+    CreateRemoteFolder {
+        account: String,
+        path: String,
+    },
+    /// An OCS request of an account (`JsonApiJob`): the server
+    /// notifications, the activity, the navigation apps and the user's
+    /// quota of the tray and the Activities window. `path` is relative to
+    /// the account URL and must start with `ocs/`; answered with the HTTP
+    /// status, the OCS status code and the JSON document.
+    Ocs {
+        account: String,
+        #[serde(default = "get_verb")]
+        method: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Value>,
+    },
+    /// The client-wide settings the GUI edits ([`crate::gui_settings`]).
+    GetSettings,
+    /// Change client-wide settings ([`crate::gui_settings::KEYS`]; other
+    /// keys are refused), then reload.
+    SetSettings {
+        values: serde_json::Map<String, Value>,
+    },
     /// The bandwidth limits of an account ("Connection settings"); a limit
     /// left out is unchanged.
     SetNetworkLimits {
@@ -167,6 +201,10 @@ pub enum Request {
 
 fn root_path() -> String {
     "/".to_owned()
+}
+
+fn get_verb() -> String {
+    "GET".to_owned()
 }
 
 /// One direction's bandwidth limit: `Account::{upload,download}LimitSetting`

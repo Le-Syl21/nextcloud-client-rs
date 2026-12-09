@@ -1382,6 +1382,69 @@ attaches and quitting it leaves the daemon running.
   official client writes for the same actions (a recorded fixture);
 - the same walk in the Windows VM.
 
+**Status (2026-12-10): done on Linux, except the items listed as left.**
+
+- Engine requests added for the GUI (D3, so an attached GUI works the
+  same): `list-remote` (the folder tree, `LsColJob` with `resourcetype`,
+  `oc:size` and the quota), `create-remote-folder` (`MkColJob`),
+  `get-settings` / `set-settings` (the General and Advanced keys of
+  `nc_daemon::gui_settings`, in upstream's groups and with its defaults),
+  and `ocs` (an OCS call of an account under `ocs/`, for P6).
+- `nc_gui::wizard`: the server page, Login Flow v2 (the link opened at
+  once, Copy link, Open browser, and the link shown for a browser on
+  another machine), the password page (app password or password, through
+  `add-account`), the sync options page (local folder with a free default
+  like `findGoodPathForNewSyncFolder`, a folder picker, "Synchronize
+  everything" with the size or "Choose what to sync", Set up later, Done);
+  Done adds the folder, applies the exclusions and turns autostart on. The
+  wizard opens by itself at the first start without accounts.
+- Re-authentication: `CredentialsNeeded` opens the wizard's browser page
+  for the account's server; the new app password replaces the old one and
+  the account is signed in again.
+- The window is now the settings dialog of upstream: a sidebar with the
+  overview, one page per account, Add account, General, Advanced, Info.
+- Account page: the connection label (with the quota when the server has
+  a limit), each folder with its live progress bar and its "…" menu (Open
+  folder, Edit Ignored Files, Choose what to sync, Force sync now /
+  Restart sync, Pause / Resume sync, Remove folder sync connection with
+  upstream's confirmation), the new big folder and external storage
+  prompts (Synchronize it / Do not synchronize), the "all files were
+  restored" notice, Add Folder Sync Connection, the connection settings
+  (upload and download limits), Log in / Log out (D10: Pause, and Log
+  out… behind a confirmation, when attached), Remove account.
+- `nc_gui::folder_wizard`: local folder, remote folder tree with Create
+  folder and Refresh and the already-synced warnings, then the selective
+  sync tree.
+- `nc_gui::selective`: the lazily loaded tri-state tree (checking a folder
+  under an excluded one excludes its siblings, like `SelectiveSyncWidget`),
+  the estimated size, the "will be removed locally" warning.
+- `nc_gui::ignore_editor`: the user's `sync-exclude.lst` (with the global
+  patterns read-only) and a folder's `.sync-exclude.lst`.
+- General: theme, zoom, language, monochrome tray icons (`monoIcons`),
+  launch on startup (also `launchOnSystemStartup`), the server, chat,
+  call and quota notification switches. Advanced: the big folder limit
+  and its two follow-ups, external storages, move to trash, the poll
+  interval, the global ignore editor. Info: about and legal notice.
+
+**Left:** the TLS fallback of the server page ("Connect without TLS",
+client certificate) and the SSL error dialog with its SSL button; a manual
+proxy per account and proxy authentication (the proxy follows the system
+and `HTTPS_PROXY`); the HTTP password prompt (our accounts all use app
+passwords); the "Sync hidden files" switch; the comparison with a recorded
+`nextcloud.cfg` of the official client; the walk in the Windows VM.
+
+**Tests:** unit tests (tree, wizard steps, warnings, settings keys, the
+listing and OCS path checks); `tests/ui.rs` (account page, confirmations,
+big folder prompt, folder wizard, wizard, re-authentication, Advanced,
+Info, theme, French); `tools/guitest/run.sh` scenario `wizard`
+(`walk.py`, egui-mcp over the inspection port, `grant.py` granting the
+Login Flow on the itest server with an app password): add the account,
+exclude Photos, check the files, include Photos again, change an advanced
+setting, remove the folder and the account, checking `ncsyncd.cfg` after
+each step. The bench container now runs gnome-keyring with an unlocked
+login collection, so the wizard stores the app password in a real Secret
+Service.
+
 ### P6. Activity, notifications and conflicts
 
 - The OCS notifications and activity jobs in `nc-dav`.

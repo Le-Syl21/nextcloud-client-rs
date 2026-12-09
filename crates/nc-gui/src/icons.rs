@@ -90,13 +90,19 @@ fn triangle(p: P, a: P, b: P, c: P) -> f32 {
 fn glyph(icon: StateIcon, p: P) -> f32 {
     let w = 0.055;
     match icon {
-        StateIcon::Ok => segment(p, (0.30, 0.52), (0.44, 0.66), w)
-            .min(segment(p, (0.44, 0.66), (0.71, 0.36), w)),
+        StateIcon::Ok => {
+            segment(p, (0.30, 0.52), (0.44, 0.66), w).min(segment(p, (0.44, 0.66), (0.71, 0.36), w))
+        }
         StateIcon::Sync => {
             use std::f32::consts::PI;
             let r = 0.22;
-            let arcs = arc(p, r, w * 0.85, 0.35, PI - 0.25)
-                .min(arc(p, r, w * 0.85, PI + 0.35, 2.0 * PI - 0.25));
+            let arcs = arc(p, r, w * 0.85, 0.35, PI - 0.25).min(arc(
+                p,
+                r,
+                w * 0.85,
+                PI + 0.35,
+                2.0 * PI - 0.25,
+            ));
             // arrow heads at the end of each arc (pointing clockwise... as
             // drawn, counter-clockwise ends)
             let head = |t: f32| {
@@ -114,12 +120,18 @@ fn glyph(icon: StateIcon, p: P) -> f32 {
             };
             arcs.min(head(PI - 0.25)).min(head(2.0 * PI - 0.25))
         }
-        StateIcon::Pause => segment(p, (0.41, 0.33), (0.41, 0.67), w * 1.15)
-            .min(segment(p, (0.59, 0.33), (0.59, 0.67), w * 1.15)),
-        StateIcon::Warning => segment(p, (0.5, 0.28), (0.5, 0.56), w * 1.1)
-            .min(len(p.0 - 0.5, p.1 - 0.71) - w * 1.25),
-        StateIcon::Error => segment(p, (0.34, 0.34), (0.66, 0.66), w)
-            .min(segment(p, (0.66, 0.34), (0.34, 0.66), w)),
+        StateIcon::Pause => segment(p, (0.41, 0.33), (0.41, 0.67), w * 1.15).min(segment(
+            p,
+            (0.59, 0.33),
+            (0.59, 0.67),
+            w * 1.15,
+        )),
+        StateIcon::Warning => {
+            segment(p, (0.5, 0.28), (0.5, 0.56), w * 1.1).min(len(p.0 - 0.5, p.1 - 0.71) - w * 1.25)
+        }
+        StateIcon::Error => {
+            segment(p, (0.34, 0.34), (0.66, 0.66), w).min(segment(p, (0.66, 0.34), (0.34, 0.66), w))
+        }
         StateIcon::Offline => segment(p, (0.30, 0.70), (0.70, 0.30), w),
     }
 }

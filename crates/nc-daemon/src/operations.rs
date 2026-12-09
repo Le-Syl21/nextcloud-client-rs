@@ -176,6 +176,37 @@ pub fn handle(
                 Err(e) => answer(reply, error(e.to_string())),
             }
         }
+        Request::ListRemote { account, path } => list_remote(fm, &account, path, reply),
+        Request::CreateRemoteFolder { account, path } => {
+            create_remote_folder(fm, &account, path, reply)
+        }
+        Request::Ocs {
+            account,
+            method,
+            path,
+            body,
+        } => ocs(fm, &account, &method, path, body, reply),
+        Request::GetSettings => match ctx.load() {
+            Ok(s) => {
+                let mut v = crate::gui_settings::read(&s);
+                v["ok"] = Value::Bool(true);
+                answer(reply, v);
+            }
+            Err(e) => answer(reply, error(e.to_string())),
+        },
+        Request::SetSettings { values } => {
+            let changed = Settings::modify(&ctx.location.config_file, |s| {
+                crate::gui_settings::write(s, &values)
+            });
+            match changed {
+                Ok((Ok(()), _)) => {
+                    let reload = hooks.reload_now(fm, &[]);
+                    answer(reply, json!({"ok": true, "reload": reload}));
+                }
+                Ok((Err(e), _)) => answer(reply, error(e)),
+                Err(e) => answer(reply, error(e.to_string())),
+            }
+        }
         Request::Show => answer(reply, error("this program has no window to show")),
         r => answer(
             reply,
@@ -444,6 +475,181 @@ fn sign_out(fm: &mut FolderMan, ctx: &Context, account: &str, reply: Reply) {
     answer(reply, json!({"ok": true, "account": account}));
 }
 
+/// An OCS path relative to the account URL: under `ocs/`, without a way
+/// out of it.
+fn valid_ocs_path(path: &str) -> Option<String> {
+    let p = path.trim_start_matches('/');
+    let base = p.split(['?', '#']).next().unwrap_or_default();
+    (p.starts_with("ocs/") && !base.split('/').any(|s| s == ".." || s == ".")).then(|| p.to_owned())
+}
+
+fn ocs(
+    fm: &FolderMan,
+    account: &str,
+    method: &str,
+    path: String,
+    body: Option<Value>,
+    reply: Reply,
+) {
+    let account = match account_of(fm, account) {
+        Ok(a) => a,
+        Err(e) => return answer(reply, e),
+    };
+    let Some(path) = valid_ocs_path(&path) else {
+        return answer(reply, error(format!("not an OCS path: {path}")));
+    };
+    let verb = match method.to_ascii_uppercase().as_str() {
+        "GET" => http::Method::GET,
+        "POST" => http::Method::POST,
+        "PUT" => http::Method::PUT,
+        "DELETE" => http::Method::DELETE,
+        m => return answer(reply, error(format!("unsupported method {m}"))),
+    };
+    tokio::task::spawn_local(async move {
+        let (json, status, r) = nc_dav::jobs::json_api_request(
+            &account,
+            verb,
+            &path,
+            body.as_ref(),
+            &Default::default(),
+        )
+        .await;
+        let ok = r.is_ok();
+        answer(
+            reply,
+            json!({
+                "ok": ok,
+                "http_status": r.http_status,
+                "ocs_status": status,
+                "data": json.unwrap_or(Value::Null),
+                "error": if ok { Value::Null } else { Value::String(r.error_string()) },
+            }),
+        );
+    });
+}
+
+/// The account of a request, connected or not.
+fn account_of(fm: &FolderMan, account: &str) -> Result<std::sync::Arc<nc_dav::Account>, Response> {
+    fm.account_state(account)
+        .map(|a| a.account().clone())
+        .ok_or_else(|| error(format!("no account {account}")))
+}
+
+/// A path relative to the DAV root, without leading or trailing slash.
+fn clean_remote_path(path: &str) -> String {
+    path.trim_matches('/').to_owned()
+}
+
+/// `LsColJob` as the selective sync dialog runs it
+/// (`SelectiveSyncWidget::refreshFolders`).
+fn list_remote(fm: &FolderMan, account: &str, path: String, reply: Reply) {
+    let account = match account_of(fm, account) {
+        Ok(a) => a,
+        Err(e) => return answer(reply, e),
+    };
+    tokio::task::spawn_local(async move {
+        let path = clean_remote_path(&path);
+        let target = nc_dav::jobs::Target::Dav(format!("/{path}"));
+        let props = [
+            "resourcetype",
+            "http://owncloud.org/ns:size",
+            "quota-used-bytes",
+            "quota-available-bytes",
+        ];
+        let opts = nc_dav::jobs::JobOptions::default();
+        match nc_dav::jobs::ls_col(&account, &target, &props, &opts).await {
+            Ok((listing, _)) => answer(reply, listing_response(&listing, &path)),
+            Err(r) => answer(
+                reply,
+                error(format!("{} ({})", r.error_string(), r.http_status)),
+            ),
+        }
+    });
+}
+
+fn size_of(listing: &nc_dav::xml::LsColListing, href: &str) -> i64 {
+    listing
+        .folder_infos
+        .get(href)
+        .or_else(|| listing.folder_infos.get(&format!("{href}/")))
+        .map_or(-1, |i| i.size)
+}
+
+fn listing_response(listing: &nc_dav::xml::LsColListing, path: &str) -> Response {
+    let is_folder = |href: &str| {
+        listing
+            .subfolders
+            .iter()
+            .any(|s| s.trim_end_matches('/') == href)
+    };
+    let mut entries = Vec::new();
+    let mut own = json!({});
+    for (i, e) in listing.entries.iter().enumerate() {
+        if i == 0 {
+            let q = |k: &str| {
+                e.properties
+                    .get(k)
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .map(|v| v as i64)
+            };
+            own = json!({
+                "size": size_of(listing, &e.href),
+                "quota_used": q("quota-used-bytes"),
+                "quota_available": q("quota-available-bytes"),
+            });
+            continue;
+        }
+        if !is_folder(&e.href) {
+            continue;
+        }
+        let name = e.href.rsplit('/').next().unwrap_or_default();
+        let rel = if path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{path}/{name}")
+        };
+        entries.push(json!({"path": rel, "size": size_of(listing, &e.href)}));
+    }
+    entries.sort_by(|a, b| {
+        a["path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase()
+            .cmp(&b["path"].as_str().unwrap_or_default().to_lowercase())
+    });
+    json!({
+        "ok": true,
+        "path": path,
+        "size": own["size"],
+        "quota_used": own["quota_used"],
+        "quota_available": own["quota_available"],
+        "entries": entries,
+    })
+}
+
+fn create_remote_folder(fm: &FolderMan, account: &str, path: String, reply: Reply) {
+    let account = match account_of(fm, account) {
+        Ok(a) => a,
+        Err(e) => return answer(reply, e),
+    };
+    tokio::task::spawn_local(async move {
+        let path = clean_remote_path(&path);
+        if path.is_empty() {
+            return answer(reply, error("no folder name"));
+        }
+        let target = nc_dav::jobs::Target::Dav(format!("/{path}"));
+        let r = nc_dav::jobs::mkcol(&account, &target, &[], &Default::default()).await;
+        if (200..300).contains(&r.http_status) {
+            answer(reply, json!({"ok": true, "path": path}));
+        } else {
+            answer(
+                reply,
+                error(format!("{} ({})", r.error_string(), r.http_status)),
+            );
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,5 +831,46 @@ mod tests {
                 driver
             );
         });
+    }
+
+    #[test]
+    fn remote_listing_keeps_folders_with_sizes() {
+        let xml = br#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+<d:response><d:href>/remote.php/dav/files/u/Docs/</d:href><d:propstat><d:prop>
+<d:resourcetype><d:collection/></d:resourcetype><oc:size>30</oc:size>
+<d:quota-used-bytes>30</d:quota-used-bytes><d:quota-available-bytes>70</d:quota-available-bytes>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/remote.php/dav/files/u/Docs/b%20b/</d:href><d:propstat><d:prop>
+<d:resourcetype><d:collection/></d:resourcetype><oc:size>20</oc:size>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/remote.php/dav/files/u/Docs/a.txt</d:href><d:propstat><d:prop>
+<d:resourcetype/><oc:size>10</oc:size>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/remote.php/dav/files/u/Docs/A/</d:href><d:propstat><d:prop>
+<d:resourcetype><d:collection/></d:resourcetype><oc:size>5</oc:size>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+        let listing =
+            nc_dav::xml::parse_lscol(xml, "/remote.php/dav/files/u/Docs").expect("listing");
+        let v = listing_response(&listing, "Docs");
+        assert_eq!(v["size"], 30);
+        assert_eq!(v["quota_used"], 30);
+        assert_eq!(v["quota_available"], 70);
+        assert_eq!(
+            v["entries"],
+            json!([{"path": "Docs/A", "size": 5}, {"path": "Docs/b b", "size": 20}])
+        );
+    }
+
+    #[test]
+    fn ocs_paths_stay_under_ocs() {
+        assert_eq!(
+            valid_ocs_path("/ocs/v2.php/apps/notifications/api/v2/notifications").as_deref(),
+            Some("ocs/v2.php/apps/notifications/api/v2/notifications")
+        );
+        assert!(valid_ocs_path("ocs/v2.php/apps/activity/api/v2/activity?since=3").is_some());
+        assert!(valid_ocs_path("remote.php/dav/files/u").is_none());
+        assert!(valid_ocs_path("ocs/../index.php").is_none());
     }
 }

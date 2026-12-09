@@ -8,8 +8,12 @@
 #           the sync, pause and resume; the menu lists the account and the
 #           global actions; a second launch raises the first and exits;
 #   attach: with ncsyncd running, nc-client attaches to it, and quitting
-#           the GUI leaves the daemon running.
-# Screenshots and logs are left in the work directory (first argument).
+#           the GUI leaves the daemon running;
+#   wizard: the P5 walk-through (walk.py, egui-mcp over the inspection
+#           port): Login Flow v2, choose what to sync, an advanced setting,
+#           remove the folder and the account.
+# Screenshots and logs are left in the work directory (first argument);
+# ONLY=tray|attach|wizard runs one scenario.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -18,7 +22,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$work"
 cp "$here/scenario.sh" "$here/sni_watcher.py" "$work/"
 docker build -q -t ncgui-bench "$here" >/dev/null
-cargo build -q --manifest-path "$root/Cargo.toml" -p nc-client -p ncsync -p ncsyncd
+cargo build -q --manifest-path "$root/Cargo.toml" -p nc-client -p ncsync -p ncsyncd --features nc-client/inspection
+command -v egui-mcp >/dev/null || fail "egui-mcp is missing: cargo install egui_mcp"
 compose=(docker compose -f "$root/tools/itest/compose.yml" -p ncrs-itest)
 "${compose[@]}" up -d >/dev/null 2>&1
 for _ in $(seq 1 60); do
@@ -35,6 +40,9 @@ run() {
         -v "$bin/ncsyncd:/usr/local/bin/ncsyncd:ro" ncgui-bench bash /w/scenario.sh "$1"
 }
 
+want() { [ -z "${ONLY:-}" ] || [ "$ONLY" = "$1" ]; }
+
+if want tray; then
 echo "tray"
 out="$(run tray)"
 grep -q "second-launch-exit=0" <<< "$out" || fail "second launch: $out"
@@ -53,8 +61,22 @@ for want in ("Open nc-client", "  Local folder", "Pause sync for all", "Settings
     assert want in menu, menu
 print("  tooltips:", " | ".join(dict.fromkeys(tips)))
 PY
+fi
 
+if want attach; then
 echo "attach"
 out="$(run attach)"
 grep -q "daemon-alive=yes" <<< "$out" || fail "attach: $out"
+fi
+
+if want wizard; then
+echo "wizard"
+rm -f "$work/stop"
+run wizard > "$work/wizard.out" 2>&1 & runner=$!
+walk_ok=0
+python3 "$here/walk.py" "$work" && walk_ok=1
+touch "$work/stop"
+wait $runner || true
+[ $walk_ok = 1 ] || fail "wizard walk (see $work/gui.log and walk-*.png)"
+fi
 echo "OK (screenshots in $work)"
