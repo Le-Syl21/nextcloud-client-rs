@@ -1306,6 +1306,57 @@ prompt are not validated on a real Mac (decision D4: macOS is experimental).
   chevron first) and click the icon and menu with `C:\cab\input.ps1`;
 - **macOS:** manual.
 
+**Status (2026-12-09): done on Linux**, built for Windows and macOS by the
+CI jobs only (not run there yet).
+
+- `crates/nc-gui` (library) and `crates/nc-client` (the `nc-client`
+  binary, `--background`, `--config`, `--logdebug`), on egui/eframe
+  **0.38** (glow) and `tray-icon` **0.28** with the `ksni` backend.
+- `nc_gui::engine::connect`: takes the guard and runs the engine
+  in-process (`InProcess`, same setup as ncsyncd but a configuration
+  without accounts is accepted) and serves the control endpoint; a second
+  launch sends `show` to the first and exits (single instance through the
+  guard and the endpoint, §8.3); when ncsyncd holds the configuration the
+  GUI attaches to it (`Remote`, D3) and says so on the status page.
+  `GuiHooks` wraps `ReloadHooks` and answers `show`.
+- `nc_gui::model`: the snapshot kept current by the `UiEvent` stream
+  (`Lagged` asks for the status again; `Progress::Done` recomputes the tray
+  2 s later), `syncControlState()`.
+- `nc_gui::icons`: our six state icons drawn from distance functions (no
+  image files, no `resvg`): coloured disks with a white glyph, and mono
+  variants with the glyph cut out (macOS template image).
+- `nc_gui::tray`: icon and tooltip from `compute_overall_sync_status`, the
+  menu of §3.2 without the P6 parts (Open, one submenu per account with
+  its local folders, Add account, Pause/Resume all, Settings, Quit),
+  rebuilt at most once a second; left click opens the window, double
+  click (Windows) the first local folder. Close hides to the tray. **No
+  tray host** (no `org.kde.StatusNotifierWatcher` on the session bus):
+  no tray, the window stays visible and closing it quits; the settings page
+  says how to get a tray on GNOME. Picking the tray up later is **left**.
+- Window: a status page (accounts, folders with upstream's tooltip wording,
+  Pause/Resume, Sync now, Open folder) and a settings page (theme
+  System/Light/Dark, zoom, language, launch on startup, the configuration
+  file). Theme, zoom and language are eframe storage (`Prefs`), not
+  `nextcloud.cfg` keys.
+- `nc_gui::i18n`: `rust-i18n`, English and French; seeding the other
+  languages from upstream's `.ts` files (D6) is **left**.
+- `nc_gui::autostart`: the `.desktop` file (Linux), the `HKCU\…\Run` value
+  (Windows), a LaunchAgent (macOS), system entries detected and the switch
+  then disabled.
+- **Left for P5:** the "Add account" item only opens the window (the status
+  page explains `ncsync account add`); the re-authentication window for
+  `CredentialsNeeded`.
+
+**Tests:** unit tests (model, icons, tray menu ids, autostart, language
+tags); `crates/nc-gui/tests/ui.rs` (egui_kittest: pages, dark theme,
+switch to French, with egui's accessibility check on);
+`tools/guitest/run.sh` (Docker, Xvfb, session D-Bus, a test
+StatusNotifierWatcher in Python, the itest server): the item registers,
+icon and tooltip go sync → ok → pause → ok with `ncsync pause/resume`, the
+menu has the account and the global actions, `--background` shows no
+window and a second launch raises it, and with ncsyncd running the GUI
+attaches and quitting it leaves the daemon running.
+
 ### P5. Account wizard, Settings and the folder pages (MUST core)
 
 - The wizard (§3.5): server page with TLS fallback and client

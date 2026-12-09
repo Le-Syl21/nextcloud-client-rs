@@ -20,7 +20,7 @@ use crate::ui_event::{FolderSnapshot, ProgressPhase, ProgressSummary, Snapshot};
 
 /// The tray icons of `Theme::syncStateIcon` and `folderOfflineIcon`
 /// (`state-ok`, `state-sync`, ...).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StateIcon {
     Ok,
     Sync,

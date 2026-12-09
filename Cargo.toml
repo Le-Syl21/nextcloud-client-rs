@@ -60,6 +60,16 @@ dirs = "7.0.0"
 unicode-normalization = "0.1.26"
 interprocess = { version = "2.4.7", features = ["tokio"] }
 ini-preserve = "0.1.4"
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11", "persistence"] }
+egui = "0.38.0"
+egui_kittest = "0.38.0"
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+rust-i18n = "4.2.4"
+sys-locale = "0.3.2"
+opener = "0.9.0"
+zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
+windows-registry = "0.101.0"
+nc-gui = { path = "crates/nc-gui" }
 keyring-core = "1.0.0"
 windows-native-keyring-store = "1.1.0"
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }

@@ -1,0 +1,24 @@
+[package]
+name = "nc-client"
+description = "nc-client: desktop sync client for Nextcloud (unofficial Rust port of the official client)"
+license = "GPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nc-client"
+path = "src/main.rs"
+
+[features]
+inspection = ["nc-gui/inspection"]
+
+[dependencies]
+nc-gui.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true
