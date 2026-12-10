@@ -69,6 +69,7 @@ sys-locale = "0.3.2"
 opener = { version = "0.9.0", features = ["reveal"] }
 notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 tauri-winrt-notification = "0.8.1"
+png = "0.18.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }

@@ -142,6 +142,12 @@ fn coverage(d: f32, px: f32) -> f32 {
     (0.5 - d / px).clamp(0.0, 1.0)
 }
 
+/// The application icon (window, `.desktop`, `.app`, archives): the
+/// synchronizing state in colour.
+pub fn app_icon(size: u32) -> Rgba {
+    render(StateIcon::Sync, Flavour::Colored, size)
+}
+
 /// Draws `icon` at `size` × `size` pixels.
 pub fn render(icon: StateIcon, flavour: Flavour, size: u32) -> Rgba {
     let size = size.max(1);

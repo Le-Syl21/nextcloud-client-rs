@@ -42,6 +42,7 @@ windows-registry.workspace = true
 tauri-winrt-notification.workspace = true
 
 [dev-dependencies]
+png.workspace = true
 egui_kittest.workspace = true
 tempfile.workspace = true
 

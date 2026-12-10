@@ -66,6 +66,14 @@ pub fn run(options: RunOptions) -> ExitCode {
     let viewport = egui::ViewportBuilder::default()
         .with_title(autostart::APP_NAME)
         .with_app_id(autostart::APP_ID)
+        .with_icon({
+            let icon = icons::app_icon(128);
+            egui::IconData {
+                rgba: icon.pixels,
+                width: icon.size,
+                height: icon.size,
+            }
+        })
         .with_inner_size([560.0, 640.0])
         .with_min_inner_size([360.0, 320.0])
         .with_visible(!options.background);

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=nc-client
+GenericName=File Synchronizer
+Comment=Synchronize your files with a Nextcloud server (unofficial Rust port)
+Exec=nc-client
+Icon=io.github.le_syl21.nc_client
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=Nextcloud;sync;cloud;
+StartupNotify=false
+StartupWMClass=io.github.le_syl21.nc_client

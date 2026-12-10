@@ -2964,6 +2964,7 @@ dependencies = [
  "nc-journal",
  "notify-rust",
  "opener",
+ "png",
  "rfd",
  "rust-i18n",
  "serde",

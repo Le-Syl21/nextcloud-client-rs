@@ -6,6 +6,36 @@ official Nextcloud desktop client v34.0.5.
 
 ## Unreleased
 
+- **`nc-client`, the desktop client (phases P4 to P7 of `docs/gui-plan.md`).** A new
+  crate, `nc-gui` (egui), and a new program, `nc-client`: the official client's settings
+  window and tray icon on top of the same engine, in process or attached to a running
+  `ncsyncd` (every operation goes through the engine's control requests).
+  - Tray: state icon and tooltip (coloured or monochrome), menu with each account's
+    folders, apps, notifications and recent activity, pause and resume all, a second
+    launch shows the window, launch on startup (XDG autostart, Run key, LaunchAgent).
+  - Account wizard: server, Login Flow v2 (with the link to copy for another device) or an
+    app password, then the local folder and "Choose what to sync"; the same browser page
+    signs an account in again when its app password is rejected.
+  - Window: overview, one page per account (connection and quota, folders with live
+    progress and their menu, big-folder and external-storage prompts, add a folder sync
+    connection, bandwidth limits, log in and out, remove), the folder wizard, the selective
+    sync tree, the ignored-files editors, General (theme, zoom, language, monochrome icons,
+    notifications), Advanced (big folders, move to trash, poll interval, logs and debug
+    archive) and Info.
+  - Activity: sync errors, conflicts (keep local, server or both), invalid names and case
+    clashes to rename, the server's notifications with their actions and the activity
+    stream; desktop notifications for errors and conflicts, big folders, server
+    notifications and the quota thresholds.
+  - English and French.
+  - New engine requests for it: `list-remote`, `create-remote-folder`, `get-settings`,
+    `set-settings` and `ocs`.
+  - Packages: the Linux archives now carry `nc-client` with its `.desktop` file and icon;
+    new Windows (`.zip`, signed) and macOS (`nc-client.app`, signed and notarized)
+    archives with the three programs.
+  - Tests: unit and `egui_kittest` tests, and a container bench (`tools/guitest`) that
+    checks the tray over D-Bus, the attached mode and a full walk-through of the wizard
+    and pages against the integration server, driven by egui-mcp.
+
 - **Windows and macOS build (phases P1 and P2 of `docs/gui-plan.md`).** New crate
   `nc-platform`, the only one allowed `unsafe` (Win32 calls, descriptor registration). The
   control endpoint uses `interprocess` (Unix socket, Windows named pipe), the lock file no

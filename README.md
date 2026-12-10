@@ -9,8 +9,9 @@
 
 ## <a name="english"></a><img src=".github/flags/gb.svg" height="14" alt="GB"> English
 
-**An unofficial Rust port of the sync engine of the Nextcloud desktop client:
-a command-line tool, `ncsync`, and a headless daemon, `ncsyncd`.**
+**An unofficial Rust port of the Nextcloud desktop client: the desktop client with its
+window and tray icon, `nc-client`, a command-line tool, `ncsync`, and a headless daemon,
+`ncsyncd`.**
 
 > **Beta.** It syncs, and it is checked against the official client (below), but it has
 > not run for long on real desktops yet: see [Limitations](#limitations) before you trust
@@ -29,6 +30,10 @@ software talks to; the project does not use the Nextcloud logo.
   systemd user service or as one system service per user (`ncsyncd@alice`).
 - **`ncsync account|folder|takeover|handback|status|pause|resume|sync-now`** set it up and
   drive it.
+- **`nc-client`** is the desktop client: the settings window and the tray icon of the
+  official client (account wizard with Login Flow v2, choose what to sync, folder pages,
+  activity, server notifications, conflicts), running the engine itself or attached to a
+  running `ncsyncd`. See [The desktop client](#the-desktop-client-nc-client).
 
 The goal is to **behave exactly like the official client**: same discovery,
 reconciliation and propagation decisions, same journal on disk (`.sync_xxxxxxxxxxxx.db`),
@@ -54,30 +59,60 @@ How close it is:
 
 ### Install
 
-**Release binaries** (Linux x86_64 and aarch64, glibc 2.39 or later: Debian 13,
-Ubuntu 24.04 and later): download the archive and `SHA256SUMS` from the
-[releases page](https://github.com/Le-Syl21/nextcloud-client-rs/releases), check them (the
-key's fingerprint is given in the release notes), and install the two programs where the
-systemd units expect them:
+**Release binaries**: download your system's archive and `SHA256SUMS` from the
+[releases page](https://github.com/Le-Syl21/nextcloud-client-rs/releases):
+
+| system | archive |
+|---|---|
+| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later) | `nextcloud-client-rs-linux-*.tar.gz` |
+| Windows 10 and 11, x86_64 (signed) | `nextcloud-client-rs-windows-x86_64.zip` |
+| macOS 11 or later, Apple silicon or Intel (signed and notarized) | `nextcloud-client-rs-macos-*.tar.gz` |
+
+On Linux, check them and install the programs where the systemd units expect them:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify nextcloud-client-rs-linux-x86_64.tar.gz -R Le-Syl21/nextcloud-client-rs   # optional: built by this repository's CI
 tar xzf nextcloud-client-rs-linux-x86_64.tar.gz
 cd nextcloud-client-rs-linux-x86_64
-sudo install -m755 ncsync ncsyncd /usr/bin/
+sudo install -m755 ncsync ncsyncd nc-client /usr/bin/
+# the desktop client in the application menu
+sudo cp -r share/applications share/icons /usr/share/
 ```
 
 The units in `systemd/` start `/usr/bin/ncsyncd`; if you put it elsewhere
 (`/usr/local/bin`, `~/.cargo/bin`), change their `ExecStart=`.
 
+On Windows, unzip the archive anywhere and start `nc-client.exe`. On macOS, unpack the
+archive and move `nc-client.app` to `Applications`; `ncsync` and `ncsyncd` are next to it.
+
 **From source** (Rust 1.89 or later; SQLite is built in, no system library is needed):
 
 ```sh
-cargo install --locked --git https://github.com/Le-Syl21/nextcloud-client-rs ncsync ncsyncd
+cargo install --locked --git https://github.com/Le-Syl21/nextcloud-client-rs ncsync ncsyncd nc-client
 # or, from a clone:
-cargo build --release -p ncsync -p ncsyncd   # target/release/ncsync, target/release/ncsyncd
+cargo build --release -p ncsync -p ncsyncd -p nc-client   # in target/release/
 ```
+
+### The desktop client: `nc-client`
+
+`nc-client` is the official client's window and tray icon on top of the same engine. At the
+first start it opens the account wizard: the server address, then Login Flow v2 in the
+browser (or an app password), then where and what to sync. After that it lives in the
+tray; the window has the overview, one page per account (folders with their progress and
+menu, choose what to sync, ignored files, connection settings, log in and out), the
+Activity page (sync errors, conflicts to resolve, invalid names to rename, the server's
+notifications and activity), and the General, Advanced and Info pages. It speaks English
+and French, follows the system theme, and can start with the session.
+
+- If a `ncsyncd` already runs for the same configuration, `nc-client` attaches to it
+  instead of running a second engine: the window then drives the daemon (log out becomes
+  pause, with an explicit "Log out…").
+- `nc-client --background` starts in the tray only; a second launch shows the window.
+- Desktop notifications: errors and conflicts at the end of a sync, new big folders, the
+  server's notifications, the quota at 80, 90 and 95 % (each one can be turned off).
+- Advanced → Logs writes a log file to a temporary folder, and "Create debug archive"
+  zips the logs, the configuration and the journals for a bug report.
 
 ### One-shot sync: `ncsync sync`
 
@@ -367,7 +402,8 @@ Deliberate behavioural differences with the official client v34.0.5:
 ### Limitations
 
 - **Linux first.** The engine now builds and is tested in CI on Windows and macOS too
-  (`docs/gui-plan.md`, phases P1 to P3), but only Linux is released and fully ported. On
+  (`docs/gui-plan.md`, phases P1 to P3) and Windows and macOS archives are published, but
+  Linux is the system that is fully ported and used every day. On
   Windows the folder watcher (`ReadDirectoryChangesW`), the Credential Manager takeover,
   long paths, file attributes and share-mode lock detection, case-clash handling and folder ACLs are
   ported; the lock watcher is not. macOS is **experimental**: built and tested in CI on GitHub's macOS runners only, never
@@ -377,8 +413,10 @@ Deliberate behavioural differences with the official client v34.0.5:
   when E2EE is not set up.
 - **No virtual files** (files that are downloaded on first use). Folders in virtual files
   mode are refused, by `ncsyncd` and by `--isvfsenabled 1`.
-- **No GUI, no tray icon, no file manager integration.** `ncsync status` and the
-  systemd journal are the way to see what it does.
+- **No file manager integration** (overlay icons, context menu), no sharing dialog, no
+  Talk notifications, no updater. The desktop client has the official client's window,
+  wizard and tray, but it has been tested on Linux (desktop session, containers with a
+  test tray and notification server) far more than on Windows and macOS.
 - **Bulk upload is off**, as in v34.0.5, which disables it: it is ported (one
   `POST /remote.php/dav/bulk` for many small files) but not exposed.
 - **Not verified on a real desktop yet** (everything below is covered by tests and
@@ -397,11 +435,12 @@ Deliberate behavioural differences with the official client v34.0.5:
 ### Building and testing
 
 ```sh
-cargo build --release -p ncsync -p ncsyncd
+cargo build --release -p ncsync -p ncsyncd -p nc-client
 cargo test --workspace
 tools/itest/run.sh          # ncsync sync end to end against a throw-away Nextcloud container (Docker)
 tools/itest/run-daemon.sh   # ncsyncd end to end, with redis and notify_push
 tools/itest/run.sh --down
+tools/guitest/run.sh        # nc-client in a container: tray, attach, and the wizard walk-through (egui-mcp)
 ```
 
 The integration stack is its own compose project (`ncrs-itest`, loopback port 18080) and
@@ -434,6 +473,8 @@ Layout of the workspace:
 | `nc-daemon` | `src/gui` (sync logic, no GUI) | folder manager, folders, inotify folder watcher, account state and connection validator, `nextcloud.cfg` settings, credentials, Login Flow v2, takeover, remote wipe, control socket, event loop |
 | `ncsync` | `src/cmd` | `ncsync sync` (the `nextcloudcmd` equivalent), configuration commands, daemon control |
 | `ncsyncd` | `src/gui/application.cpp` | the daemon |
+| `nc-gui` | `src/gui` (widgets, tray, wizard, `QML` tray window) | the egui settings window, account and folder wizards, Activity page, conflict dialogs, tray icon and menu, desktop notifications |
+| `nc-client` | `src/gui/main.cpp` | the desktop client |
 | `nc-testutils` | `test/syncenginetestutils.*` | FakeFolder harness (in-memory server behind the transport trait) and the ported FakeFolder tests |
 
 ### Help and feedback
@@ -480,9 +521,9 @@ project, neither affiliated with nor endorsed by Nextcloud GmbH.
 
 ## <a name="français"></a><img src=".github/flags/fr.svg" height="14" alt="FR"> Français
 
-**Un portage non officiel en Rust du moteur de synchronisation du client de bureau
-Nextcloud : un outil en ligne de commande, `ncsync`, et un service sans interface,
-`ncsyncd`.**
+**Un portage non officiel en Rust du client de bureau Nextcloud : le client de bureau avec
+sa fenêtre et son icône de notification, `nc-client`, un outil en ligne de commande,
+`ncsync`, et un service sans interface, `ncsyncd`.**
 
 > **Bêta.** Il synchronise, et il est comparé au client officiel (voir plus bas), mais il
 > n'a pas encore tourné longtemps sur de vrais postes : lisez les [Limites](#limites) avant
@@ -504,6 +545,11 @@ auquel ce logiciel parle ; le projet n'utilise pas le logo Nextcloud.
   système par utilisateur (`ncsyncd@alice`).
 - **`ncsync account|folder|takeover|handback|status|pause|resume|sync-now`** le configurent
   et le pilotent.
+- **`nc-client`** est le client de bureau : la fenêtre de réglages et l'icône de
+  notification du client officiel (assistant de compte avec Login Flow v2, choix de ce qui
+  est synchronisé, pages des dossiers, activité, notifications du serveur, conflits), qui
+  fait tourner le moteur lui-même ou se branche sur un `ncsyncd` déjà lancé. Voir
+  [Le client de bureau](#le-client-de-bureau--nc-client).
 
 Le but est de **se comporter exactement comme le client officiel** : mêmes décisions de
 découverte, de réconciliation et de propagation, même journal sur le disque
@@ -531,31 +577,66 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 
 ### Installation
 
-**Binaires des versions publiées** (Linux x86_64 et aarch64, glibc 2.39 ou plus récente :
-Debian 13, Ubuntu 24.04 et suivantes) : téléchargez l'archive et `SHA256SUMS` sur la
-[page des versions](https://github.com/Le-Syl21/nextcloud-client-rs/releases), vérifiez-les
-(l'empreinte de la clé figure dans les notes de version), puis installez les deux
-programmes là où les unités systemd les attendent :
+**Binaires des versions publiées** : téléchargez l'archive de votre système et
+`SHA256SUMS` sur la [page des versions](https://github.com/Le-Syl21/nextcloud-client-rs/releases) :
+
+| système | archive |
+|---|---|
+| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) | `nextcloud-client-rs-linux-*.tar.gz` |
+| Windows 10 et 11, x86_64 (signé) | `nextcloud-client-rs-windows-x86_64.zip` |
+| macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) | `nextcloud-client-rs-macos-*.tar.gz` |
+
+Sous Linux, vérifiez-les puis installez les programmes là où les unités systemd les
+attendent :
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify nextcloud-client-rs-linux-x86_64.tar.gz -R Le-Syl21/nextcloud-client-rs   # facultatif : construit par la CI de ce dépôt
 tar xzf nextcloud-client-rs-linux-x86_64.tar.gz
 cd nextcloud-client-rs-linux-x86_64
-sudo install -m755 ncsync ncsyncd /usr/bin/
+sudo install -m755 ncsync ncsyncd nc-client /usr/bin/
+# le client de bureau dans le menu des applications
+sudo cp -r share/applications share/icons /usr/share/
 ```
 
 Les unités du dossier `systemd/` lancent `/usr/bin/ncsyncd` ; si vous le placez ailleurs
 (`/usr/local/bin`, `~/.cargo/bin`), modifiez leur `ExecStart=`.
 
+Sous Windows, décompressez l'archive où vous voulez et lancez `nc-client.exe`. Sous macOS,
+décompressez l'archive et déplacez `nc-client.app` dans `Applications` ; `ncsync` et
+`ncsyncd` sont à côté.
+
 **Depuis les sources** (Rust 1.89 ou plus récent ; SQLite est intégré, aucune bibliothèque
 système n'est nécessaire) :
 
 ```sh
-cargo install --locked --git https://github.com/Le-Syl21/nextcloud-client-rs ncsync ncsyncd
+cargo install --locked --git https://github.com/Le-Syl21/nextcloud-client-rs ncsync ncsyncd nc-client
 # ou, depuis un clone :
-cargo build --release -p ncsync -p ncsyncd   # target/release/ncsync, target/release/ncsyncd
+cargo build --release -p ncsync -p ncsyncd -p nc-client   # dans target/release/
 ```
+
+### Le client de bureau : `nc-client`
+
+`nc-client` reprend la fenêtre et l'icône de notification du client officiel, sur le même
+moteur. Au premier lancement, il ouvre l'assistant de compte : l'adresse du serveur, puis
+Login Flow v2 dans le navigateur (ou un mot de passe d'application), puis où et quoi
+synchroniser. Ensuite il vit dans la zone de notification ; la fenêtre contient la vue
+d'ensemble, une page par compte (dossiers avec leur progression et leur menu, choix de ce
+qui est synchronisé, fichiers ignorés, réglages de connexion, connexion et déconnexion), la
+page Activité (erreurs de synchronisation, conflits à résoudre, noms invalides à renommer,
+notifications et activité du serveur), et les pages Général, Avancé et À propos. Il parle
+anglais et français, suit le thème du système et peut démarrer avec la session.
+
+- Si un `ncsyncd` tourne déjà pour la même configuration, `nc-client` s'y branche au lieu
+  de lancer un second moteur : la fenêtre pilote alors le service (la déconnexion devient
+  une pause, avec un « Se déconnecter… » explicite).
+- `nc-client --background` démarre dans la zone de notification seulement ; un second
+  lancement affiche la fenêtre.
+- Notifications de bureau : erreurs et conflits en fin de synchronisation, nouveaux gros
+  dossiers, notifications du serveur, quota à 80, 90 et 95 % (chacune se désactive).
+- Avancé → Journaux écrit un journal dans un dossier temporaire, et « Créer une archive de
+  débogage » réunit journaux, configuration et bases de synchronisation dans un zip pour un
+  rapport de bogue.
 
 ### Synchronisation ponctuelle : `ncsync sync`
 
@@ -861,7 +942,8 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
 ### Limites
 
 - **Linux d'abord.** Le moteur se compile et est testé en CI sous Windows et macOS aussi
-  (`docs/gui-plan.md`, phases P1 à P3), mais seul Linux est publié et entièrement porté. Sous
+  (`docs/gui-plan.md`, phases P1 à P3) et des archives Windows et macOS sont publiées, mais
+  Linux est le seul système entièrement porté et utilisé au quotidien. Sous
   Windows, le surveillant de dossiers (`ReadDirectoryChangesW`), la reprise via le
   gestionnaire d'identifiants, les chemins longs, les attributs de fichiers et la détection
   de verrous, la gestion des conflits de casse et les ACL de dossiers sont portés ; le
@@ -874,9 +956,11 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
 - **Pas de fichiers virtuels** (fichiers téléchargés seulement à la première ouverture). Les
   dossiers en mode fichiers virtuels sont refusés, par `ncsyncd` comme par
   `--isvfsenabled 1`.
-- **Pas d'interface graphique, pas d'icône de notification, pas d'intégration au
-  gestionnaire de fichiers.** `ncsync status` et le journal de systemd permettent de voir ce
-  qu'il fait.
+- **Pas d'intégration au gestionnaire de fichiers** (icônes de statut, menu contextuel), pas
+  de partage, pas de notifications Talk, pas de mise à jour automatique. Le client de bureau
+  a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux
+  (session de bureau, conteneurs avec une zone de notification et un serveur de
+  notifications de test) bien plus que sous Windows et macOS.
 - **L'envoi groupé (bulk upload) est désactivé**, comme dans la v34.0.5 qui le désactive :
   il est porté (un seul `POST /remote.php/dav/bulk` pour beaucoup de petits fichiers) mais
   pas proposé.
@@ -896,11 +980,12 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
 ### Compiler et tester
 
 ```sh
-cargo build --release -p ncsync -p ncsyncd
+cargo build --release -p ncsync -p ncsyncd -p nc-client
 cargo test --workspace
 tools/itest/run.sh          # ncsync sync de bout en bout contre un conteneur Nextcloud jetable (Docker)
 tools/itest/run-daemon.sh   # ncsyncd de bout en bout, avec redis et notify_push
 tools/itest/run.sh --down
+tools/guitest/run.sh        # nc-client dans un conteneur : icône, branchement, parcours de l'assistant (egui-mcp)
 ```
 
 La pile d'intégration est un projet compose à part (`ncrs-itest`, port 18080 sur
