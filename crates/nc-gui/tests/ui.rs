@@ -184,10 +184,11 @@ fn window_pages_dialogs_theme_and_language() {
     assert!(!root.join(copy).exists());
     h.get_by_label("No activity yet.");
 
-    // an invalid name: rename it from its row
-    std::fs::write(root.join("bad:name.txt"), "x").unwrap();
-    item.file = "bad:name.txt".into();
-    item.status = "FileNameInvalid".into();
+    // a name the server refuses: rename it from its row (a name every
+    // system can store locally, so the test runs on Windows too)
+    std::fs::write(root.join("refused name.txt"), "x").unwrap();
+    item.file = "refused name.txt".into();
+    item.status = "FileNameInvalidOnServer".into();
     item.instruction = "CSYNC_INSTRUCTION_ERROR".into();
     item.error_string = "invalid character".into();
     h.state_mut().apply_event(
@@ -200,12 +201,15 @@ fn window_pages_dialogs_theme_and_language() {
     h.run();
     h.get_by_label("Rename").click();
     h.run();
+    h.state_mut().rename_to("a:b.txt");
+    h.run();
     h.get_by_label("The name cannot contain \":\".");
     h.state_mut().rename_to("good name.txt");
     h.run();
     h.get_by_label("Rename file").click();
     h.run();
     assert!(root.join("good name.txt").exists());
+    assert!(!root.join("refused name.txt").exists());
     assert!(h.state().dialog.is_none());
 
     // general page, dark theme

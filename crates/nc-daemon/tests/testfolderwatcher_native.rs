@@ -151,8 +151,19 @@ impl TestFolderWatcher {
     /// `init()`: the watcher is armed; what the fixture itself did is not
     /// reported to the test.
     async fn init(&mut self) {
-        // Let the thread arm its first request, then forget what the
-        // creation of the tree reported.
+        // Wait until the watcher reports at all (FSEvents can take seconds
+        // to start on a slow runner, and a fixed delay lost the first
+        // change): touch a probe file until an event comes, then forget what
+        // the probe and the creation of the tree reported.
+        let probe = format!("{}/.watcher-probe", self.root_path);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) {
+            fs::write(&probe, t.elapsed().as_millis().to_string()).unwrap();
+            if self.wait(Duration::from_millis(500)).await {
+                break;
+            }
+        }
+        fs::remove_file(&probe).unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         while self.rx.try_recv().is_ok() {}
         self.spy.clear();
