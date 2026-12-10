@@ -1551,15 +1551,36 @@ are released.
   on 2026-12-10, after two fixes it found (a Windows-only test file name,
   the FSEvents start-up delay on the Intel runner).
 
-**Before the first tag:** the `signing` environment of this repository has
-no secrets yet (`APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`,
-`APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID`, `CERTUM_EMAIL`,
-`CERTUM_OTP`, as in PinReady); without them the signing jobs fail and the
-release does not happen.
+**First tag:** v0.1.0-beta.4, released 2026-12-10 with the signing
+secrets copied from PinReady; both signing jobs passed on the first try.
 
-**Left:** a Windows installer with a Start-menu shortcut carrying the
-AppUserModelID (the toasts fall back to PowerShell's id until then); a
-`.dmg`; AppImage or Flatpak (D7); the Windows executable icon resource.
+**Windows VM walk (2026-12-10, after beta.4):** the beta.4 zip, in the
+Windows 11 VM without its GPU, against the itest server.
+
+- `ncsync sync`: upload with accented names, download, a local deletion
+  pushed to the server, a both-sides edit kept as a conflicted copy: all
+  as on Linux.
+- `nc-client` exited at start: Windows without a GPU driver (VMs, Remote
+  Desktop) only offers OpenGL 1.1, glow refuses it, and the engine went
+  down with the window. Fixed: Windows draws with wgpu (Direct3D 12,
+  falling back to the WARP software adapter).
+- Then the whole path works: the wizard (server, password login, local
+  folder), the first sync, the account page, the tray icon (in the
+  overflow) and its menu, a server notification on the Activity page, the
+  stored credential after a restart, a new local file uploaded about 5 s
+  later.
+- Toasts were never shown: Windows accepts toasts for an unknown
+  AppUserModelID, files them in the history, and does not display them.
+  Fixed: the client registers the id under
+  `HKCU\Software\Classes\AppUserModelId\io.github.le_syl21.nc_client`
+  (`DisplayName`, `IconUri` pointing at a PNG it writes) before its first
+  toast. Checked: toasts then show, with the nc-client name and icon on a
+  fresh id (Windows caches the name of an id at its first toast).
+
+**Left:** a Windows installer with a Start-menu shortcut (no longer needed
+for toasts); a `.dmg`; AppImage or Flatpak (D7); the Windows executable
+icon resource; the takeover from the official Windows client, not walked
+yet.
 
 ### LATER (after v1)
 
@@ -1588,8 +1609,8 @@ Additions for this project:
 
 ### 9.2 Windows VM bench
 
-The disposable `winvm` container (GTX 1080 passthrough, so egui_glow has
-real OpenGL), driven through `~/.cache/claude-work/winvm/winssh` (SSH on
+The disposable `winvm` container (with or without the GTX 1080
+passthrough: Windows draws with wgpu, which falls back to WARP), driven through `~/.cache/claude-work/winvm/winssh` (SSH on
 127.0.0.1:2222), `winui` (the interactive desktop session) and
 `C:\cab\{input,shot}.ps1`.
 
@@ -1599,9 +1620,10 @@ real OpenGL), driven through `~/.cache/claude-work/winvm/winssh` (SSH on
   - real binaries from the `windows-2025` CI job, or built natively in the
     VM.
 - **Server:** the itest server listens on 127.0.0.1:18080 only and must
-  stay that way. Reach it from the VM with an SSH remote forward:
-  `winssh -R 18080:127.0.0.1:18080 …`, then `http://127.0.0.1:18080`
-  inside the VM. Nothing is exposed and the compose file stays untouched.
+  stay that way. Attach the VM container to the itest network
+  (`docker network connect ncrs-itest-net <vm container>`) and map `nc` to
+  the server's address in the VM's `hosts` file: `http://nc:18080` is
+  already a trusted domain. Nothing is exposed on the host.
 - **Takeover tests:** install the official v34.0.5 Windows client in the
   VM (it is disposable), set up a classic folder, then
   `ncsync takeover` / GUI takeover and hand-back.
