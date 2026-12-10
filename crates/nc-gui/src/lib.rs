@@ -80,6 +80,9 @@ pub fn run(options: RunOptions) -> ExitCode {
     let native = eframe::NativeOptions {
         viewport,
         persistence_path: dirs::config_dir().map(|d| d.join("nc-client/window.ron")),
+        // See the eframe entry of the Windows dependencies in Cargo.toml.
+        #[cfg(windows)]
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     let config_file = location.config_file.to_string_lossy().into_owned();

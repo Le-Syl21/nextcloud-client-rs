@@ -38,6 +38,10 @@ zbus.workspace = true
 notify-rust.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# wgpu (Direct3D 12, with Microsoft's WARP software adapter when there is no
+# GPU driver) instead of OpenGL: virtual machines, Remote Desktop sessions and
+# PCs without a graphics driver only offer OpenGL 1.1, which glow refuses.
+eframe = { workspace = true, features = ["wgpu"] }
 windows-registry.workspace = true
 tauri-winrt-notification.workspace = true
 
