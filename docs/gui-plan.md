@@ -1530,6 +1530,37 @@ dismisses it and checks it is gone on the server.
 Release order: as for our other trees, only after the engine milestones
 are released.
 
+**Status (2026-12-10): done, waiting for the first tag.**
+
+- `ci.yml` builds `ncsync`, `ncsyncd` and `nc-client` on Linux (x86_64,
+  aarch64), Windows x86_64 and macOS (aarch64 on `macos-latest`, x86_64
+  on `macos-26-intel`), after clippy and the tests on each system.
+- Archives: Linux `.tar.gz` with the three programs, the systemd units,
+  `share/applications/io.github.le_syl21.nc_client.desktop` and its
+  256 px icon (glibc floor checked for `nc-client` too); Windows `.zip`;
+  macOS `.tar.gz` with `nc-client.app` (`Info.plist`, `.icns` made by
+  `iconutil` from `cargo run -p nc-gui --example app_icon`) and the two
+  command-line programs.
+- At a tag, behind the `signing` environment: `sign-windows`
+  (Authenticode with ssign, checked with osslsigncode: digest, timestamp,
+  verification) and `sign-apple` (Developer ID, hardened runtime,
+  notarization, stapled `.app`); then `SHA256SUMS` of the five archives,
+  provenance attestations and the release.
+- README (both languages) and CHANGELOG describe `nc-client`.
+- A manual run of the workflow (no signing) was green on the five systems
+  on 2026-12-10, after two fixes it found (a Windows-only test file name,
+  the FSEvents start-up delay on the Intel runner).
+
+**Before the first tag:** the `signing` environment of this repository has
+no secrets yet (`APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_ID`, `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID`, `CERTUM_EMAIL`,
+`CERTUM_OTP`, as in PinReady); without them the signing jobs fail and the
+release does not happen.
+
+**Left:** a Windows installer with a Start-menu shortcut carrying the
+AppUserModelID (the toasts fall back to PowerShell's id until then); a
+`.dmg`; AppImage or Flatpak (D7); the Windows executable icon resource.
+
 ### LATER (after v1)
 
 User status, unified search, Assistant, file details and sharing, Talk
