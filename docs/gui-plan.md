@@ -1577,10 +1577,40 @@ Windows 11 VM without its GPU, against the itest server.
   toast. Checked: toasts then show, with the nc-client name and icon on a
   fresh id (Windows caches the name of an id at its first toast).
 
-**Left:** a Windows installer with a Start-menu shortcut (no longer needed
-for toasts); a `.dmg`; AppImage or Flatpak (D7); the Windows executable
-icon resource; the takeover from the official Windows client, not walked
-yet.
+**Takeover walk (same VM, official client 35.0.5):**
+
+- The official client opens no window either without a GPU driver; it needs
+  `QT_QUICK_BACKEND=software`.
+- Its new folders use virtual files on Windows (`FoldersWithPlaceholders`,
+  `virtualFilesMode=wincfapi`, dehydrated placeholders). `ncsync takeover`
+  refuses them, and nothing is touched. The message now gives the way out:
+  "Disable virtual file support" in the official client, which downloads
+  the files and moves the folder to `Folders`.
+- Then takeover works: the app password is read from the Credential Manager
+  (`Nextcloud_win_app-password:http://nc:18080/:0`) and copied to ours, and
+  the journal is reused, so the first `ncsyncd` sync transfers nothing. A
+  new local file is uploaded; `handback` removes our account and credential
+  and keeps the official credential.
+- The official client's first sync after the handback transfers nothing,
+  but it showed `UPDATE_METADATA` on every file: our journal inode kept the
+  64-bit file index, while upstream masks it to 48 bits
+  (`csync_vio_local_win.cpp:218`). Fixed in `nc-platform` (and a Windows
+  test).
+- The CLI help gave Linux default paths on Windows; it now names the default
+  of each system.
+
+**Installer:** NSIS, per user (no administrator rights,
+`%LOCALAPPDATA%\Programs\nc-client`), Start-menu shortcut, "Installed apps"
+entry, uninstaller (removes the Run value when it starts this copy and the
+AUMID registration, keeps the configuration). Built on Linux by
+`sign-windows` around the signed executables, then signed. The `lint` job
+compiles the script on every run. Walked in the VM: install, uninstall and
+its cleanup. `nc-client.exe` carries its icon and version information
+(winresource, `contrib/windows/nc-client.ico` written by the `app_icon`
+example).
+
+**Left:** a `.dmg`; AppImage or Flatpak (D7); virtual files (LATER); the
+installer's wizard picture is NSIS's default.
 
 ### LATER (after v1)
 
