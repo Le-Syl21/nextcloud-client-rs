@@ -4,7 +4,7 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 0.1.0-beta.4 (2026-12-10)
 
 - **`nc-client`, the desktop client (phases P4 to P7 of `docs/gui-plan.md`).** A new
   crate, `nc-gui` (egui), and a new program, `nc-client`: the official client's settings
