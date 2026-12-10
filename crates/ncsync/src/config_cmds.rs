@@ -22,8 +22,10 @@ use nc_dav::HttpClientOptions;
 /// Which configuration file to use.
 #[derive(Args, Debug, Clone)]
 pub struct ConfigArgs {
-    /// Configuration file (default: ~/.config/ncsyncd/ncsyncd.cfg, or
-    /// /var/lib/ncsyncd/USER/ncsyncd.cfg with --instance USER).
+    /// Configuration file (default: ncsyncd/ncsyncd.cfg in the user's configuration folder:
+    /// ~/.config on Linux, %APPDATA% on Windows, ~/Library/Application
+    /// Support on macOS; /var/lib/ncsyncd/USER/ncsyncd.cfg
+    /// with --instance USER).
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
     /// Work on the system instance ncsyncd@USER, which runs as USER
@@ -152,7 +154,9 @@ pub struct FolderRemoveArgs {
 pub struct TakeoverArgs {
     /// The official client's folder: its local path or its alias.
     folder: String,
-    /// The official client's configuration (default ~/.config/Nextcloud/nextcloud.cfg).
+    /// The official client's configuration (default: ~/.config/Nextcloud/nextcloud.cfg on Linux,
+    /// %APPDATA%\Nextcloud\nextcloud.cfg on Windows,
+    /// ~/Library/Preferences/Nextcloud/nextcloud.cfg (or its sandbox container) on macOS).
     #[arg(long, value_name = "CFG")]
     from: Option<PathBuf>,
     /// If the official client's app password cannot be read from the

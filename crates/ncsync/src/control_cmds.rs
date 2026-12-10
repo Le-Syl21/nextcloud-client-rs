@@ -16,16 +16,17 @@ use nc_daemon::control::{Request, default_socket_path, request};
 #[derive(Args, Debug, Clone)]
 pub struct ControlArgs {
     /// The daemon's control socket (default: the one of the daemon using the
-    /// configuration, $XDG_RUNTIME_DIR/ncsyncd/HASH.sock, or
-    /// /run/ncsyncd/NAME/HASH.sock with --instance).
+    /// configuration: $XDG_RUNTIME_DIR/ncsyncd/HASH.sock on Linux,
+    /// /run/ncsyncd/NAME/HASH.sock with --instance, a named pipe on Windows).
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
     /// Talk to the system instance ncsyncd@NAME.
     #[arg(long, value_name = "NAME")]
     instance: Option<String>,
     /// The daemon's configuration file, which names its socket (default
-    /// ~/.config/ncsyncd/ncsyncd.cfg, or /var/lib/ncsyncd/NAME/ncsyncd.cfg
-    /// with --instance).
+    /// ncsyncd/ncsyncd.cfg in the user's configuration folder:
+    /// ~/.config on Linux, %APPDATA% on Windows, ~/Library/Application
+    /// Support on macOS; /var/lib/ncsyncd/NAME/ncsyncd.cfg with --instance).
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
     /// Print the daemon's JSON answer.

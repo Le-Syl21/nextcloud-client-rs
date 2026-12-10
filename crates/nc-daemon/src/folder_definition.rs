@@ -103,7 +103,7 @@ pub struct FolderDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FolderError {
     #[error(
-        "folder {alias:?} ({path}) uses virtual files (mode {mode}); ncsyncd only syncs folders without virtual files"
+        "folder {alias:?} ({path}) uses virtual files (mode {mode}); ncsyncd only syncs folders without virtual files: turn them off in the official client first (the folder's menu, \"Disable virtual file support\", which downloads the files)"
     )]
     VirtualFilesNotSupported {
         alias: String,

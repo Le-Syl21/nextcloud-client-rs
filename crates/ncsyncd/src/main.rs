@@ -33,17 +33,21 @@ struct Cli {
     /// password files).
     #[arg(long, value_name = "USER")]
     instance: Option<String>,
-    /// Configuration file (default ~/.config/ncsyncd/ncsyncd.cfg, or
-    /// /var/lib/ncsyncd/USER/ncsyncd.cfg with --instance USER).
+    /// Configuration file (default ncsyncd/ncsyncd.cfg in the user's configuration folder:
+    /// ~/.config on Linux, %APPDATA% on Windows, ~/Library/Application
+    /// Support on macOS; /var/lib/ncsyncd/USER/ncsyncd.cfg
+    /// with --instance USER).
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
-    /// Control socket (default $XDG_RUNTIME_DIR/ncsyncd/HASH.sock, or
-    /// /run/ncsyncd/NAME/HASH.sock with --instance, HASH naming the
-    /// configuration file).
+    /// Control socket (default: one per configuration file, HASH naming it:
+    /// $XDG_RUNTIME_DIR/ncsyncd/HASH.sock on Linux, /run/ncsyncd/NAME/HASH.sock
+    /// with --instance, a named pipe on Windows).
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
     /// The official client's configuration, to refuse folders it also syncs
-    /// (default ~/.config/Nextcloud/nextcloud.cfg).
+    /// (default: ~/.config/Nextcloud/nextcloud.cfg on Linux,
+    /// %APPDATA%\Nextcloud\nextcloud.cfg on Windows,
+    /// ~/Library/Preferences/Nextcloud/nextcloud.cfg (or its sandbox container) on macOS).
     #[arg(long = "official-config", value_name = "PATH")]
     official_config: Option<PathBuf>,
     /// Trust the TLS certificates of the servers (accept invalid certificates).

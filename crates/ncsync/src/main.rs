@@ -145,7 +145,7 @@ struct SyncArgs {
     #[arg(long, value_name = "PATH", default_value = "/")]
     path: String,
     /// Use the given configuration directory: DIR/ncsyncd.cfg instead of
-    /// ~/.config/ncsyncd/ncsyncd.cfg (created if missing).
+    /// the user's ncsyncd.cfg (created if missing).
     #[arg(long, value_name = "DIR")]
     confdir: Option<String>,
 
