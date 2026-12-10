@@ -44,6 +44,8 @@ notify-rust.workspace = true
 eframe = { workspace = true, features = ["wgpu"] }
 windows-registry.workspace = true
 tauri-winrt-notification.workspace = true
+# The toast icon written for the AppUserModelId registration (notify.rs).
+png.workspace = true
 
 [dev-dependencies]
 png.workspace = true
