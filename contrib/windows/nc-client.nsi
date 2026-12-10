@@ -40,8 +40,9 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-2.0-or-later"
 
 !include "MUI2.nsh"
 
-!define MUI_ICON "${__FILEDIR__}\nc-client.ico"
-!define MUI_UNICON "${__FILEDIR__}\nc-client.ico"
+; makensis runs from this folder: the icon is found next to the script.
+!define MUI_ICON "nc-client.ico"
+!define MUI_UNICON "nc-client.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\nc-client.exe"
 
