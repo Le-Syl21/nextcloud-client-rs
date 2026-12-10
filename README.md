@@ -65,7 +65,7 @@ How close it is:
 | system | archive |
 |---|---|
 | Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later) | `nextcloud-client-rs-linux-*.tar.gz` |
-| Windows 10 and 11, x86_64 (signed) | `nextcloud-client-rs-windows-x86_64.zip` |
+| Windows 10 and 11, x86_64 (signed): installer, or portable archive | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 or later, Apple silicon or Intel (signed and notarized) | `nextcloud-client-rs-macos-*.tar.gz` |
 
 On Linux, check them and install the programs where the systemd units expect them:
@@ -83,7 +83,10 @@ sudo cp -r share/applications share/icons /usr/share/
 The units in `systemd/` start `/usr/bin/ncsyncd`; if you put it elsewhere
 (`/usr/local/bin`, `~/.cargo/bin`), change their `ExecStart=`.
 
-On Windows, unzip the archive anywhere and start `nc-client.exe`. On macOS, unpack the
+On Windows, run the installer: no administrator rights are needed, it installs for the
+current user in `%LOCALAPPDATA%\Programs\nc-client` with a Start-menu shortcut, and
+"Installed apps" uninstalls it (your configuration and synced files are kept). Or unzip
+the portable archive anywhere and start `nc-client.exe`. On macOS, unpack the
 archive and move `nc-client.app` to `Applications`; `ncsync` and `ncsyncd` are next to it.
 
 **From source** (Rust 1.89 or later; SQLite is built in, no system library is needed):
@@ -367,7 +370,9 @@ ncsync handback 1             # gives it back, restoring its original entry
 entry when it can be read, otherwise Login Flow v2 or `--app-password-file`) and the folder
 entry, keeping the local path and the journal, and removes the folder from the official
 configuration (a backup of the official file is kept as `nextcloud.cfg.ncsyncd-bak`). Both
-commands refuse while the official client runs.
+commands refuse while the official client runs. A folder with virtual files (the official
+client's default on Windows) is refused: turn them off first in the official client (the
+folder's menu, "Disable virtual file support", which downloads the files).
 
 ### Divergences from upstream
 
@@ -583,7 +588,7 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 | système | archive |
 |---|---|
 | Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) | `nextcloud-client-rs-linux-*.tar.gz` |
-| Windows 10 et 11, x86_64 (signé) | `nextcloud-client-rs-windows-x86_64.zip` |
+| Windows 10 et 11, x86_64 (signé) : installateur, ou archive portable | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) | `nextcloud-client-rs-macos-*.tar.gz` |
 
 Sous Linux, vérifiez-les puis installez les programmes là où les unités systemd les
@@ -602,7 +607,11 @@ sudo cp -r share/applications share/icons /usr/share/
 Les unités du dossier `systemd/` lancent `/usr/bin/ncsyncd` ; si vous le placez ailleurs
 (`/usr/local/bin`, `~/.cargo/bin`), modifiez leur `ExecStart=`.
 
-Sous Windows, décompressez l'archive où vous voulez et lancez `nc-client.exe`. Sous macOS,
+Sous Windows, lancez l'installateur : il ne demande pas de droits d'administrateur,
+installe pour l'utilisateur courant dans `%LOCALAPPDATA%\Programs\nc-client` avec un
+raccourci dans le menu Démarrer, et « Applications installées » le désinstalle (votre
+configuration et vos fichiers synchronisés sont gardés). Ou décompressez l'archive portable
+où vous voulez et lancez `nc-client.exe`. Sous macOS,
 décompressez l'archive et déplacez `nc-client.app` dans `Applications` ; `ncsync` et
 `ncsyncd` sont à côté.
 
@@ -904,7 +913,10 @@ trousseau du client officiel quand c'est possible, sinon par Login Flow v2 ou
 `--app-password-file`) et l'entrée du dossier, en gardant le chemin local et le journal, et
 retire le dossier de la configuration officielle (une copie du fichier officiel est gardée
 sous `nextcloud.cfg.ncsyncd-bak`). Les deux commandes refusent de s'exécuter tant que le
-client officiel tourne.
+client officiel tourne. Un dossier en fichiers virtuels (le réglage par défaut du client
+officiel sous Windows) est refusé : désactivez-les d'abord dans le client officiel (menu du
+dossier, « Désactiver la prise en charge des fichiers virtuels », qui télécharge les
+fichiers).
 
 ### Écarts avec l'amont
 

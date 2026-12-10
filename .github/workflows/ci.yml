@@ -49,6 +49,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+      # The installer script, compiled with placeholder files: sign-windows
+      # builds the real one only for a tag, after the signature.
+      - name: Check the Windows installer script
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y nsis
+          src=$(mktemp -d)
+          touch "$src"/{nc-client,ncsync,ncsyncd}.exe "$src"/{README.md,CHANGELOG.md,LICENSE}
+          makensis -V2 -WX -DVERSION=0.0.0-check -DNUMVERSION=0.0.0.0 -DSRC="$src" \
+            -DOUTFILE="$RUNNER_TEMP/setup-check.exe" contrib/windows/nc-client.nsi
+
   # Windows and macOS: the cfg-gated code is invisible to the Linux clippy, so
   # each system lints and tests its own, then builds and packages the CLI,
   # the daemon and the GUI (nc-client). The archives are signed by the jobs
@@ -321,11 +331,13 @@ jobs:
     runs-on: ubuntu-24.04
     environment: signing
     steps:
-      - name: Install ssign and osslsigncode
+      - uses: actions/checkout@v7
+
+      - name: Install ssign, osslsigncode and NSIS
         run: |
           curl -fsSL https://github.com/Le-Syl21/ssign/releases/latest/download/ssign-linux-x86_64.tar.gz | tar xz
           sudo install -m755 ssign /usr/local/bin/ssign
-          sudo apt-get update -qq && sudo apt-get install -y osslsigncode
+          sudo apt-get update -qq && sudo apt-get install -y osslsigncode nsis
 
       - name: Download the Windows archive
         uses: actions/download-artifact@v8
@@ -357,6 +369,14 @@ jobs:
           rm "$name.zip"
           zip -qr "$name.zip" "$name"
           unzip -l "$name.zip"
+          # The per-user installer, around the signed executables, then
+          # signed itself (contrib/windows/nc-client.nsi).
+          version="${GITHUB_REF_NAME#v}"
+          makensis -V2 -WX -DVERSION="$version" -DNUMVERSION="${version%%-*}.0" \
+            -DSRC="$PWD/$name" -DOUTFILE="$PWD/$name-setup.exe" \
+            "$GITHUB_WORKSPACE/contrib/windows/nc-client.nsi"
+          ssign --verbose -n "nextcloud-client-rs" -u "https://github.com/${{ github.repository }}" "$name-setup.exe"
+          verify "$name-setup.exe"
 
       - name: Re-upload the signed archive
         uses: actions/upload-artifact@v7
@@ -364,6 +384,13 @@ jobs:
           name: nextcloud-client-rs-windows-x86_64
           path: dl/nextcloud-client-rs-windows-x86_64.zip
           overwrite: true
+
+      - name: Upload the signed installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: nextcloud-client-rs-windows-x86_64-setup
+          path: dl/nextcloud-client-rs-windows-x86_64-setup.exe
+          if-no-files-found: error
 
   # SHA256SUMS for all the archives, once they are signed.
   checksums:
@@ -384,7 +411,7 @@ jobs:
           sha256sum nextcloud-client-rs-* > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
-          [ "$(wc -l < SHA256SUMS)" -eq 5 ] || { echo "::error::expected 5 archives"; exit 1; }
+          [ "$(wc -l < SHA256SUMS)" -eq 6 ] || { echo "::error::expected 5 archives and the Windows installer"; exit 1; }
 
       - name: Upload the checksums
         uses: actions/upload-artifact@v7
@@ -432,7 +459,8 @@ jobs:
 
           | system | file |
           |---|---|
-          | Windows x86_64 (signed) | \`nextcloud-client-rs-windows-x86_64.zip\` |
+          | Windows x86_64 installer (signed, no administrator rights needed) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
+          | Windows x86_64 (signed, portable) | \`nextcloud-client-rs-windows-x86_64.zip\` |
           | macOS Apple silicon (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.tar.gz\` |
           | macOS Intel (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.tar.gz\` |
           | Linux x86_64 (glibc 2.39 or later) | \`nextcloud-client-rs-linux-x86_64.tar.gz\` |

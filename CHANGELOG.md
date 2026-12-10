@@ -4,6 +4,28 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- **Windows, after a walk in a Windows 11 virtual machine:**
+  - `nc-client` draws with wgpu (Direct3D 12, or Microsoft's WARP software adapter) instead
+    of OpenGL: without a GPU driver (virtual machines, Remote Desktop) Windows only offers
+    OpenGL 1.1, and beta.4 exited at start.
+  - Desktop notifications show: the client registers its AppUserModelID (name and icon) in
+    the user's registry before its first toast; Windows filed them silently before.
+  - A per-user installer (`nextcloud-client-rs-windows-x86_64-setup.exe`, signed, no
+    administrator rights): Start-menu shortcut, "Installed apps" entry, an uninstaller that
+    keeps the configuration and the synced files.
+  - `nc-client.exe` carries its icon and version information.
+  - The journal inode is the 48-bit file index, as upstream computes it: after a takeover
+    or a handback, the other client no longer rewrote the metadata of every file, and
+    renames across the switch are detected.
+  - Takeover and handback walked against the official client 35.0.5 (app password read from
+    the Credential Manager, journal reused: no transfer). A folder with virtual files, the
+    official default on Windows, is refused with the way out (turn them off in the official
+    client first).
+  - `--config`, `--socket`, `--official-config` and `--from` help texts give the default
+    paths of each system instead of the Linux ones.
+
 ## 0.1.0-beta.4 (2026-12-10)
 
 - **`nc-client`, the desktop client (phases P4 to P7 of `docs/gui-plan.md`).** A new
