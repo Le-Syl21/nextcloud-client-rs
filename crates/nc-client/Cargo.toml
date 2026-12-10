@@ -19,5 +19,10 @@ inspection = ["nc-gui/inspection"]
 nc-gui.workspace = true
 clap.workspace = true
 
+# The executable icon and version information (build.rs), native Windows
+# builds only: winresource drives the Windows SDK resource compiler.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [lints]
 workspace = true
