@@ -101,7 +101,10 @@ pub fn set_file_hidden(path: &str, hidden: bool) -> bool {
 /// (`csync_vio_local_win.cpp:198-224`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileInfo {
-    /// `nFileIndexHigh:nFileIndexLow`, the inode of the journal.
+    /// `nFileIndexHigh:nFileIndexLow` without its top 16 bits (the NTFS
+    /// sequence number), the inode of the journal: upstream masks it the same
+    /// way (`csync_vio_local_win.cpp:218`), so a journal shared with the
+    /// official client (takeover, handback) keeps matching inodes.
     pub file_index: u64,
     pub attributes: u32,
 }
@@ -124,7 +127,8 @@ pub fn file_info(path: &str) -> std::io::Result<FileInfo> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(FileInfo {
-        file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        file_index: ((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
+            & 0x0000_FFFF_FFFF_FFFF,
         attributes: info.dwFileAttributes,
     })
 }
@@ -908,5 +912,21 @@ mod tests {
         assert_eq!(after_read_write.AceCount, initial.AceCount);
         assert_eq!(after_read_write.AclBytesInUse, initial.AclBytesInUse);
         assert!(!has_access_denied_ace(&path));
+    }
+
+    // The journal inode is the 48-bit file index, as upstream computes it, so
+    // that a journal written by the official client matches ours; it survives
+    // a rename (what rename detection relies on).
+    #[test]
+    fn file_index_is_the_48_bit_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        std::fs::write(&a, b"x").unwrap();
+        let before = file_info(&a.to_string_lossy()).unwrap().file_index;
+        assert_ne!(before, 0);
+        assert_eq!(before >> 48, 0, "{before:#x} keeps the sequence number");
+        let b = dir.path().join("b.txt");
+        std::fs::rename(&a, &b).unwrap();
+        assert_eq!(file_info(&b.to_string_lossy()).unwrap().file_index, before);
     }
 }
