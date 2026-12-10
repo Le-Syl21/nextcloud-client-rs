@@ -28,6 +28,16 @@ pub enum Call {
     Blacklist(String),
     /// The quota of an account (`list-remote` of its root).
     Quota(String),
+    /// The server notifications of an account.
+    Notifications(String),
+    /// The server activity of an account.
+    Activity(String),
+    /// The navigation apps of an account.
+    Apps(String),
+    /// `cloud/user` of an account (its quota).
+    User(String),
+    /// A notification's action or dismissal: (account).
+    NotificationAction(String),
     /// Anything else: only an error is shown.
     Other,
 }

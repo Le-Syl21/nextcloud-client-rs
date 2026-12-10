@@ -28,8 +28,7 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let level = if cli.logdebug { "debug" } else { "info" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+    nc_gui::logging::init(cli.logdebug);
     nc_gui::run(nc_gui::RunOptions {
         background: cli.background,
         config: cli.config,

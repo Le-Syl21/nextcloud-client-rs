@@ -20,7 +20,7 @@ root="$(cd "$here/../.." && pwd)"
 work="${1:-$HOME/.cache/ncrs-guitest}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$work"
-cp "$here/scenario.sh" "$here/sni_watcher.py" "$work/"
+cp "$here/scenario.sh" "$here/sni_watcher.py" "$here/notify_recorder.py" "$work/"
 docker build -q -t ncgui-bench "$here" >/dev/null
 cargo build -q --manifest-path "$root/Cargo.toml" -p nc-client -p ncsync -p ncsyncd --features nc-client/inspection
 command -v egui-mcp >/dev/null || fail "egui-mcp is missing: cargo install egui_mcp"

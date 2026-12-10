@@ -18,7 +18,6 @@ inspection = ["nc-gui/inspection"]
 [dependencies]
 nc-gui.workspace = true
 clap.workspace = true
-env_logger.workspace = true
 
 [lints]
 workspace = true

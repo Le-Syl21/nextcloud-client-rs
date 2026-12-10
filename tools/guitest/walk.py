@@ -7,7 +7,7 @@ itest server: walk.py <work dir>.
 
 Add an account with Login Flow v2 (the grant is done by grant.py), choose
 what to sync, check the files, include the folder again, change an
-advanced setting, remove the folder and the account; the configuration
+advanced setting, dismiss a server notification, remove the folder and the account; the configuration
 file is checked after each step."""
 import json
 import os
@@ -172,6 +172,39 @@ def main():
     ui.click("Move removed files to trash", "CheckBox")
     until(lambda: "moveToTrash=true" in config(), "moveToTrash written", 10)
     ui.shot("6-advanced")
+
+    step("activity: a server notification, then dismiss it")
+    subprocess.run(["docker", "exec", "-u", "www-data", "ncrs-itest-nc", "php", "occ",
+                    "notification:generate", "admin", "Walk notification",
+                    "-l", "Sent by walk.py"], check=True, capture_output=True)
+    ui.click("Activity")
+    # the notifications are polled every minute
+    ui.wait("Walk notification", 90)
+    ui.shot("7-activity")
+
+    def notified():
+        try:
+            with open(os.path.join(work, "notify.jsonl")) as f:
+                return [json.loads(l) for l in f]
+        except FileNotFoundError:
+            return []
+    until(lambda: any(n["summary"] == "Walk notification" and n["body"] == "Sent by walk.py"
+                      and n["desktop_entry"] == "io.github.le_syl21.nc_client"
+                      for n in notified()),
+          "desktop notification sent", 10)
+    # the notifications already on the server at the first poll stay quiet
+    assert not any("app password" in n["summary"] for n in notified()), notified()
+    ui.click("Dismiss", "Button")
+
+    def server_notifications():
+        r = subprocess.run(
+            ["curl", "-s", "-u", "admin:ncrs-itest-admin-pw", "-H", "OCS-APIRequest: true",
+             "-H", "Accept: application/json",
+             "http://127.0.0.1:18080/ocs/v2.php/apps/notifications/api/v2/notifications"],
+            check=True, capture_output=True, text=True)
+        return [n["subject"] for n in json.loads(r.stdout)["ocs"]["data"]]
+    until(lambda: "Walk notification" not in server_notifications(),
+          "notification dismissed on the server", 15)
 
     step("remove the folder, then the account")
     ui.click("admin@127.0.0.1:18080")

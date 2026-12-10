@@ -12,7 +12,7 @@ use nc_daemon::ui_event::{AccountSnapshot, FolderSnapshot, Snapshot, UiEvent};
 use nc_gui::app::{App, Page};
 use nc_gui::theme::Theme;
 
-fn snapshot() -> Snapshot {
+fn snapshot(local: &str) -> Snapshot {
     Snapshot {
         accounts: vec![AccountSnapshot {
             id: "0".into(),
@@ -30,7 +30,7 @@ fn snapshot() -> Snapshot {
         folders: vec![FolderSnapshot {
             alias: "1".into(),
             account: "0".into(),
-            local_path: "/home/alice/Nextcloud/".into(),
+            local_path: local.into(),
             remote_path: "/".into(),
             paused: false,
             syncing: false,
@@ -52,9 +52,18 @@ fn snapshot() -> Snapshot {
 
 #[test]
 fn window_pages_dialogs_theme_and_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "server").unwrap();
+    let copy = "a (conflicted copy 2026-12-09 101500).txt";
+    std::fs::write(root.join(copy), "local").unwrap();
+    let local = format!("{}/", root.display());
     let mut h = Harness::builder()
         .with_size(egui::vec2(640.0, 720.0))
-        .build_ui_state(|ui, app: &mut App| app.draw(ui), App::for_test(snapshot()));
+        .build_ui_state(
+            |ui, app: &mut App| app.draw(ui),
+            App::for_test(snapshot(&local)),
+        );
     h.run();
 
     // the status page lists the account (elided in the sidebar) and its folder
@@ -137,6 +146,67 @@ fn window_pages_dialogs_theme_and_language() {
     h.get_by_label("Info").click();
     h.run();
     h.get_by_label("Legal notice");
+
+    // a conflict reported by the sync shows on the Activity page
+    let mut item = nc_daemon::ui_event::CompletedItem {
+        file: "a.txt".into(),
+        rename_target: String::new(),
+        instruction: "CSYNC_INSTRUCTION_CONFLICT".into(),
+        direction: "Down".into(),
+        status: "Conflict".into(),
+        error_string: String::new(),
+        size: 6,
+        category: "NoError".into(),
+    };
+    h.state_mut().apply_event(
+        &ctx,
+        UiEvent::ItemCompleted {
+            folder: "1".into(),
+            item: item.clone(),
+        },
+    );
+    h.run();
+    h.get_by_label("Activity (1)").click();
+    h.run();
+    assert_eq!(h.state().page, Page::Activity);
+    h.get_by_label("Resolve").click();
+    h.run();
+    h.get_by_label("1 file conflicts");
+    h.get_by_label("Local version").click();
+    h.run();
+    h.get_by_label("Resolve").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "local"
+    );
+    assert!(!root.join(copy).exists());
+    h.get_by_label("No activity yet.");
+
+    // an invalid name: rename it from its row
+    std::fs::write(root.join("bad:name.txt"), "x").unwrap();
+    item.file = "bad:name.txt".into();
+    item.status = "FileNameInvalid".into();
+    item.instruction = "CSYNC_INSTRUCTION_ERROR".into();
+    item.error_string = "invalid character".into();
+    h.state_mut().apply_event(
+        &ctx,
+        UiEvent::ItemCompleted {
+            folder: "1".into(),
+            item,
+        },
+    );
+    h.run();
+    h.get_by_label("Rename").click();
+    h.run();
+    h.get_by_label("The name cannot contain \":\".");
+    h.state_mut().rename_to("good name.txt");
+    h.run();
+    h.get_by_label("Rename file").click();
+    h.run();
+    assert!(root.join("good name.txt").exists());
+    assert!(h.state().dialog.is_none());
 
     // general page, dark theme
     h.get_by_label("General").click();

@@ -1464,6 +1464,59 @@ Service.
 - on Linux a test notification daemon on the session bus records `Notify`
   calls; on Windows check the toasts by screenshot.
 
+**Status (2026-12-10): done on Linux, except the items listed as left.**
+
+- The server side goes through the engine's `ocs` request (D3), so it
+  works the same when attached: notifications
+  (`apps/notifications/api/v2/notifications`, every 60 s like
+  `notificationRefreshInterval`; a 404 turns the poll off for the
+  account), the activity stream (`apps/activity/api/v2/activity`, every
+  minute while the page shows, every 10 min otherwise), the navigation
+  apps (hourly) and `cloud/user` for the quota.
+- `nc_gui::activity`: the list model. Local problems (errors, conflicts,
+  invalid names, case clashes) come from the engine's `ItemCompleted` and
+  `SyncError` events and go away when the file syncs again; server
+  notifications with their actions; server activities.
+- The Activities page: the sync state (Sync now), one line per folder with
+  unresolved conflicts, then the rows with their default action (Resolve,
+  Rename, Open, reveal the file), the notification actions (WEB/GET open
+  the link, the others are OCS calls under `ocs/`) and Dismiss (`DELETE`).
+  The sidebar shows the number of local problems.
+- `nc_gui::conflict`: conflicts found by name under the folder; the
+  dialog (one or many, like `ResolveConflictsDialog`) keeps the local
+  version, the server version or both (`name_1.ext`), then syncs the
+  folder. The rename dialog fixes an invalid name or a case clash.
+- Desktop notifications (`nc_gui::notify`: `notify-rust` with the
+  desktop entry hint, Windows toasts with the PowerShell fallback): the
+  errors and conflicts of a finished sync (one line, as upstream), new big
+  folders, new server notifications when `optionalServerNotifications` is
+  on (not the ones already there at start), the quota at 80, 90 and 95 %
+  when `showQuotaWarningNotifications` is on.
+- The tray menu: per connected account its Apps submenu, the
+  notifications, the recent activity and More activity….
+- `nc_gui::logging`: the log goes to standard error and, with "Enable
+  logging to a temporary folder" (`logToTemporaryLogDir`), to a file in
+  `<temp>/nc-client-logdir`; Open log folder; Create debug archive (logs,
+  configuration, exclude list, every folder's journal with `-wal`, build
+  info) into a zip chosen in a save dialog.
+
+**Left:** the Talk replies and call notifications (LATER); the "Sync
+now"/"Retry" of a single errored file (the engine has no per-file retry,
+the folder sync is used); the server-side check of invalid names against
+the `forbidden_filename_*` capabilities (the Windows set is used); toasts
+checked by screenshot in the Windows VM; macOS notifications need the
+signed `.app` (P7).
+
+**Tests:** unit tests (parsing of the three OCS answers, the desktop
+gating, quota thresholds, conflict finding and the three choices, rename
+checks, the debug archive content); `tests/ui.rs` (a conflict from the
+sync shown on the Activity page and resolved from it, an invalid name
+renamed); the `wizard` walk now also creates a notification with
+`occ notification:generate`, waits for it on the Activity page, checks
+the desktop notification recorded by `tools/guitest/notify_recorder.py`
+(a recording `org.freedesktop.Notifications` on the container's bus),
+dismisses it and checks it is gone on the server.
+
 ### P7. Packaging and release
 
 - `-cli` and `-gui` archives per OS.

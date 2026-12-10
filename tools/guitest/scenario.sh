@@ -27,9 +27,13 @@ case "$scenario" in
 wizard)
     # a first start: no configuration; walk.py drives the window from the
     # host through the inspection port, then creates /w/stop
+    # desktop notifications are recorded in /w/notify.jsonl
+    rm -f /w/notify.jsonl
+    python3 /w/notify_recorder.py /w/notify.jsonl & recorder=$!
+    wait_s 1
     EGUI_INSPECTION=1 RUST_LOG=info nc-client > /w/gui.log 2>&1 & gui=$!
     for _ in $(seq 1 600); do [ -e /w/stop ] && break; wait_s 1; done
-    kill $gui
+    kill $gui $recorder
     ;;
 tray)
     rm -f /w/tray.jsonl

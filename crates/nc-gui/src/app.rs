@@ -20,6 +20,7 @@ use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::activity::Activities;
 use crate::autostart::Autostart;
 use crate::calls::{Call, Calls, Owner, error_of};
 use crate::engine::{Engine, Notice, Waker};
@@ -31,6 +32,8 @@ use crate::selective::{self, Mode, Tree};
 use crate::theme::{self, Theme};
 use crate::tray::{Action, Tray};
 use crate::wizard::{self, Wizard};
+
+mod activity_ui;
 
 /// The key of [`Prefs`] in eframe's storage.
 const PREFS_KEY: &str = "nc-client-prefs";
@@ -62,6 +65,7 @@ impl Default for Prefs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
     Status,
+    Activity,
     Account(String),
     General,
     Advanced,
@@ -90,6 +94,8 @@ pub enum Dialog {
     FolderWizard(Box<FolderWizard>),
     Selective(Box<Selective>),
     Ignore(Box<IgnoreEditor>),
+    Conflicts(Box<activity_ui::ConflictsDialog>),
+    Rename(Box<activity_ui::RenameDialog>),
 }
 
 /// A big folder waiting for the user's decision
@@ -154,6 +160,16 @@ pub struct App {
     /// The connection settings being edited, per account:
     /// (upload, download) in KB/s, 0 = no limit.
     limits: HashMap<String, (u32, u32)>,
+    /// The Activities list, the notifications, apps and quotas.
+    pub activities: Activities,
+    polls: activity_ui::Polls,
+    /// Errors and conflicts of the sync running in each folder, for the
+    /// notification posted when it ends: (errors, conflicts, first file).
+    problems: HashMap<String, (u32, u32, String)>,
+    /// The debug archive being written.
+    archive: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    /// An information line (debug archive written, …).
+    pub info: Option<String>,
 }
 
 impl App {
@@ -239,6 +255,11 @@ impl App {
             picked: None,
             wizard_offered: false,
             limits: HashMap::new(),
+            activities: Activities::default(),
+            polls: activity_ui::Polls::default(),
+            problems: HashMap::new(),
+            archive: None,
+            info: None,
         }
     }
 
@@ -371,12 +392,18 @@ impl App {
                     Self::open_path(&f.local_path);
                 }
             }
+            Action::Activity => {
+                self.page = Page::Activity;
+                self.show_window(ctx);
+            }
+            Action::OpenLink(url) => Self::open_url(&url),
         }
     }
 
     /// The events the dialogs and prompts care about (the model takes the
     /// rest).
     fn on_event(&mut self, ctx: &egui::Context, e: &UiEvent) {
+        self.activity_event(e);
         let home = PathBuf::from(&self.home);
         match e {
             UiEvent::LoginFinished {
@@ -472,6 +499,7 @@ impl App {
         while let Ok(a) = self.actions.try_recv() {
             self.handle_action(ctx, a);
         }
+        changed |= self.poll_servers(ctx);
         if self.recompute_at.is_some_and(|t| Instant::now() >= t) {
             self.recompute_at = None;
             changed = true;
@@ -493,6 +521,7 @@ impl App {
             && let Some(after) = tray.update(
                 self.model.tray_state(TooltipStyle::native(), &self.home),
                 &self.model,
+                &self.activities,
             )
         {
             ctx.request_repaint_after(after);
@@ -513,6 +542,11 @@ impl App {
                 if v["ok"] == true {
                     if let Some(tray) = &mut self.tray {
                         tray.set_mono(v["monoIcons"] == true);
+                    }
+                    if let Err(e) =
+                        crate::logging::set_file_logging(v["logToTemporaryLogDir"] == true)
+                    {
+                        log::warn!(target: "nextcloud.gui", "log file: {e}");
                     }
                     self.settings = Some(v);
                     return true;
@@ -615,6 +649,11 @@ impl App {
                     self.quotas.insert(account, (u, a));
                 }
             }
+            Call::Notifications(_)
+            | Call::Activity(_)
+            | Call::Apps(_)
+            | Call::User(_)
+            | Call::NotificationAction(_) => return self.activity_answer(call, v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -755,7 +794,7 @@ impl App {
     fn refresh_tray(&mut self) {
         let state = self.model.tray_state(TooltipStyle::native(), &self.home);
         if let Some(tray) = &mut self.tray {
-            tray.update(state, &self.model);
+            tray.update(state, &self.model, &self.activities);
         }
     }
 
@@ -808,6 +847,13 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.selectable_value(&mut self.page, Page::Status, t!("page_status"));
+        let n = self.activities.problem_count();
+        let label = if n > 0 {
+            format!("{} ({n})", t!("page_activity"))
+        } else {
+            t!("page_activity").into_owned()
+        };
+        ui.selectable_value(&mut self.page, Page::Activity, label);
         ui.separator();
         let accounts = self.model.snapshot.accounts.clone();
         for a in &accounts {
@@ -1544,6 +1590,8 @@ impl App {
                 .unwrap_or_else(|| PathBuf::from("sync-exclude.lst"));
             self.dialog = Some(Dialog::Ignore(Box::new(IgnoreEditor::open(path, true))));
         }
+        ui.add_space(12.0);
+        self.logs_section(ui);
     }
 
     fn info_page(&mut self, ui: &mut egui::Ui) {
@@ -1662,6 +1710,8 @@ impl App {
                 Some(ignore_editor::Out::Close) => self.dialog = None,
                 None => {}
             },
+            Some(Dialog::Conflicts(_)) => self.conflicts_ui(ui),
+            Some(Dialog::Rename(_)) => self.rename_ui(ui),
         }
     }
 
@@ -1713,6 +1763,16 @@ impl App {
                 });
             });
         }
+        if let Some(i) = self.info.clone() {
+            egui::Panel::top("info").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(i);
+                    if ui.small_button(t!("dismiss")).clicked() {
+                        self.info = None;
+                    }
+                });
+            });
+        }
         if self.dialog.is_some() {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.dialog_ui(ui));
@@ -1725,6 +1785,7 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page.clone() {
                     Page::Status => self.status_page(ui),
+                    Page::Activity => self.activity_page(ui),
                     Page::Account(id) => self.account_page(ui, &id),
                     Page::General => self.general_page(ui),
                     Page::Advanced => self.advanced_page(ui),

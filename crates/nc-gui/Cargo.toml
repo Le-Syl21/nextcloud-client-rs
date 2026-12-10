@@ -22,6 +22,9 @@ rust-i18n.workspace = true
 sys-locale.workspace = true
 opener.workspace = true
 rfd.workspace = true
+zip.workspace = true
+jiff.workspace = true
+env_logger.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,8 +34,12 @@ dirs.workspace = true
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 zbus.workspace = true
 
+[target.'cfg(not(windows))'.dependencies]
+notify-rust.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
+tauri-winrt-notification.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true

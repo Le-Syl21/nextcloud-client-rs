@@ -16,6 +16,7 @@ use rust_i18n::t;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::activity::Activities;
 use crate::icons::{self, Flavour};
 use crate::model::Model;
 
@@ -33,6 +34,11 @@ pub enum Action {
     OpenFolder(String),
     /// Double click (Windows): the current account's local folder.
     OpenFirstFolder,
+    /// "More activity…" and the notifications without a link: the
+    /// Activities page.
+    Activity,
+    /// An app, a notification or an activity of the server, in the browser.
+    OpenLink(String),
 }
 
 impl Action {
@@ -46,6 +52,8 @@ impl Action {
             Action::Quit => "quit".to_owned(),
             Action::OpenFolder(alias) => format!("folder:{alias}"),
             Action::OpenFirstFolder => "first-folder".to_owned(),
+            Action::Activity => "activity".to_owned(),
+            Action::OpenLink(url) => format!("link:{url}"),
         }
     }
 
@@ -58,6 +66,8 @@ impl Action {
             "settings" => Action::Settings,
             "quit" => Action::Quit,
             "first-folder" => Action::OpenFirstFolder,
+            "activity" => Action::Activity,
+            _ if id.starts_with("link:") => Action::OpenLink(id["link:".len()..].to_owned()),
             _ => Action::OpenFolder(id.strip_prefix("folder:")?.to_owned()),
         })
     }
@@ -113,18 +123,46 @@ pub fn elide_middle(text: &str, max: usize) -> String {
     out
 }
 
+/// One account's submenu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountMenu {
+    pub label: String,
+    /// Its folders: (alias, local path).
+    pub folders: Vec<(String, String)>,
+    /// The navigation apps: (name, link).
+    pub apps: Vec<(String, String)>,
+    /// The server notifications: (text, link).
+    pub notifications: Vec<(String, String)>,
+    /// The recent server activity: (text, link).
+    pub recent: Vec<(String, String)>,
+    pub connected: bool,
+}
+
 /// The menu's content, as plain data (what decides a rebuild, and what the
 /// tests check).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuModel {
-    /// One submenu per account: its label and its folders (alias, label).
-    pub accounts: Vec<(String, Vec<(String, String)>)>,
+    pub accounts: Vec<AccountMenu>,
     pub pause_all: bool,
     pub resume_all: bool,
 }
 
 impl MenuModel {
-    pub fn of(model: &Model) -> Self {
+    pub fn of(model: &Model, activities: &Activities) -> Self {
+        let now = crate::activity::now();
+        let entry = |i: &crate::activity::Item| {
+            let mut text = if i.message.is_empty() || i.kind == crate::activity::Kind::Activity {
+                i.subject.clone()
+            } else {
+                format!("{}: {}", i.subject, i.message)
+            };
+            text = format!(
+                "{} - {}",
+                elide_middle(&text, 48),
+                crate::activity::time_ago(i.time, now)
+            );
+            (text, i.link.clone())
+        };
         let accounts = model
             .snapshot
             .accounts
@@ -136,12 +174,21 @@ impl MenuModel {
                     .map(|(_, rest)| rest)
                     .unwrap_or(&a.url)
                     .trim_end_matches('/');
-                let label = elide_middle(&format!("{} ({server})", a.display_name), 40);
-                let folders = model
-                    .folders_of(&a.id)
-                    .map(|f| (f.alias.clone(), f.local_path.clone()))
-                    .collect();
-                (label, folders)
+                AccountMenu {
+                    label: elide_middle(&format!("{} ({server})", a.display_name), 40),
+                    folders: model
+                        .folders_of(&a.id)
+                        .map(|f| (f.alias.clone(), f.local_path.clone()))
+                        .collect(),
+                    apps: activities.apps.get(&a.id).cloned().unwrap_or_default(),
+                    notifications: activities
+                        .notifications
+                        .get(&a.id)
+                        .map(|v| v.iter().take(10).map(entry).collect())
+                        .unwrap_or_default(),
+                    recent: activities.recent(&a.id).into_iter().map(entry).collect(),
+                    connected: a.connected,
+                }
             })
             .collect();
         let control = model.sync_control();
@@ -162,15 +209,23 @@ impl MenuModel {
         };
         warn(menu.append(&item(Action::Open, &t!("tray_open"))));
         warn(menu.append(&PredefinedMenuItem::separator()));
-        for (label, folders) in &self.accounts {
-            let sub = Submenu::new(label, true);
+        let disabled = |label: &str| MenuItem::new(label, false, None);
+        let link_item = |text: &str, link: &str| {
+            if link.is_empty() {
+                item(Action::Activity, text)
+            } else {
+                item(Action::OpenLink(link.to_owned()), text)
+            }
+        };
+        for acc in &self.accounts {
+            let sub = Submenu::new(&acc.label, true);
             let local = if cfg!(target_os = "macos") {
                 t!("tray_reveal_folder")
             } else {
                 t!("tray_local_folder")
             };
-            match folders.as_slice() {
-                [] => warn(sub.append(&MenuItem::new(t!("tray_no_folder"), false, None))),
+            match acc.folders.as_slice() {
+                [] => warn(sub.append(&disabled(&t!("tray_no_folder")))),
                 [(alias, _)] => warn(sub.append(&item(Action::OpenFolder(alias.clone()), &local))),
                 many => {
                     for (alias, path) in many {
@@ -178,6 +233,32 @@ impl MenuModel {
                         warn(sub.append(&item(Action::OpenFolder(alias.clone()), &label)));
                     }
                 }
+            }
+            if acc.connected {
+                let apps = Submenu::new(t!("tray_apps"), true);
+                if acc.apps.is_empty() {
+                    warn(apps.append(&disabled(&t!("tray_no_apps"))));
+                }
+                for (name, link) in &acc.apps {
+                    warn(apps.append(&item(Action::OpenLink(link.clone()), name)));
+                }
+                warn(sub.append(&apps));
+                if !acc.notifications.is_empty() {
+                    warn(sub.append(&PredefinedMenuItem::separator()));
+                    warn(sub.append(&disabled(&t!("tray_notifications"))));
+                    for (text, link) in &acc.notifications {
+                        warn(sub.append(&link_item(text, link)));
+                    }
+                }
+                warn(sub.append(&PredefinedMenuItem::separator()));
+                warn(sub.append(&disabled(&t!("tray_recent_activity"))));
+                if acc.recent.is_empty() {
+                    warn(sub.append(&disabled(&t!("tray_no_recent_activity"))));
+                }
+                for (text, link) in &acc.recent {
+                    warn(sub.append(&link_item(text, link)));
+                }
+                warn(sub.append(&item(Action::Activity, &t!("tray_more_activity"))));
             }
             warn(menu.append(&sub));
         }
@@ -219,7 +300,7 @@ impl Tray {
         model: &Model,
         on_action: impl Fn(Action) + Send + Sync + Clone + 'static,
     ) -> Result<Self, String> {
-        let menu = MenuModel::of(model);
+        let menu = MenuModel::of(model, &Activities::default());
         let mut builder = TrayIconBuilder::new()
             .with_id(crate::autostart::APP_ID)
             .with_title(crate::autostart::APP_NAME)
@@ -276,7 +357,12 @@ impl Tray {
         }
     }
 
-    pub fn update(&mut self, state: TrayState, model: &Model) -> Option<Duration> {
+    pub fn update(
+        &mut self,
+        state: TrayState,
+        model: &Model,
+        activities: &Activities,
+    ) -> Option<Duration> {
         if self.state.as_ref().map(|s| s.icon) != Some(state.icon)
             && let Err(e) = set_icon(&self.icon, state.icon)
         {
@@ -289,7 +375,7 @@ impl Tray {
         }
         self.state = Some(state);
 
-        let menu = MenuModel::of(model);
+        let menu = MenuModel::of(model, activities);
         let locale = rust_i18n::locale().to_string();
         if menu != self.menu || locale != self.locale {
             self.menu = menu;
@@ -343,6 +429,8 @@ mod tests {
             Action::Quit,
             Action::OpenFirstFolder,
             Action::OpenFolder("3".into()),
+            Action::Activity,
+            Action::OpenLink("https://c/apps/files/?dir=/a:b".into()),
         ] {
             assert_eq!(Action::from_id(&a.id()), Some(a));
         }

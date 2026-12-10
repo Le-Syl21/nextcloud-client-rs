@@ -57,6 +57,10 @@ pub const KEYS: &[Key] = &[
         name: "showQuotaWarningNotifications",
         kind: Kind::Bool,
     },
+    Key {
+        name: "logToTemporaryLogDir",
+        kind: Kind::Bool,
+    },
     // Advanced
     Key {
         name: "useNewBigFolderSizeLimit",
@@ -108,6 +112,7 @@ pub fn read(settings: &Settings) -> Value {
         "showChatNotifications": b("showChatNotifications", true),
         "showCallNotifications": b("showCallNotifications", true),
         "showQuotaWarningNotifications": b("showQuotaWarningNotifications", true),
+        "logToTemporaryLogDir": b("logToTemporaryLogDir", false),
         "useNewBigFolderSizeLimit": use_limit,
         "newBigFolderSizeLimit": limit,
         "notifyExistingFoldersOverLimit": cfg.notify_existing_folders_over_limit(),

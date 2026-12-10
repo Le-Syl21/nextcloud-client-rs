@@ -7,15 +7,19 @@
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub mod activity;
 pub mod app;
 pub mod autostart;
 pub mod calls;
+pub mod conflict;
 pub mod engine;
 pub mod folder_wizard;
 pub mod i18n;
 pub mod icons;
 pub mod ignore_editor;
+pub mod logging;
 pub mod model;
+pub mod notify;
 pub mod selective;
 pub mod theme;
 pub mod tray;

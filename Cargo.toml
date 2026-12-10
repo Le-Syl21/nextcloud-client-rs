@@ -66,7 +66,10 @@ egui_kittest = "0.38.0"
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 rust-i18n = "4.2.4"
 sys-locale = "0.3.2"
-opener = "0.9.0"
+opener = { version = "0.9.0", features = ["reveal"] }
+notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
+tauri-winrt-notification = "0.8.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
 windows-registry = "0.101.0"
