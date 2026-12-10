@@ -69,7 +69,17 @@ fn mv(from: &str, to: &str) {
     if cfg!(target_os = "macos") {
         run("mv", &[from, to]);
     } else {
-        fs::rename(from, to).unwrap();
+        // Windows refuses a directory rename for a moment while another
+        // process (Defender, the indexer) still has a handle in the tree.
+        let mut tries = 0;
+        while let Err(e) = fs::rename(from, to) {
+            tries += 1;
+            assert!(
+                cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && tries < 40,
+                "rename {from} -> {to}: {e}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 
