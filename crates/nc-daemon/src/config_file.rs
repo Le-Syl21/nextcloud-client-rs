@@ -59,6 +59,7 @@ const USE_DOWNLOAD_LIMIT: &str = "BWLimit/useDownloadLimit";
 const UPLOAD_LIMIT: &str = "BWLimit/uploadLimit";
 const DOWNLOAD_LIMIT: &str = "BWLimit/downloadLimit";
 const CLIENT_VERSION: &str = "clientVersion";
+const SHOW_EXPERIMENTAL_OPTIONS: &str = "showExperimentalOptions";
 
 /// The client-wide settings (`ConfigFile`) over a loaded settings document.
 #[derive(Clone, Copy, Debug)]
@@ -256,6 +257,22 @@ impl<'a> ConfigFile<'a> {
         self.settings.string(OVERRIDE_LOCAL_DIR)
     }
 
+    /// `showExperimentalOptions()` (false).
+    pub fn show_experimental_options(&self) -> bool {
+        self.settings.bool_or(SHOW_EXPERIMENTAL_OPTIONS, false)
+    }
+
+    /// `Theme::showVirtualFilesOption()` (`theme.cpp:1051-1055`): the
+    /// virtual files option is offered with the experimental options, or
+    /// when the best mode is the Windows Cloud Files API. Suffix mode (the
+    /// best one on Linux and macOS) is thus a GUI option only behind
+    /// `showExperimentalOptions` (`docs/vfs-plan.md` D8); `ncsync` always
+    /// offers it.
+    pub fn show_virtual_files_option(&self) -> bool {
+        self.show_experimental_options()
+            || nc_sync::vfs::best_available_vfs_mode() == nc_sync::vfs::VfsMode::WindowsCfApi
+    }
+
     /// `clientVersionString()` as stored (empty when never written).
     pub fn client_version(&self) -> String {
         self.settings.string(CLIENT_VERSION)
@@ -446,6 +463,11 @@ mod tests {
         assert!(c.confirm_external_storage());
         assert!(!c.move_to_trash());
         assert!(!c.stop_syncing_existing_folders_over_limit());
+        assert!(!c.show_experimental_options());
+        // Suffix is the best mode here: hidden without the experimental options.
+        assert!(!c.show_virtual_files_option());
+        let s = Settings::parse("[General]\nshowExperimentalOptions=true\n").unwrap();
+        assert!(ConfigFile::new(&s).show_virtual_files_option());
     }
 
     #[test]
