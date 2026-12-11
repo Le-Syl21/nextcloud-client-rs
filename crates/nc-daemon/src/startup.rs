@@ -97,8 +97,12 @@ impl FolderSettingsStore for FileSettingsStore {
         backwards_compatible: bool,
     ) {
         let group = choose_group(false, backwards_compatible, false);
-        let def = to_folder_definition(definition);
-        if let Err(e) = Settings::modify(&self.path, |s| save_folder(s, account_id, group, &def)) {
+        let mut def = to_folder_definition(definition);
+        if let Err(e) = Settings::modify(&self.path, |s| {
+            (def.navigation_pane_clsid, def.security_scoped_bookmark_data) =
+                crate::folder_definition::official_only_keys(s, account_id, &def.alias);
+            save_folder(s, account_id, group, &def);
+        }) {
             log::warn!(target: LOG, "Could not save folder {} to {}: {e}", definition.alias, self.path.display());
         }
     }

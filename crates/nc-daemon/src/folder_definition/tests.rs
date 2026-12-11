@@ -440,3 +440,49 @@ fn test_find_good_path_for_new_sync_folder() {
         format!("{dir_path}/ownCloud22")
     );
 }
+
+#[test]
+fn official_only_keys_survive_a_save() {
+    // A folder of the official client with its Explorer entry (Windows) and
+    // sandbox bookmark (macOS).
+    let mut s = Settings::parse(
+        "[Accounts]\n0\\Folders\\1\\localPath=C:/Users/win/Nextcloud/\n\
+         0\\Folders\\1\\targetPath=/\n\
+         0\\Folders\\1\\navigationPaneClsid={6d2c8a3e-1f7b-4c1e-9a55-0b2f3c4d5e6f}\n\
+         0\\Folders\\1\\securityScopedBookmarkData=@ByteArray(book)\n",
+    )
+    .unwrap();
+    let fg = folder_group("0", FolderGroup::Folders, "1");
+    let def = FolderDefinition::load(&s, &fg, "1");
+    assert_eq!(
+        def.navigation_pane_clsid.as_deref(),
+        Some("{6d2c8a3e-1f7b-4c1e-9a55-0b2f3c4d5e6f}")
+    );
+    // Saving the loaded definition writes both back unchanged.
+    save_folder(&mut s, "0", FolderGroup::Folders, &def);
+    assert_eq!(
+        s.raw_value(&format!("{fg}/navigationPaneClsid")).as_deref(),
+        Some("{6d2c8a3e-1f7b-4c1e-9a55-0b2f3c4d5e6f}")
+    );
+    assert_eq!(
+        s.raw_value(&format!("{fg}/securityScopedBookmarkData"))
+            .as_deref(),
+        Some("@ByteArray(book)")
+    );
+    // A definition rebuilt without them picks them up from the file.
+    assert_eq!(
+        official_only_keys(&s, "0", "1"),
+        (
+            Some("{6d2c8a3e-1f7b-4c1e-9a55-0b2f3c4d5e6f}".into()),
+            Some("@ByteArray(book)".into())
+        )
+    );
+    // Absent: nothing is written, like upstream's remove.
+    let plain = FolderDefinition {
+        alias: "2".into(),
+        ..Default::default()
+    };
+    save_folder(&mut s, "0", FolderGroup::Folders, &plain);
+    let fg2 = folder_group("0", FolderGroup::Folders, "2");
+    assert!(s.raw_value(&format!("{fg2}/navigationPaneClsid")).is_none());
+}

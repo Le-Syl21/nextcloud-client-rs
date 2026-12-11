@@ -97,6 +97,12 @@ pub struct FolderDefinition {
     pub virtual_files_mode: VfsMode,
     /// The settings asked for an upgrade of the vfs mode (`usePlaceholders`).
     pub upgrade_vfs_mode: bool,
+    /// `navigationPaneClsid` (Windows Explorer integration), kept verbatim
+    /// so a folder taken over from the official client keeps its Explorer
+    /// entry when handed back.
+    pub navigation_pane_clsid: Option<String>,
+    /// `securityScopedBookmarkData` (macOS sandbox), kept verbatim.
+    pub security_scoped_bookmark_data: Option<String>,
 }
 
 /// Errors about folders.
@@ -233,9 +239,20 @@ impl FolderDefinition {
             2
         };
         settings.set_value(&key(VERSION), version);
-        // Windows / macOS only.
-        settings.remove(&key("navigationPaneClsid"));
-        settings.remove(&key("securityScopedBookmarkData"));
+        // Written by the official client only (Explorer integration, macOS
+        // sandbox); we keep what it wrote, like upstream's save.
+        for (k, v) in [
+            ("navigationPaneClsid", &self.navigation_pane_clsid),
+            (
+                "securityScopedBookmarkData",
+                &self.security_scoped_bookmark_data,
+            ),
+        ] {
+            match v {
+                Some(raw) => settings.set_raw_value(&key(k), raw),
+                None => settings.remove(&key(k)),
+            }
+        }
     }
 
     /// `FolderDefinition::load` from `group`; `escaped_alias` is the group
@@ -267,6 +284,8 @@ impl FolderDefinition {
             ignore_hidden_files: settings.bool_or(&key("ignoreHiddenFiles"), true),
             virtual_files_mode,
             upgrade_vfs_mode,
+            navigation_pane_clsid: settings.raw_value(&key("navigationPaneClsid")),
+            security_scoped_bookmark_data: settings.raw_value(&key("securityScopedBookmarkData")),
         }
     }
 }
@@ -516,6 +535,25 @@ pub fn save_folder(
     let escaped = escape_alias(&def.alias);
     remove_folder(settings, account_id, &escaped);
     def.save(settings, &folder_group(account_id, group, &escaped));
+}
+
+/// The keys only the official client writes (`navigationPaneClsid`,
+/// `securityScopedBookmarkData`) of a saved folder, from whichever group
+/// holds it: a definition rebuilt from the engine does not know them.
+pub fn official_only_keys(
+    settings: &Settings,
+    account_id: &str,
+    alias: &str,
+) -> (Option<String>, Option<String>) {
+    let escaped = escape_alias(alias);
+    for g in FolderGroup::ALL {
+        let fg = folder_group(account_id, g, &escaped);
+        if !settings.child_keys(&fg).is_empty() {
+            let d = FolderDefinition::load(settings, &fg, &escaped);
+            return (d.navigation_pane_clsid, d.security_scoped_bookmark_data);
+        }
+    }
+    (None, None)
 }
 
 /// Changes only the `paused` key of a folder, wherever it is saved (the
