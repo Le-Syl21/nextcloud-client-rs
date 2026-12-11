@@ -19,6 +19,7 @@ use nc_journal::journal::SelectiveSyncListType;
 use nc_journal::remote_permissions::RemotePermissions;
 use nc_sync::discovery::LocalDiscoveryStyle;
 use nc_sync::propagator::is_path_inside_deleted_dir;
+use nc_sync::vfs::{APPLICATION_DOTVIRTUALFILE_SUFFIX, PinState, VfsMode, create_vfs_from_plugin};
 use nc_sync::{Direction, ErrorCategory, Instruction, Status, SyncFileItemPtr, SyncFileItemVector};
 use nc_testutils::server::error_reply;
 use nc_testutils::{
@@ -1163,11 +1164,14 @@ fn test_rename_parallelism_with_blacklist() {
     assert!(folder_a.is_none());
 }
 
-#[test]
-fn test_moved_with_error() {
-    // Row "Vfs::Off" only: the "Vfs::WithSuffix" (and Windows-only
-    // "Vfs::WindowsCfApi") rows need virtual files.
-    let get_name = |s: &str| s.to_owned();
+fn moved_with_error(vfs_mode: VfsMode) {
+    let get_name = |s: &str| {
+        if vfs_mode == VfsMode::WithSuffix {
+            format!("{s}{APPLICATION_DOTVIRTUALFILE_SUFFIX}")
+        } else {
+            s.to_owned()
+        }
+    };
     let src = "folder/folderA/file.txt";
     let dest = "folder/folderB/file.txt";
     let mut fake_folder = FakeFolder::new(folder_a_b_tree());
@@ -1176,6 +1180,18 @@ fn test_moved_with_error() {
     fake_folder.sync_engine().set_sync_options(sync_opts);
 
     assert_local_eq_remote(&fake_folder);
+
+    if vfs_mode != VfsMode::Off {
+        let vfs = create_vfs_from_plugin(vfs_mode).expect("the vfs plugin");
+        fake_folder.switch_to_vfs(vfs);
+        fake_folder
+            .sync_journal()
+            .internal_pin_states()
+            .set_for_path(b"", PinState::OnlineOnly);
+
+        // make files virtual
+        fake_folder.sync_once();
+    }
 
     fake_folder.server_error_paths().append(src, 403);
     fake_folder
@@ -1202,6 +1218,14 @@ fn test_moved_with_error() {
     // sync2 file is in error state, checkErrorBlacklisting sets instruction to IGNORED
     fake_folder.sync_once();
 
+    if vfs_mode != VfsMode::Off {
+        fake_folder
+            .sync_journal()
+            .internal_pin_states()
+            .set_for_path(b"", PinState::AlwaysLocal);
+        fake_folder.sync_once();
+    }
+
     assert!(
         fake_folder
             .current_local_state()
@@ -1214,8 +1238,29 @@ fn test_moved_with_error() {
             .find(get_name(dest))
             .is_none()
     );
+    if vfs_mode == VfsMode::WithSuffix {
+        // the placeholder was not restored as it is still in error state
+        assert!(
+            fake_folder
+                .current_local_state()
+                .find(get_name(dest))
+                .is_none()
+        );
+    }
     assert!(fake_folder.current_remote_state().find(src).is_some());
     assert!(fake_folder.current_remote_state().find(dest).is_none());
+}
+
+#[test]
+fn test_moved_with_error() {
+    // Upstream skips the test on macOS ("not reliable on macOS").
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    // _data rows "Vfs::Off" and "Vfs::WithSuffix"; the Windows-only
+    // "Vfs::WindowsCfApi" row comes with the cfapi plugin (V4).
+    moved_with_error(VfsMode::Off);
+    moved_with_error(VfsMode::WithSuffix);
 }
 
 const SHA1_511: &str = "<oc:checksums><checksum>SHA1:22596363b3de40b06f981fb85d82312e8c0ed511</checksum></oc:checksums>";
