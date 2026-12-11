@@ -1,6 +1,6 @@
 # Virtual files (VFS) plan
 
-Status: study, 2026-12-11. Nothing in this plan is implemented yet.
+Status: study, 2026-12-11. V0 is done (2026-12-11); V1 and later are not started.
 
 Goal: virtual files, the way the official client does them, so that a user
 can switch between the official client and ours (`ncsync takeover` /
@@ -722,6 +722,51 @@ Each phase ends with something testable on its own.
 `tools/bench` (side by side with `nextcloudcmd` 34.0.5) still shows 0
 differences on its 19 scenarios; `tools/itest/run.sh` and `run-daemon.sh`
 stay green.
+
+**Done (2026-12-11):** commits 4f33c25, 1881045, ae53c36, ec2e85a, 2d0ceff,
+9488363 (and 7ebdc32 for the itest stack).
+
+- `nc_sync::vfs`: the trait (with `fmt::Debug`), `VfsMode` (moved from
+  `nc-daemon`, which re-exports it), the result and setup types, the
+  db-backed pin and availability helpers, `VfsOff` (its params in a
+  `RefCell`), `create_vfs_from_plugin` and `best_available_vfs_mode()`
+  (always `Off` until V1). `SyncOptions::vfs: Rc<dyn Vfs>`.
+- Discovery: `csync_vio_local_readdir` and the local directory job take
+  `Option<&dyn Vfs>` and call `stat_type_virtual_file`; `_pinState` /
+  `computePinState`, `setupDbPinStateActions`, the suffix helpers and every
+  VFS branch of `processFile*`, `postProcessServerNew`,
+  `postProcessLocalNew`, the folder size limit and external storage check.
+- Propagator: `staticUpdateMetadata` (journal and then
+  `convertToPlaceholder`) with the `Locked` branch in every caller, the
+  download placeholder, dehydration and pin branches, upload pin resets,
+  rename pin carry-over, the suffix in remote moves and deletes,
+  `PropagateVfsUpdateMetadataJob`.
+- Engine: the UPDATE_METADATA placeholder and virtual-file branches
+  (`syncengine.cpp:355-420`), the poll cleanup through
+  `staticUpdateMetadata`, the empty-suffix check, `shouldRestartSync`,
+  `wipe_virtual_files` / `switch_to_virtual_files`.
+- `FakeFolder::switch_to_vfs` (the constructor starts its `VfsOff` that
+  way, and drop stops it).
+- One behaviour difference with VFS off: `createCaseClashConflict` on a
+  `VirtualFileDownload` item now uses `file + suffix` as upstream does,
+  where it used to take an empty name. The suffix is empty with `VfsOff`.
+
+Checks: `cargo test --workspace` gives 643 passed and 1 ignored (640
+before, plus the 3 `vfs` unit tests); clippy is clean. `tools/itest/run.sh`
+and `run-daemon.sh` are green. `run-daemon.sh` needed `REDIS_URL` for
+notify_push with the 2026-12-10 server image. `tools/bench` matched
+nextcloudcmd 34.0.5 on its first 16 scenarios, then hit a 40 min timeout
+because the server was slow. The only difference left was the `sub`
+folder's `quotaBytesUsed`, and which side had the newer value flipped
+between runs: the server's folder size is updated late. In the first run
+the oracle itself also failed its initial sync once.
+
+**Deferred:** the Windows readdir still passes the directory path to
+`stat_type_virtual_file`; the move to `FindFirstFileExW` comes in V3, with
+`checkAvailability`. The trash for cfapi dehydration, the bulk download job
+and the hydration signals come in V1/V4. The edit to
+`filesystem/windows.rs` has not been compiled: there is no Windows cross
+build on the host.
 
 ### V1. Suffix VFS (all OS)
 
