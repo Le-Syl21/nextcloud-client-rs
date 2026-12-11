@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn availability_from_db() {
         let dir = tempfile::tempdir().unwrap();
-        let db = SyncJournalDb::new(&dir.path().join(".sync_test.db").display().to_string());
+        let db = SyncJournalDb::new(dir.path().join(".sync_test.db"));
         assert_eq!(
             availability_in_db(&db, "a"),
             Err(AvailabilityError::NoSuchItem)
