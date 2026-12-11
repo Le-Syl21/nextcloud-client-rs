@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Port of upstream `src/libsync/syncengine.{h,cpp}` (nextcloud/desktop
-// v34.0.5), without the GUI-only parts (virtual files, end-to-end
-// encryption). The status tracker is in `sync_file_status_tracker.rs`. The touched files and the scheduled sync run
+// v34.0.5), without end-to-end encryption. The status tracker is in `sync_file_status_tracker.rs`. The touched files and the scheduled sync run
 // timers are in `touched_files.rs` and `scheduled_sync.rs`.
 
 //! `SyncEngine`: runs one sync (discovery, reconcile, propagation) of a
@@ -38,6 +37,8 @@ use crate::propagator::{AbortHandle, Propagator, PropagatorEvent};
 use crate::scheduled_sync::ScheduledSyncTimers;
 use crate::sync_file_status_tracker::SyncFileStatusTracker;
 use crate::touched_files::TouchedFiles;
+use crate::vfs::{UpdateMetadataTypes, Vfs, VfsMode};
+use nc_journal::csync::ItemType;
 
 const LOG: &str = "nextcloud.sync.engine";
 
@@ -190,6 +191,9 @@ pub struct SyncEngine {
     /// `_rootFileIdReceived` / `_rootFileId`: set once for the engine's
     /// lifetime, so the signal is emitted only on the first sync.
     root_file_id: Rc<std::cell::Cell<Option<i64>>>,
+    /// `_restartedSyncAfterDiscovery`: the previous sync was failed once by
+    /// `shouldRestartSync`.
+    restarted_sync_after_discovery: bool,
     /// `ConfigFile::promptDeleteFiles()` (default false).
     pub prompt_delete_files: bool,
     /// `ConfigFile::deleteFilesThreshold()` (default 100).
@@ -311,6 +315,7 @@ impl SyncEngine {
             filesystem_permissions_reliable: false,
             remote_root_etag: Vec::new(),
             root_file_id: Rc::new(std::cell::Cell::new(None)),
+            restarted_sync_after_discovery: false,
             prompt_delete_files: false,
             delete_files_threshold: 100,
             callbacks: Rc::new(RefCell::new(callbacks)),
@@ -355,6 +360,90 @@ impl SyncEngine {
 
     pub fn local_path(&self) -> &str {
         &self.local_path
+    }
+
+    /// `shouldRestartSync()` (`syncengine.cpp:1134-1163`): with the cfapi
+    /// VFS, Windows sometimes reports file removals late, after the
+    /// discovery, and a local rename could be propagated as a remote delete.
+    /// When there is an upward removal, fail the sync once and run it again
+    /// a bit later.
+    fn should_restart_sync(&self, sync_items: &[SyncFileItemPtr]) -> bool {
+        if self.restarted_sync_after_discovery {
+            // This is the second attempt: assume the discovery result is complete.
+            return false;
+        }
+        if self.sync_options.vfs.mode() != VfsMode::WindowsCfApi {
+            // Not using cfapi -- no issue there.
+            return false;
+        }
+        sync_items.iter().any(|i| {
+            let i = i.borrow();
+            // If there's at least one remove instruction to be propagated to the remote: bail out, we might have lost a local rename.
+            i.instruction == Instruction::Remove && i.direction == Direction::Up
+        })
+    }
+
+    /// `SyncEngine::wipeVirtualFiles` (`syncengine.cpp:1411-1441`): removes
+    /// the journal records of virtual files and directories, and their
+    /// local dehydrated placeholders, so the next sync downloads them. Used
+    /// when virtual files are switched off.
+    pub fn wipe_virtual_files(local_path: &str, journal: &SyncJournalDb, vfs: &dyn Vfs) {
+        log::info!(target: LOG, "Wiping virtual files inside {local_path}");
+        let mut records = Vec::new();
+        let res = journal.get_files_below_path(b"", |rec| records.push(rec.clone()));
+        for rec in &records {
+            if !matches!(
+                rec.item_type,
+                ItemType::VirtualFile | ItemType::VirtualFileDownload | ItemType::VirtualDirectory
+            ) {
+                continue;
+            }
+            let path = rec.path_str();
+            log::debug!(target: LOG, "Removing db record for {path}");
+            if journal.delete_file_record(&path, false).is_err() {
+                log::warn!(target: LOG, "Could not update delete file record {path}");
+            }
+            // If the local file is a dehydrated placeholder, wipe it too.
+            // Otherwise leave it to allow the next sync to have a new-new conflict.
+            let local_file = format!("{local_path}{path}");
+            if filesystem::file_exists(&local_file) && vfs.is_dehydrated_placeholder(&local_file) {
+                log::debug!(target: LOG, "Removing local dehydrated placeholder {path}");
+                let _ = std::fs::remove_file(&local_file);
+            }
+        }
+        if res.is_err() {
+            log::warn!(target: LOG, "Failed to get files below path {local_path}");
+        }
+        journal.force_remote_discovery_next_sync();
+        // Postcondition: No ItemTypeVirtualFile / ItemTypeVirtualFileDownload left in the db.
+        // But hydrated placeholders may still be around.
+    }
+
+    /// `SyncEngine::switchToVirtualFiles` (`syncengine.cpp:1443-1462`):
+    /// converts every file of the journal into a placeholder.
+    pub fn switch_to_virtual_files(local_path: &str, journal: &SyncJournalDb, vfs: &dyn Vfs) {
+        log::info!(target: LOG, "Convert to virtual files inside {local_path}");
+        let mut paths = Vec::new();
+        let res = journal.get_files_below_path(b"", |rec| paths.push(rec.path_str()));
+        for path in &paths {
+            let file_name = path.rsplit('/').next().unwrap_or(path);
+            if filesystem::is_exclude_file(file_name) {
+                continue;
+            }
+            let item = crate::item::SyncFileItem::default();
+            let local_file = format!("{local_path}{path}");
+            if let Err(e) = vfs.convert_to_placeholder(
+                &local_file,
+                &item,
+                &local_file,
+                UpdateMetadataTypes::ALL_METADATA,
+            ) {
+                log::warn!(target: LOG, "Could not convert file to placeholder {e}");
+            }
+        }
+        if res.is_err() {
+            log::warn!(target: LOG, "Failed to get files below path {local_path}");
+        }
     }
 
     pub fn sync_options(&self) -> &SyncOptions {
@@ -587,6 +676,17 @@ impl SyncEngine {
             .set_exclude_conflict_files(!self.account.capabilities().upload_conflict_files());
         self.last_local_discovery_style = self.local_discovery_style;
 
+        if self.sync_options.vfs.mode() == VfsMode::WithSuffix
+            && self.sync_options.vfs.file_suffix().is_empty()
+        {
+            emit_sync_error(
+                &cbs,
+                "Using virtual files with suffix, but suffix is not set",
+                ErrorCategory::GenericError,
+            );
+            return false;
+        }
+
         let Ok(selective_sync_black_list) = self
             .journal
             .get_selective_sync_list(SelectiveSyncListType::BlackList)
@@ -676,11 +776,12 @@ impl SyncEngine {
         let journal = self.journal.clone();
         let local_path = self.local_path.clone();
         let account = self.account.clone();
+        let vfs = self.sync_options.vfs.clone();
         {
             let state = state.clone();
             let cbs2 = cbs.clone();
             discovery.callbacks.item_discovered = Some(Box::new(move |item| {
-                slot_item_discovered(&state, &cbs2, &journal, &local_path, &account, item);
+                slot_item_discovered(&state, &cbs2, &journal, &local_path, &account, &*vfs, item);
             }));
         }
         {
@@ -788,7 +889,15 @@ impl SyncEngine {
             s.progress.current_discovered_local_folder.clear();
         }
         emit_transmission_progress(&cbs, &state, Some(ProgressStatus::Reconcile));
-        // (shouldRestartSync is only relevant with the Windows cfapi VFS)
+        if self.should_restart_sync(&state.borrow().sync_items) {
+            // Fail the sync once and try again next time.
+            log::info!(target: LOG, "Restarting sync as discovery results might be incomplete.");
+            self.another_sync_needed = AnotherSyncNeeded::DelayedFollowUp;
+            self.restarted_sync_after_discovery = true;
+            return false;
+        } else {
+            self.restarted_sync_after_discovery = false;
+        }
         if self.handle_mass_deletion(&state) {
             return false;
         }
@@ -1235,11 +1344,15 @@ impl SyncEngine {
             } else if status != Status::Success {
                 log::warn!(target: "nextcloud.sync.propagator.cleanuppolls", "There was an error with file {} {}", info.file, item.borrow().error_string);
             } else {
-                let fs_path = format!("{}{}", self.local_path, item.borrow().destination());
-                let record = item
-                    .borrow()
-                    .to_sync_journal_file_record_with_inode(&fs_path);
-                if self.journal.set_file_record(&record).is_err() {
+                if crate::propagator::static_update_metadata(
+                    &item.borrow(),
+                    &self.local_path,
+                    &*self.sync_options.vfs,
+                    &self.journal,
+                    crate::vfs::UpdateMetadataTypes::ALL_METADATA,
+                )
+                .is_err()
+                {
                     log::warn!(target: "nextcloud.sync.propagator.cleanuppolls", "database error");
                     return Err("Error writing metadata to the database".to_owned());
                 }
@@ -1357,6 +1470,7 @@ fn slot_item_discovered(
     journal: &SyncJournalDb,
     local_path: &str,
     account: &Account,
+    vfs: &dyn Vfs,
     item: &SyncFileItemPtr,
 ) {
     if let Some(cb) = cbs.borrow_mut().item_discovered.as_mut() {
@@ -1386,6 +1500,7 @@ fn slot_item_discovered(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            let mut modification_happened = false; // Decides whether or not we modify file metadata
             {
                 let i = item.borrow();
                 if prev.is_valid()
@@ -1394,7 +1509,8 @@ fn slot_item_discovered(
                 {
                     let is_read_only = !i.remote_perm.is_null()
                         && !i.remote_perm.has_permission(Permission::CanWrite);
-                    filesystem::set_file_read_only_weak(&file_path, is_read_only);
+                    modification_happened =
+                        filesystem::set_file_read_only_weak(&file_path, is_read_only);
                 }
                 if i.is_permissions_invalid {
                     let is_read_only = !i.remote_perm.is_null()
@@ -1409,9 +1525,67 @@ fn slot_item_discovered(
                 rec.checksum_header = prev.checksum_header.clone();
             }
             rec.server_has_ignored_files |= prev.server_has_ignored_files;
-            // (virtual file metadata: the VFS is off)
+            modification_happened |= item.borrow().size != prev.file_size;
+
+            // Ensure it's a placeholder file on disk
+            let item_type = item.borrow().item_type;
+            if item_type == ItemType::File && vfs.mode() != VfsMode::Off {
+                let result = vfs.convert_to_placeholder(
+                    &file_path,
+                    &item.borrow(),
+                    "",
+                    UpdateMetadataTypes::DATABASE_METADATA,
+                );
+                if let Err(e) = result {
+                    {
+                        let mut i = item.borrow_mut();
+                        i.status = Status::NormalError;
+                        i.instruction = Instruction::Error;
+                        i.error_string = format!("Could not update file: {e}");
+                    }
+                    emit_item_completed(cbs, item, ErrorCategory::GenericError);
+                    return;
+                }
+                modification_happened = true;
+            }
+            if item_type == ItemType::VirtualFile {
+                let i = item.borrow();
+                let lock_owner_type_to_skip_readonly =
+                    if account.capabilities().files_lock_type_available() {
+                        crate::item::LockOwnerType::TokenLock
+                    } else {
+                        crate::item::LockOwnerType::UserLock
+                    };
+                if i.locked == crate::item::LockStatus::LockedItem
+                    && (i.lock_owner_type != lock_owner_type_to_skip_readonly
+                        || i.lock_owner_id != account.dav_user())
+                {
+                    log::debug!(target: LOG, "{file_path} file is locked: making it read only");
+                    filesystem::set_file_read_only(&file_path, true);
+                } else {
+                    filesystem::set_file_read_only_weak(
+                        &file_path,
+                        !i.remote_perm.is_null()
+                            && !i.remote_perm.has_permission(Permission::CanWrite),
+                    );
+                }
+            }
+
+            // Update on-disk virtual file metadata
             let modtime = item.borrow().modtime;
-            if prev.modtime != modtime && !filesystem::set_mod_time(&file_path, modtime) {
+            if modification_happened && item_type == ItemType::VirtualFile {
+                let r = vfs.update_metadata(&item.borrow(), &file_path, "");
+                if let Err(e) = r {
+                    {
+                        let mut i = item.borrow_mut();
+                        i.status = Status::NormalError;
+                        i.instruction = Instruction::Error;
+                        i.error_string = format!("Could not update virtual file metadata: {e}");
+                    }
+                    emit_item_completed(cbs, item, ErrorCategory::GenericError);
+                    return;
+                }
+            } else if prev.modtime != modtime && !filesystem::set_mod_time(&file_path, modtime) {
                 {
                     let mut i = item.borrow_mut();
                     i.instruction = Instruction::Error;
