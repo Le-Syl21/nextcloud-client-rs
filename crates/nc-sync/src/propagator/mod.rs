@@ -66,6 +66,7 @@ use crate::item::{
     SyncFileItemVector, SynchronizationOptions, new_item,
 };
 use crate::options::SyncOptions;
+use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes, Vfs};
 
 pub(crate) const LOG: &str = "nextcloud.sync.propagator";
 
@@ -462,6 +463,26 @@ pub(crate) struct Shared {
     pub committed_disk_space: RefCell<HashMap<JobId, i64>>,
 }
 
+/// `OwncloudPropagator::staticUpdateMetadata` (`owncloudpropagator.cpp:1113-1133`):
+/// sets the journal record of the item, then `convertToPlaceholder`.
+pub fn static_update_metadata(
+    item: &SyncFileItem,
+    local_dir: &str,
+    vfs: &dyn Vfs,
+    journal: &SyncJournalDb,
+    update_type: UpdateMetadataTypes,
+) -> Result<ConvertToPlaceholderResult, String> {
+    let fs_path = format!("{local_dir}{}", item.destination());
+    let record = item.to_sync_journal_file_record_with_inode(&fs_path);
+    journal
+        .set_file_record(&record)
+        .map_err(|e| e.to_string())?;
+    match vfs.convert_to_placeholder(&fs_path, item, "", update_type)? {
+        ConvertToPlaceholderResult::Locked => Ok(ConvertToPlaceholderResult::Locked),
+        _ => Ok(ConvertToPlaceholderResult::Ok),
+    }
+}
+
 /// Marks a running request that an asynchronous abort does not abort
 /// (`mayAbortJob` returning false in `abortNetworkJobs`), for as long as
 /// the guard lives.
@@ -668,13 +689,29 @@ impl Shared {
         }
     }
 
-    /// `updateMetadata(item)` (`staticUpdateMetadata` with the VFS off).
-    pub fn update_metadata(&self, item: &SyncFileItem) -> Result<(), String> {
-        let fs_path = format!("{}{}", self.local_dir, item.destination());
-        let record = item.to_sync_journal_file_record_with_inode(&fs_path);
-        self.journal
-            .set_file_record(&record)
-            .map_err(|e| e.to_string())
+    /// `updateMetadata(item)`: [`Self::update_metadata_with`] for all
+    /// metadata (`Vfs::AllMetadata`, the default argument).
+    pub fn update_metadata(
+        &self,
+        item: &SyncFileItem,
+    ) -> Result<ConvertToPlaceholderResult, String> {
+        self.update_metadata_with(item, UpdateMetadataTypes::ALL_METADATA)
+    }
+
+    /// `updateMetadata(item, updateType)`: writes the journal record of the
+    /// item and makes it a placeholder (`staticUpdateMetadata`).
+    pub fn update_metadata_with(
+        &self,
+        item: &SyncFileItem,
+        update_type: UpdateMetadataTypes,
+    ) -> Result<ConvertToPlaceholderResult, String> {
+        static_update_metadata(
+            item,
+            &self.local_dir,
+            &*self.options.vfs,
+            &self.journal,
+            update_type,
+        )
     }
 
     /// `diskSpaceCheck()` (the committed space of running downloads is not
@@ -792,6 +829,8 @@ impl Shared {
         };
         let filename = if item_type == ItemType::File {
             self.full_local_path(&file)
+        } else if item_type == ItemType::VirtualFileDownload {
+            self.full_local_path(&format!("{file}{}", self.options.vfs.file_suffix()))
         } else {
             String::new()
         };
@@ -1955,12 +1994,20 @@ impl Propagator {
                 };
                 if !any_clash && !any_invalid {
                     let result = self.shared.update_metadata(&item.borrow());
-                    if let Err(e) = result {
-                        status = Status::FatalError;
-                        let mut i = item.borrow_mut();
-                        i.status = status;
-                        i.error_string = format!("Error updating metadata: {e}");
-                        log::warn!(target: "nextcloud.sync.propagator.directory", "Error writing to the database for file {} with {e}", i.file);
+                    match result {
+                        Err(e) => {
+                            status = Status::FatalError;
+                            let mut i = item.borrow_mut();
+                            i.status = status;
+                            i.error_string = format!("Error updating metadata: {e}");
+                            log::warn!(target: "nextcloud.sync.propagator.directory", "Error writing to the database for file {} with {e}", i.file);
+                        }
+                        Ok(ConvertToPlaceholderResult::Locked) => {
+                            let mut i = item.borrow_mut();
+                            i.status = Status::SoftError;
+                            i.error_string = "File is currently in use".to_owned();
+                        }
+                        Ok(_) => {}
                     }
                 }
             }
@@ -2048,7 +2095,7 @@ impl Propagator {
         };
         let sync_outcome: Option<Outcome> = match kind {
             ItemKind::Ignore => Some(Some(self.ignore_job_start(&item))),
-            ItemKind::VfsUpdateMetadata => Some(Some(Done::ok())),
+            ItemKind::VfsUpdateMetadata => Some(Some(self.vfs_update_metadata_job_start(&item))),
             ItemKind::LocalRemove => Some(local::local_remove(&ctx, &trash)),
             ItemKind::LocalMkdir => Some(local::local_mkdir(&ctx)),
             ItemKind::LocalRename => Some(local::local_rename(&ctx)),
@@ -2103,6 +2150,22 @@ impl Propagator {
     }
 
     /// `PropagateIgnoreJob::start`.
+    /// `PropagateVfsUpdateMetadataJob::start` (`owncloudpropagator.cpp:1844-1853`).
+    fn vfs_update_metadata_job_start(&self, item: &SyncFileItemPtr) -> Done {
+        let full_file_name = self.shared.full_local_path(&item.borrow().file);
+        let result = self
+            .shared
+            .options
+            .vfs
+            .update_placeholder_mark_in_sync(&full_file_name, &item.borrow());
+        self.shared
+            .emit(PropagatorEvent::TouchedFile(full_file_name));
+        if let Err(e) = result {
+            log::warn!(target: LOG, "error when updating VFS metadata {e}");
+        }
+        Done::ok()
+    }
+
     fn ignore_job_start(&self, item: &SyncFileItemPtr) -> Done {
         let mut i = item.borrow_mut();
         let mut status = i.status;

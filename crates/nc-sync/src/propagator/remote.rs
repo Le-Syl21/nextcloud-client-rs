@@ -18,6 +18,9 @@ use crate::item::{
     ErrorCategory, LockStatus, Status, SyncFileItem, SynchronizationOptions,
     current_msecs_since_epoch,
 };
+use crate::vfs::{ConvertToPlaceholderResult, VfsMode};
+use nc_journal::csync::ItemType;
+use nc_journal::pinstate::PinState;
 
 fn opts(ctx: &JobCtx) -> JobOptions {
     JobOptions::with_cancel(ctx.shared.soft_abort.child_token())
@@ -54,9 +57,23 @@ pub(super) async fn remote_delete(ctx: JobCtx) -> Outcome {
         headers.push(("If", lock_if_header(&ctx, &file, &lock_token)));
     }
     ctx.shared.active_add(ctx.id, false);
+    // createDeleteJob(filename): a suffix virtual file is deleted under its
+    // remote name (propagateremotedelete.cpp:55-62).
+    let mut remote_filename = file.clone();
+    if ctx.item.borrow().item_type == ItemType::VirtualFile {
+        let vfs = &ctx.shared.options.vfs;
+        if vfs.mode() == VfsMode::WithSuffix {
+            let n = remote_filename
+                .len()
+                .saturating_sub(vfs.file_suffix().len());
+            if remote_filename.is_char_boundary(n) {
+                remote_filename.truncate(n);
+            }
+        }
+    }
     let reply = nc_dav::jobs::delete(
         &ctx.shared.account,
-        &Target::Dav(ctx.shared.full_remote_path(&file)),
+        &Target::Dav(ctx.shared.full_remote_path(&remote_filename)),
         &headers,
         wants == SynchronizationOptions::WantsPermanentDeletion,
         &opts(&ctx),
@@ -241,12 +258,22 @@ pub(super) async fn remote_mkdir(ctx: JobCtx) -> Outcome {
     let mut item_copy: SyncFileItem = ctx.item.borrow().clone();
     item_copy.etag.clear();
     // save the file id already so we can detect rename or remove
-    if let Err(e) = ctx.shared.update_metadata(&item_copy) {
-        return Some(Done::new(
-            Status::FatalError,
-            format!("Error writing metadata to the database: {e}"),
-            ErrorCategory::GenericError,
-        ));
+    match ctx.shared.update_metadata(&item_copy) {
+        Err(e) => {
+            return Some(Done::new(
+                Status::FatalError,
+                format!("Error writing metadata to the database: {e}"),
+                ErrorCategory::GenericError,
+            ));
+        }
+        Ok(ConvertToPlaceholderResult::Locked) => {
+            return Some(Done::new(
+                Status::FatalError,
+                format!("The file {} is currently in use", item_copy.file),
+                ErrorCategory::GenericError,
+            ));
+        }
+        Ok(_) => {}
     }
     Some(Done::ok())
 }
@@ -269,12 +296,70 @@ pub(super) async fn remote_move(ctx: JobCtx) -> Outcome {
         // The parent has been renamed already so there is nothing more to do.
         return finalize(&ctx);
     }
-    let remote_source = ctx.shared.full_remote_path(&origin);
-    let remote_destination = clean_path(&format!(
+    let mut remote_source = ctx.shared.full_remote_path(&origin);
+    let mut remote_destination = clean_path(&format!(
         "{}{}",
         ctx.shared.account.dav_url_path(),
         ctx.shared.full_remote_path(&rename_target)
     ));
+    let vfs = ctx.shared.options.vfs.clone();
+    let itype = ctx.item.borrow().item_type;
+    debug_assert!(
+        itype != ItemType::VirtualFileDownload && itype != ItemType::VirtualFileDehydration
+    );
+    if vfs.mode() == VfsMode::WithSuffix && itype != ItemType::Directory {
+        // (propagateremotemove.cpp:116-171)
+        let suffix = vfs.file_suffix().to_owned();
+        let source_had_suffix = remote_source.ends_with(&suffix);
+        let destination_had_suffix = remote_destination.ends_with(&suffix);
+        // Remote source and destination definitely shouldn't have the suffix
+        if source_had_suffix {
+            remote_source.truncate(remote_source.len() - suffix.len());
+        }
+        if destination_had_suffix {
+            remote_destination.truncate(remote_destination.len() - suffix.len());
+        }
+        let folder_target = rename_target.clone();
+        // Users can rename the file *and at the same time* add or remove the vfs
+        // suffix. That's a complicated case where a remote rename plus a local hydration
+        // change is requested. We don't currently deal with that. Instead, the rename
+        // is propagated and the local vfs suffix change is reverted.
+        // The discovery would still set up _renameTarget without the changed
+        // suffix, since that's what must be propagated to the remote but the local
+        // file may have a different name. folderTargetAlt will contain this potential
+        // name.
+        let mut folder_target_alt = folder_target.clone();
+        if itype == ItemType::File {
+            debug_assert!(!source_had_suffix && !destination_had_suffix);
+            // If foo -> bar.owncloud, the rename target will be "bar"
+            folder_target_alt = format!("{folder_target}{suffix}");
+        } else if itype == ItemType::VirtualFile {
+            debug_assert!(source_had_suffix && destination_had_suffix);
+            // If foo.owncloud -> bar, the rename target will be "bar.owncloud"
+            if folder_target_alt.ends_with(&suffix) {
+                folder_target_alt.truncate(folder_target_alt.len() - suffix.len());
+            }
+        }
+        let local_target = ctx.shared.full_local_path(&folder_target);
+        let local_target_alt = ctx.shared.full_local_path(&folder_target_alt);
+        // If the expected target doesn't exist but a file with different hydration
+        // state does, rename the local file to bring it in line with what the discovery
+        // has set up.
+        if !filesystem::file_exists(&local_target) && filesystem::file_exists(&local_target_alt) {
+            if let Err(error) =
+                filesystem::unchecked_rename_replace(&local_target_alt, &local_target)
+            {
+                return Some(Done::new(
+                    Status::NormalError,
+                    format!(
+                        "Could not rename {folder_target_alt} to {folder_target}, error: {error}"
+                    ),
+                    ErrorCategory::GenericError,
+                ));
+            }
+            log::info!(target: "nextcloud.sync.propagator.remotemove", "Suffix vfs required local rename of {folder_target_alt} to {folder_target}");
+        }
+    }
     ctx.shared.active_add(ctx.id, false);
     let reply = nc_dav::jobs::move_(
         &ctx.shared.account,
@@ -307,12 +392,22 @@ pub(super) async fn remote_move(ctx: JobCtx) -> Outcome {
             log::warn!(target: "nextcloud.sync.propagator.remotemove", "Could not MOVE file {file_path_original} to {file_path} with error: {} and successfully restored it.", reply.error_string());
             let mut restored_item: SyncFileItem = ctx.item.borrow().clone();
             restored_item.rename_target = original_file.clone();
-            if let Err(e) = ctx.shared.update_metadata(&restored_item) {
-                return Some(Done::new(
-                    Status::FatalError,
-                    format!("Error updating metadata: {e}"),
-                    ErrorCategory::GenericError,
-                ));
+            match ctx.shared.update_metadata(&restored_item) {
+                Err(e) => {
+                    return Some(Done::new(
+                        Status::FatalError,
+                        format!("Error updating metadata: {e}"),
+                        ErrorCategory::GenericError,
+                    ));
+                }
+                Ok(ConvertToPlaceholderResult::Locked) => {
+                    return Some(Done::new(
+                        Status::SoftError,
+                        format!("The file {} is currently in use", restored_item.file),
+                        ErrorCategory::GenericError,
+                    ));
+                }
+                Ok(_) => {}
             }
         }
         return Some(Done::new(
@@ -386,6 +481,8 @@ fn finalize(ctx: &JobCtx) -> Outcome {
             ));
         }
     };
+    let vfs = ctx.shared.options.vfs.clone();
+    let pin_state = vfs.pin_state(&original_file);
     let target_file = ctx.shared.full_local_path(&rename_target);
     if filesystem::file_exists(&target_file) {
         // Delete old db data.
@@ -402,6 +499,9 @@ fn finalize(ctx: &JobCtx) -> Outcome {
                 ErrorCategory::GenericError,
             ));
         }
+        if !vfs.set_pin_state(&original_file, PinState::Inherited) {
+            log::warn!(target: "nextcloud.sync.propagator.remotemove", "Could not set pin state of {original_file} to inherited");
+        }
     }
     let mut new_item: SyncFileItem = ctx.item.borrow().clone();
     new_item.lock_token.clear();
@@ -414,12 +514,33 @@ fn finalize(ctx: &JobCtx) -> Outcome {
             new_item.size = old_record.file_size;
         }
     }
-    if let Err(e) = ctx.shared.update_metadata(&new_item)
+    match ctx.shared.update_metadata(&new_item) {
+        Err(e) if filesystem::file_exists(&target_file) => {
+            return Some(Done::new(
+                Status::FatalError,
+                format!("Error updating metadata: {e}"),
+                ErrorCategory::GenericError,
+            ));
+        }
+        Ok(ConvertToPlaceholderResult::Locked) => {
+            return Some(Done::new(
+                Status::SoftError,
+                format!("The file {} is currently in use", new_item.file),
+                ErrorCategory::GenericError,
+            ));
+        }
+        // (Upstream dereferences the error result when the target file is
+        // gone; it goes on here.)
+        _ => {}
+    }
+    if let Some(pin_state) = pin_state
+        && pin_state != PinState::Inherited
+        && !vfs.set_pin_state(&new_item.rename_target, pin_state)
         && filesystem::file_exists(&target_file)
     {
         return Some(Done::new(
-            Status::FatalError,
-            format!("Error updating metadata: {e}"),
+            Status::NormalError,
+            "Error setting pin state",
             ErrorCategory::GenericError,
         ));
     }

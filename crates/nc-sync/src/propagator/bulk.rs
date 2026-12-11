@@ -56,6 +56,8 @@ use super::put_multi_file::{SingleUploadFileData, put_multi_file};
 use super::{Completion, JobId, JobState, NodeKind, PostedEvent, Propagator, PropagatorEvent};
 use crate::filesystem;
 use crate::item::{ErrorCategory, Instruction, Status, SyncFileItemPtr};
+use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes};
+use nc_journal::pinstate::PinState;
 
 const LOG: &str = "nextcloud.sync.propagator.bulkupload";
 const LOG_PROPAGATOR: &str = "nextcloud.sync.propagator";
@@ -1032,20 +1034,46 @@ impl Propagator {
     /// `finalizeOneFile`.
     fn bulk_finalize_one_file(&mut self, id: JobId, one_file: &BulkUploadItem) {
         // Update the database entry
-        let result = self.shared.update_metadata(&one_file.item.borrow());
-        if let Err(e) = result {
-            self.bulk_done(
-                id,
-                &one_file.item,
-                Status::FatalError,
-                format!("Error updating metadata: {e}"),
-                ErrorCategory::GenericError,
-            );
-            return;
-        }
-        // (The online-only pin state reset needs virtual files.)
-        // Remove from the progress database:
+        let result = self.shared.update_metadata_with(
+            &one_file.item.borrow(),
+            UpdateMetadataTypes::DATABASE_METADATA,
+        );
         let file = one_file.item.borrow().file.clone();
+        match result {
+            Err(e) => {
+                self.bulk_done(
+                    id,
+                    &one_file.item,
+                    Status::FatalError,
+                    format!("Error updating metadata: {e}"),
+                    ErrorCategory::GenericError,
+                );
+                return;
+            }
+            Ok(ConvertToPlaceholderResult::Locked) => {
+                self.bulk_done(
+                    id,
+                    &one_file.item,
+                    Status::SoftError,
+                    format!("The file {file} is currently in use"),
+                    ErrorCategory::GenericError,
+                );
+                return;
+            }
+            Ok(_) => {}
+        }
+        // Files that were new on the remote shouldn't have online-only pin state
+        // even if their parent folder is online-only.
+        let instruction = one_file.item.borrow().instruction;
+        if instruction == Instruction::New || instruction == Instruction::TypeChange {
+            let vfs = &self.shared.options.vfs;
+            if vfs.pin_state(&file) == Some(PinState::OnlineOnly)
+                && !vfs.set_pin_state(&file, PinState::Unspecified)
+            {
+                log::warn!(target: LOG, "Could not set pin state of {file} to unspecified");
+            }
+        }
+        // Remove from the progress database:
         self.shared
             .journal
             .set_upload_info(&file, &UploadInfo::default());

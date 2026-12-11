@@ -32,6 +32,8 @@ use super::{
 };
 use crate::filesystem;
 use crate::item::{ErrorCategory, Instruction, LockOwnerType, LockStatus, Status};
+use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes};
+use nc_journal::pinstate::PinState;
 
 const LOG: &str = "nextcloud.sync.propagator.upload";
 
@@ -343,8 +345,30 @@ impl Upload<'_> {
             *v -= self.file_to_upload.size;
         }
         // Update the database entry
-        if let Err(e) = self.ctx.shared.update_metadata(&self.ctx.item.borrow()) {
-            return done(Status::FatalError, format!("Error updating metadata: {e}"));
+        let result = self.ctx.shared.update_metadata_with(
+            &self.ctx.item.borrow(),
+            UpdateMetadataTypes::DATABASE_METADATA,
+        );
+        match result {
+            Err(e) => return done(Status::FatalError, format!("Error updating metadata: {e}")),
+            Ok(ConvertToPlaceholderResult::Locked) => {
+                return done(
+                    Status::SoftError,
+                    format!("The file {file} is currently in use"),
+                );
+            }
+            Ok(_) => {}
+        }
+        // Files that were new on the remote shouldn't have online-only pin state
+        // even if their parent folder is online-only.
+        let instruction = self.ctx.item.borrow().instruction;
+        if instruction == Instruction::New || instruction == Instruction::TypeChange {
+            let vfs = &self.ctx.shared.options.vfs;
+            if vfs.pin_state(&file) == Some(PinState::OnlineOnly)
+                && !vfs.set_pin_state(&file, PinState::Unspecified)
+            {
+                log::warn!(target: LOG, "Could not set pin state of {file} to unspecified");
+            }
         }
         // Remove from the progress database:
         self.ctx

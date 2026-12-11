@@ -14,6 +14,8 @@ use nc_journal::journal::{SelectiveSyncListType, SyncJournalDb};
 use super::{Done, JobCtx, LOG, Outcome, PropagatorEvent};
 use crate::filesystem::{self, FilePermissionsRestore, FolderPermissions};
 use crate::item::{ErrorCategory, Instruction, LockStatus, Status, SyncFileItem};
+use crate::vfs::ConvertToPlaceholderResult;
+use nc_journal::pinstate::PinState;
 
 fn generic(status: Status, msg: impl Into<String>) -> Outcome {
     Some(Done::new(status, msg, ErrorCategory::GenericError))
@@ -120,7 +122,9 @@ pub(super) fn local_remove(ctx: &JobCtx, trash: &[String]) -> Outcome {
             format!("Could not remove {filename} because of a local file name clash"),
         );
     }
-    // Moving to the trash is only feasible with the Windows cfapi VFS.
+    // Moving to the trash is only feasible with the Windows cfapi VFS
+    // (`moveToTrashIsFeasible`, propagatorjobs.cpp:160-163): it comes with
+    // that plugin (docs/vfs-plan.md V4).
     if is_dir {
         if filesystem::file_exists(&filename) && !remove_recursively(ctx, &file, trash) {
             return generic(
@@ -231,8 +235,15 @@ pub(super) fn local_mkdir(ctx: &JobCtx) -> Outcome {
     // before the correct etag is stored.
     let mut new_item: SyncFileItem = ctx.item.borrow().clone();
     new_item.etag = b"_invalid_".to_vec();
-    if let Err(e) = ctx.shared.update_metadata(&new_item) {
-        return generic(Status::FatalError, format!("Error updating metadata: {e}"));
+    match ctx.shared.update_metadata(&new_item) {
+        Err(e) => return generic(Status::FatalError, format!("Error updating metadata: {e}")),
+        Ok(ConvertToPlaceholderResult::Locked) => {
+            return generic(
+                Status::SoftError,
+                format!("The file {} is currently in use", new_item.file),
+            );
+        }
+        Ok(_) => {}
     }
     ctx.shared.journal.commit("localMkdir", true);
     let result_status = if instruction == Instruction::Conflict {
@@ -317,6 +328,11 @@ pub(super) fn local_rename(ctx: &JobCtx) -> Outcome {
     let existing_exists = filesystem::file_exists(&existing_file);
     let target_exists = filesystem::file_exists(&target_file);
     let file_already_moved = (!orig_exists || !existing_exists) && target_exists;
+    let vfs = ctx.shared.options.vfs.clone();
+    let mut pin_state = PinState::Unspecified;
+    if !file_already_moved && let Some(p) = vfs.pin_state(&ctx.shared.adjust_renamed_path(&file)) {
+        pin_state = p;
+    }
 
     // if the file is a file underneath a moved dir, the _item->file is equal
     // to _item->renameTarget and the file is not moved as a result.
@@ -398,6 +414,10 @@ pub(super) fn local_rename(ctx: &JobCtx) -> Outcome {
     if let Err(d) = delete_old_db_record(ctx, &previous_name_in_db) {
         return Some(d);
     }
+    if !vfs.set_pin_state(&rename_target, pin_state) {
+        log::warn!(target: "nextcloud.sync.propagator.localrename", "Could not set pin state of {rename_target} to old value {pin_state:?}");
+        return generic(Status::NormalError, "Error setting pin state");
+    }
 
     if !is_dir {
         // Directories are saved at the end
@@ -405,8 +425,17 @@ pub(super) fn local_rename(ctx: &JobCtx) -> Outcome {
         if old_record.is_valid() {
             new_item.checksum_header = old_record.checksum_header.clone();
         }
-        if let Err(e) = ctx.shared.update_metadata(&new_item) {
-            return generic(Status::FatalError, format!("Error updating metadata: {e}"));
+        match ctx.shared.update_metadata(&new_item) {
+            Err(e) => {
+                return generic(Status::FatalError, format!("Error updating metadata: {e}"));
+            }
+            Ok(ConvertToPlaceholderResult::Locked) => {
+                return generic(
+                    Status::SoftError,
+                    format!("The file {} is currently in use", new_item.file),
+                );
+            }
+            Ok(_) => {}
         }
     } else if !file_already_moved {
         let mut below = Vec::new();
@@ -463,6 +492,9 @@ pub(super) fn local_rename(ctx: &JobCtx) -> Outcome {
         if !adjust_selective_sync(&ctx.shared.journal, &file, &rename_target) {
             return generic(Status::FatalError, "Failed to rename file");
         }
+    }
+    if pin_state != PinState::Inherited && !vfs.set_pin_state(&rename_target, pin_state) {
+        return generic(Status::NormalError, "Error setting pin state");
     }
     ctx.shared.journal.commit("localRename", true);
     log::debug!(target: LOG, "local rename done {file} -> {rename_target}");

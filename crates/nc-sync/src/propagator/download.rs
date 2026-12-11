@@ -4,7 +4,7 @@
 //
 // Port of upstream `src/libsync/propagatedownload.{h,cpp}` (GETFileJob and
 // PropagateDownloadFile) of nextcloud/desktop v34.0.5, without the end-to-end
-// encryption and virtual file paths.
+// encryption paths.
 
 //! `PropagateDownloadFile`: downloads a file into a temporary file next to
 //! it (resumable), validates the checksum, handles conflicts and moves the
@@ -29,6 +29,8 @@ use super::{
 };
 use crate::filesystem::{self, FolderPermissions};
 use crate::item::{ErrorCategory, Instruction, LockOwnerType, LockStatus, Status};
+use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes, VfsMode};
+use nc_journal::pinstate::PinState;
 
 const LOG: &str = "nextcloud.sync.propagator.download";
 
@@ -474,12 +476,82 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
     }
     // (E2EE: the parent is never encrypted for this client.)
     // startAfterIsEncryptedIsChecked
+    let vfs = ctx.shared.options.vfs.clone();
+    // For virtual files just dehydrate or create the file and be done
+    if ctx.item.borrow().item_type == ItemType::VirtualFileDehydration {
+        let (file, previous_size, previous_modtime, original_file) = {
+            let i = ctx.item.borrow();
+            (
+                i.file.clone(),
+                i.previous_size,
+                i.previous_modtime,
+                i.original_file.clone(),
+            )
+        };
+        let fs_path = ctx.shared.full_local_path(&file);
+        parent.make_modifiable(ctx, &fs_path);
+        if !filesystem::verify_file_unchanged(&fs_path, previous_size, previous_modtime) {
+            ctx.shared.another_sync_needed.set(true);
+            return done(
+                Status::SoftError,
+                "File has changed since discovery",
+                ErrorCategory::GenericError,
+            );
+        }
+        log::debug!(target: LOG, "dehydrating file {file}");
+        if filesystem::is_lnk_file(&fs_path) {
+            // (Upstream also makes the parent of the not yet named temporary
+            // file modifiable here: the same folder.)
+            let convert_result = vfs.convert_to_placeholder(
+                &fs_path,
+                &ctx.item.borrow(),
+                "",
+                UpdateMetadataTypes::ALL_METADATA,
+            );
+            if let Err(e) = convert_result {
+                log::error!(target: LOG, "error when converting a shortcut file to placeholder {e}");
+            }
+        }
+        if let Err(e) = vfs.dehydrate_placeholder(&ctx.item.borrow()) {
+            return done(Status::NormalError, e, ErrorCategory::GenericError);
+        }
+        if ctx
+            .shared
+            .journal
+            .delete_file_record(&original_file, false)
+            .is_err()
+        {
+            log::warn!(target: LOG, "could not delete file from local DB {original_file}");
+            return done(
+                Status::NormalError,
+                format!("Could not delete file record {original_file} from local DB"),
+                ErrorCategory::GenericError,
+            );
+        }
+        let outcome = update_metadata(ctx, false);
+        make_placeholder_read_only_if_needed(ctx);
+        return outcome;
+    }
     {
         let mut i = ctx.item.borrow_mut();
-        if i.item_type == ItemType::VirtualFile {
+        if vfs.mode() == VfsMode::Off && i.item_type == ItemType::VirtualFile {
             log::warn!(target: LOG, "ignored virtual file type of {}", i.file);
             i.item_type = ItemType::File;
         }
+    }
+    let file = ctx.item.borrow().file.clone();
+    if ctx.item.borrow().item_type == ItemType::VirtualFile
+        && !ctx.shared.local_file_name_clash(&file)
+    {
+        log::debug!(target: LOG, "creating virtual file {file}");
+        let fs_path = ctx.shared.full_local_path(&file);
+        parent.make_modifiable(ctx, &fs_path);
+        if let Err(e) = vfs.create_placeholder(&ctx.item.borrow()) {
+            return done(Status::NormalError, e, ErrorCategory::GenericError);
+        }
+        let outcome = update_metadata(ctx, false);
+        make_placeholder_read_only_if_needed(ctx);
+        return outcome;
     }
     if ctx.delete_existing
         && let Some(outcome) = delete_existing_folder(ctx)
@@ -581,8 +653,21 @@ async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
     let file = ctx.item.borrow().file.clone();
     // do a klaas' case clash check.
     if ctx.shared.local_file_name_clash(&file) {
-        ctx.item.borrow_mut().instruction = Instruction::CaseClashConflict;
+        let vfs = &ctx.shared.options.vfs;
+        let mut i = ctx.item.borrow_mut();
+        i.instruction = Instruction::CaseClashConflict;
+        if i.item_type == ItemType::VirtualFile {
+            i.item_type = ItemType::VirtualFileDownload;
+            log::info!(target: LOG, "setting instruction to {:?} {} setting type to {:?}", i.instruction, i.file, i.item_type);
+            if vfs.mode() == VfsMode::WithSuffix {
+                let n = i.file.len().saturating_sub(vfs.file_suffix().len());
+                if i.file.is_char_boundary(n) {
+                    i.file.truncate(n);
+                }
+            }
+        }
     }
+    let file = ctx.item.borrow().file.clone();
     ctx.shared.report_progress(&ctx.item.borrow().clone(), 0);
     let (etag, size) = {
         let i = ctx.item.borrow();
@@ -1057,6 +1142,16 @@ fn download_finished(
         filesystem::file_exists(&filename) && instruction != Instruction::CaseClashConflict;
     if previous_file_exists {
         preserve_permissions(&filename, tmp_path);
+        // Make the file a hydrated placeholder if possible
+        let result = ctx.shared.options.vfs.convert_to_placeholder(
+            tmp_path,
+            &ctx.item.borrow(),
+            &filename,
+            UpdateMetadataTypes::ALL_METADATA,
+        );
+        if let Err(e) = result {
+            return done(Status::NormalError, e, ErrorCategory::GenericError);
+        }
     }
     {
         let i = ctx.item.borrow();
@@ -1094,8 +1189,12 @@ fn download_finished(
         }
         previous_file_exists = false;
     }
+    let vfs = ctx.shared.options.vfs.clone();
+    // In the case of an hydration, this size is likely to change for placeholders
+    // (except with the cfapi backend)
     let is_virtual_download = ctx.item.borrow().item_type == ItemType::VirtualFileDownload;
-    if previous_file_exists && !is_virtual_download {
+    let is_cf_api_vfs = vfs.mode() == VfsMode::WindowsCfApi;
+    if previous_file_exists && (is_cf_api_vfs || !is_virtual_download) {
         // Check whether the existing file has changed since the discovery
         // phase by comparing size and mtime to the previous values.
         let (expected_size, expected_mtime) = {
@@ -1133,19 +1232,85 @@ fn download_finished(
     if conflict_record.is_valid() {
         ctx.shared.journal.set_conflict_record(&conflict_record);
     }
+    if vfs.mode() == VfsMode::WithSuffix {
+        // If the virtual file used to have a different name and db
+        // entry, remove it transfer its old pin state.
+        if ctx.item.borrow().item_type == ItemType::VirtualFileDownload {
+            let virtual_file = format!("{file}{}", vfs.file_suffix());
+            let fn_ = ctx.shared.full_local_path(&virtual_file);
+            log::debug!(target: LOG, "Download of previous virtual file finished {fn_}");
+            let _ = std::fs::remove_file(&fn_);
+            if ctx
+                .shared
+                .journal
+                .delete_file_record(&virtual_file, false)
+                .is_err()
+            {
+                log::warn!(target: LOG, "could not delete file from local DB {virtual_file}");
+                return done(
+                    Status::NormalError,
+                    format!("Could not delete file record {virtual_file} from local DB"),
+                    ErrorCategory::GenericError,
+                );
+            }
+            // Move the pin state to the new location
+            let pin = ctx
+                .shared
+                .journal
+                .internal_pin_states()
+                .raw_for_path(virtual_file.as_bytes());
+            if let Some(pin) = pin
+                && pin != PinState::Inherited
+            {
+                if !vfs.set_pin_state(&file, pin) {
+                    log::warn!(target: LOG, "Could not set pin state of {file}");
+                }
+                if !vfs.set_pin_state(&virtual_file, PinState::Inherited) {
+                    log::warn!(target: LOG, "Could not set pin state of {virtual_file} to inherited");
+                }
+            }
+        }
+        // Ensure the pin state isn't contradictory
+        if vfs.pin_state(&file) == Some(PinState::OnlineOnly)
+            && !vfs.set_pin_state(&file, PinState::Unspecified)
+        {
+            log::warn!(target: LOG, "Could not set pin state of {file} to unspecified");
+        }
+    }
     update_metadata(ctx, is_conflict)
+}
+
+/// After a placeholder was created or dehydrated: make sure the read-only
+/// flag is preserved for it, similarly to regular files
+/// (`startAfterIsEncryptedIsChecked`).
+fn make_placeholder_read_only_if_needed(ctx: &JobCtx) {
+    let i = ctx.item.borrow();
+    if !i.remote_perm.is_null() && !i.remote_perm.has_permission(Permission::CanWrite) {
+        filesystem::set_file_read_only(&ctx.shared.full_local_path(&i.file), true);
+    }
 }
 
 /// `PropagateDownloadFile::updateMetadata(isConflict)`.
 fn update_metadata(ctx: &JobCtx, is_conflict: bool) -> Outcome {
     let file = ctx.item.borrow().file.clone();
     let fname = ctx.shared.full_local_path(&file);
-    if let Err(e) = ctx.shared.update_metadata(&ctx.item.borrow()) {
-        return done(
-            Status::FatalError,
-            format!("Error updating metadata: {e}"),
-            ErrorCategory::GenericError,
-        );
+    let result = ctx.shared.update_metadata(&ctx.item.borrow());
+    match result {
+        Err(e) => {
+            return done(
+                Status::FatalError,
+                format!("Error updating metadata: {e}"),
+                ErrorCategory::GenericError,
+            );
+        }
+        Ok(ConvertToPlaceholderResult::Locked) => {
+            return done(
+                Status::SoftError,
+                format!("The file {file} is currently in use"),
+                ErrorCategory::GenericError,
+            );
+        }
+        Ok(_) => {}
     }
     // Upstream quirk kept: for unencrypted files the download info of the
     // (empty) encrypted file name is cleared, so the entry of the file stays
