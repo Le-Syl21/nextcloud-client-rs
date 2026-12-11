@@ -383,7 +383,7 @@ mod tests {
             csync_vio_local_stat(&link, true).unwrap().item_type,
             ItemType::SoftLink
         );
-        let list = csync_vio_local_readdir(&dir.path().display().to_string(), true).unwrap();
+        let list = csync_vio_local_readdir(&dir.path().display().to_string(), None, true).unwrap();
         assert_eq!(list.len(), 2);
         assert!(rename(&p, &link).is_err());
         assert!(unchecked_rename_replace(&p, &link).is_ok());

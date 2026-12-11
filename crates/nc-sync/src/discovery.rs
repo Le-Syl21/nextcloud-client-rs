@@ -27,10 +27,10 @@
 //! starts, like a Qt slot. Local listings are done synchronously when the
 //! job starts and delivered through the posted queue (a queued signal).
 //!
-//! Virtual files and end-to-end encryption are out of scope: the VFS is
-//! always "off" (every VFS-only branch upstream is dead code here) and
-//! encrypted folders are handled like the official client does when E2EE is
-//! not set up (they are added to the selective sync blacklist).
+//! Virtual files go through the folder's [`crate::vfs::Vfs`]
+//! (`SyncOptions::vfs`, `VfsOff` by default). End-to-end encryption is out
+//! of scope: encrypted folders are handled like the official client does
+//! when E2EE is not set up (they are added to the selective sync blacklist).
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -47,6 +47,7 @@ use nc_journal::csync::{ItemEncryptionStatus, ItemType};
 use nc_journal::exclude::{ExcludeType, ExcludedFiles};
 use nc_journal::journal::{ConflictRecord, FolderQuota, SyncJournalFileRecord};
 use nc_journal::journal::{SelectiveSyncListType, SyncJournalDb, find_path_in_selective_sync_list};
+use nc_journal::pinstate::PinState;
 use nc_journal::remote_permissions::{MountedPermissionAlgorithm, Permission, RemotePermissions};
 use regex::Regex;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +60,7 @@ use crate::item::{
 };
 use crate::options::SyncOptions;
 use crate::utility::{normalize_etag, qstring_cmp, qstring_to_double_i64, qstring_to_int};
+use crate::vfs::VfsMode;
 
 const LOG: &str = "nextcloud.sync.discovery";
 
@@ -368,6 +370,10 @@ pub struct ProcessDirectoryJob {
     is_root: bool,
     /// The server query is in flight (upstream `_serverJob`).
     server_job_running: bool,
+    /// `_pinState`: the directory's effective pin state, inherited from the
+    /// parent job unless the VFS knows one (`computePinState`). Used for
+    /// new remote items.
+    pin_state: PinState,
 }
 
 /// Something the discovery waits for.
@@ -428,6 +434,7 @@ struct RenameDownCtx {
 
 struct RenameUpCtx {
     item: SyncFileItemPtr,
+    local_entry: LocalInfo,
     path: PathTuple,
     server_entry: RemoteInfo,
     db_entry: SyncJournalFileRecord,
@@ -540,6 +547,8 @@ pub enum DiscoveryError {
 
 /// How the root job is set up.
 pub struct RootJobSpec {
+    /// `basePinState`: `AlwaysLocal` for a full sync (`syncengine.cpp:763`).
+    pub base_pin_state: PinState,
     pub path: PathTuple,
     pub dir_item: Option<SyncFileItemPtr>,
     pub query_local: QueryMode,
@@ -631,9 +640,10 @@ impl DiscoveryPhase {
         find_path_in_selective_sync_list(&self.selective_sync_black_list, path)
     }
 
-    /// `activeFolderSizeLimit` (the VFS is always off).
+    /// `activeFolderSizeLimit`: never with virtual files.
     fn active_folder_size_limit(&self) -> bool {
         self.sync_options.new_big_folder_size_limit > 0
+            && self.sync_options.vfs.mode() == VfsMode::Off
     }
 
     /// `notifyExistingFolderOverLimit`: also needs the
@@ -641,6 +651,83 @@ impl DiscoveryPhase {
     /// (`SyncOptions::notify_existing_folders_over_limit` in the port).
     fn notify_existing_folder_over_limit(&self) -> bool {
         self.active_folder_size_limit() && self.sync_options.notify_existing_folders_over_limit
+    }
+
+    /// `ProcessDirectoryJob::isVfsWithSuffix`.
+    fn is_vfs_with_suffix(&self) -> bool {
+        self.sync_options.vfs.mode() == VfsMode::WithSuffix
+    }
+
+    /// `ProcessDirectoryJob::addVirtualFileSuffix`.
+    fn add_virtual_file_suffix(&self, s: &mut String) {
+        s.push_str(self.sync_options.vfs.file_suffix());
+    }
+
+    /// `ProcessDirectoryJob::hasVirtualFileSuffix`.
+    fn has_virtual_file_suffix(&self, s: &str) -> bool {
+        if !self.is_vfs_with_suffix() {
+            return false;
+        }
+        s.ends_with(self.sync_options.vfs.file_suffix())
+    }
+
+    /// `ProcessDirectoryJob::chopVirtualFileSuffix`.
+    fn chop_virtual_file_suffix(&self, s: &mut String) {
+        if !self.is_vfs_with_suffix() {
+            return;
+        }
+        let has_suffix = self.has_virtual_file_suffix(s);
+        if !has_suffix {
+            log::debug!(target: LOG, "has no suffix {s:?}");
+            debug_assert!(has_suffix);
+        }
+        if has_suffix {
+            let n = self.sync_options.vfs.file_suffix().len();
+            s.truncate(s.len() - n);
+        }
+    }
+
+    /// `ProcessDirectoryJob::computePinState` (`discovery.cpp:2496-2504`).
+    fn compute_pin_state(&mut self, id: JobId, parent_state: PinState) {
+        let mut pin_state = parent_state;
+        let (query_local, local) = {
+            let j = self.job(id);
+            (j.query_local, j.current_folder.local.clone())
+        };
+        if query_local != QueryMode::ParentDontExist
+            && filesystem::file_exists(&format!("{}{local}", self.local_dir))
+        {
+            // ouch! pin local or original?
+            if let Some(state) = self.sync_options.vfs.pin_state(&local) {
+                pin_state = state;
+            }
+        }
+        self.job_mut(id).pin_state = pin_state;
+    }
+
+    /// `ProcessDirectoryJob::setupDbPinStateActions` (`discovery.cpp:2506-2528`).
+    fn setup_db_pin_state_actions(&self, id: JobId, record: &mut SyncJournalFileRecord) {
+        // Only suffix-vfs uses the db for pin states.
+        // Other plugins will set localEntry._type according to the file's pin state.
+        if !self.is_vfs_with_suffix() {
+            return;
+        }
+        let pin = match self
+            .statedb
+            .internal_pin_states()
+            .raw_for_path(&record.path)
+        {
+            None | Some(PinState::Inherited) => self.job(id).pin_state,
+            Some(pin) => pin,
+        };
+        // OnlineOnly hydrated files want to be dehydrated
+        if record.item_type == ItemType::File && pin == PinState::OnlineOnly {
+            record.item_type = ItemType::VirtualFileDehydration;
+        }
+        // AlwaysLocal dehydrated files want to be hydrated
+        if record.item_type == ItemType::VirtualFile && pin == PinState::AlwaysLocal {
+            record.item_type = ItemType::VirtualFileDownload;
+        }
     }
 
     /// `isRenamed`.
@@ -804,9 +891,12 @@ impl DiscoveryPhase {
             folder_quota: FolderQuota::default(),
             is_root: true,
             server_job_running: false,
+            pin_state: PinState::Inherited,
         };
         self.jobs.push(Some(job));
-        self.jobs.len() - 1
+        let id = self.jobs.len() - 1;
+        self.compute_pin_state(id, spec.base_pin_state);
+        id
     }
 
     /// Runs the discovery to completion (`startJob(root)` until `finished`).
@@ -1152,8 +1242,10 @@ impl DiscoveryPhase {
         local_path_in: &str,
     ) -> LocalListingResult {
         let mut invalid = Vec::new();
+        let vfs = self.sync_options.vfs.clone();
         let result = discovery_single_local_directory_job(
             local_path_in,
+            Some(&*vfs),
             self.file_system_reliable_permissions,
             |item| invalid.push(item),
         );
@@ -1211,6 +1303,11 @@ impl DiscoveryPhase {
     fn process(&mut self, id: JobId) {
         debug_assert!(self.job(id).local_query_done && self.job(id).server_query_done);
         // Build lookup tables for local, remote and db entries.
+        // For suffix-virtual files, the key will normally be the base file name
+        // without the suffix.
+        // However, if foo and foo.owncloud exists locally, there'll be "foo"
+        // with local, db, server entries and "foo.owncloud" with only a local
+        // entry.
         let mut entries: BTreeMap<QKey, Entries> = BTreeMap::new();
         let server_entries = std::mem::take(&mut self.job_mut(id).server_normal_query_entries);
         for e in server_entries {
@@ -1229,19 +1326,77 @@ impl DiscoveryPhase {
             self.db_error();
             return;
         }
-        for rec in db_rows {
-            let name = if path_u8.is_empty() {
+        for mut rec in db_rows {
+            let mut name = if path_u8.is_empty() {
                 rec.path_str()
             } else {
                 String::from_utf8_lossy(&rec.path[path_u8.len() + 1..]).into_owned()
             };
+            if rec.is_virtual_file() && self.is_vfs_with_suffix() {
+                self.chop_virtual_file_suffix(&mut name);
+            }
+            self.setup_db_pin_state_actions(id, &mut rec);
             entries.entry(QKey(name)).or_default().db_entry = rec;
         }
         let local_entries = std::mem::take(&mut self.job_mut(id).local_normal_query_entries);
-        for e in local_entries {
+        for e in &local_entries {
             let k = QKey(e.name.clone());
-            entries.entry(k).or_default().local_entry = e;
+            entries.entry(k).or_default().local_entry = e.clone();
         }
+        if self.is_vfs_with_suffix() {
+            // For vfs-suffix the local data for suffixed files should usually be associated
+            // with the non-suffixed name. Unless both names exist locally or there's
+            // other data about the suffixed file.
+            // This is done in a second path in order to not depend on the order of
+            // _localNormalQueryEntries.
+            for e in &local_entries {
+                if !e.is_virtual_file {
+                    continue;
+                }
+                let suffixed_key = QKey(e.name.clone());
+                let has_other_data = {
+                    let suffixed_entry = entries.entry(suffixed_key.clone()).or_default();
+                    suffixed_entry.server_entry.is_valid() || suffixed_entry.db_entry.is_valid()
+                };
+                let mut nonvirtual_name = e.name.clone();
+                self.chop_virtual_file_suffix(&mut nonvirtual_name);
+                let nonvirtual_key = QKey(nonvirtual_name.clone());
+                let nonvirtual_has_local = entries
+                    .entry(nonvirtual_key.clone())
+                    .or_default()
+                    .local_entry
+                    .is_valid();
+                // If the non-suffixed entry has no data, move it
+                if !nonvirtual_has_local {
+                    let suffixed_local = std::mem::take(
+                        &mut entries
+                            .get_mut(&suffixed_key)
+                            .expect("inserted")
+                            .local_entry,
+                    );
+                    let nonvirtual_entry = entries.get_mut(&nonvirtual_key).expect("inserted");
+                    let previous =
+                        std::mem::replace(&mut nonvirtual_entry.local_entry, suffixed_local);
+                    entries
+                        .get_mut(&suffixed_key)
+                        .expect("inserted")
+                        .local_entry = previous;
+                    if !has_other_data {
+                        entries.remove(&suffixed_key);
+                    }
+                } else if !has_other_data {
+                    // Normally a lone local suffixed file would be processed under the
+                    // unsuffixed name. In this special case it's under the suffixed name.
+                    // To avoid lots of special casing, make sure PathTuple::addName()
+                    // will be called with the unsuffixed name anyway.
+                    entries
+                        .get_mut(&suffixed_key)
+                        .expect("inserted")
+                        .name_override = nonvirtual_name;
+                }
+            }
+        }
+        drop(local_entries);
 
         let query_server = self.job(id).query_server;
         let current_folder = self.job(id).current_folder.clone();
@@ -1257,11 +1412,29 @@ impl DiscoveryPhase {
             } else {
                 e.name_override.clone()
             };
-            let path = current_folder.add_name(&name);
+            let mut path = current_folder.add_name(&name);
             if !self.list_exclusive_files.is_empty()
                 && !self.list_exclusive_files.contains(&path.server)
             {
                 continue;
+            }
+            if self.is_vfs_with_suffix() {
+                // Without suffix vfs the paths would be good. But since the dbEntry and localEntry
+                // can have different names from f.first when suffix vfs is on, make sure the
+                // corresponding _original and _local paths are right.
+                if e.db_entry.is_valid() {
+                    path.original = e.db_entry.path_str();
+                } else if e.local_entry.is_virtual_file {
+                    // We don't have a db entry - but it should be at this path
+                    path.original =
+                        PathTuple::path_append(&current_folder.original, &e.local_entry.name);
+                }
+                if e.local_entry.is_valid() {
+                    path.local = PathTuple::path_append(&current_folder.local, &e.local_entry.name);
+                } else if e.db_entry.is_virtual_file() {
+                    // We don't have a local entry - but it should be at this path
+                    self.add_virtual_file_suffix(&mut path.local);
+                }
             }
             // If the filename starts with a . we consider it a hidden file
             let is_hidden = e.local_entry.is_hidden || key.0.starts_with('.');
@@ -1733,6 +1906,7 @@ impl DiscoveryPhase {
                 && local_entry.item_type == ItemType::File
             {
                 i.item_type = ItemType::File;
+                log::info!(target: LOG, "Changing item type from virtual to normal file {}", i.file);
             }
             // The item shall only have this type if the db request for the virtual download
             // was successful (like: no conflicting remote remove etc).
@@ -1743,7 +1917,24 @@ impl DiscoveryPhase {
             // until the request is processed.
             if i.item_type == ItemType::VirtualFileDehydration {
                 i.item_type = ItemType::File;
+                log::info!(target: LOG, "Changing item type from virtual to normal file {}", i.file);
             }
+        }
+        // VFS suffixed files on the server are ignored
+        if self.is_vfs_with_suffix()
+            && (self.has_virtual_file_suffix(&server_entry.name)
+                || (local_entry.is_virtual_file
+                    && !db_entry.is_virtual_file()
+                    && self.has_virtual_file_suffix(&db_entry.path_str())))
+        {
+            {
+                let mut i = item.borrow_mut();
+                i.instruction = Instruction::Ignore;
+                i.error_string = "File has extension reserved for virtual files.".to_owned();
+            }
+            self.job_mut(id).child_ignored = true;
+            self.emit_item_discovered(&item);
+            return;
         }
         if server_entry.is_valid() {
             self.process_file_analyze_remote_info(
@@ -1790,7 +1981,22 @@ impl DiscoveryPhase {
         server_entry: RemoteInfo,
         db_entry: SyncJournalFileRecord,
     ) {
+        let mut path = path;
+        let vfs_mode = self.sync_options.vfs.mode();
+        let pin_state = self.job(id).pin_state;
         if item.borrow().is_directory() {
+            // Turn new remote folders into virtual folders if the option is enabled.
+            {
+                let mut i = item.borrow_mut();
+                if !local_entry.is_valid()
+                    && vfs_mode == VfsMode::WindowsCfApi
+                    && pin_state != PinState::AlwaysLocal
+                    && !filesystem::is_exclude_file(&i.file)
+                    && !i.is_encrypted()
+                {
+                    i.item_type = ItemType::VirtualDirectory;
+                }
+            }
             self.job_mut(id).pending_async_jobs += 1;
             let ctx = NewFolderCtx {
                 item: item.clone(),
@@ -1806,7 +2012,24 @@ impl DiscoveryPhase {
             }
             return;
         }
-        // (Virtual files are off: new remote files are always downloaded.)
+        // Turn new remote files into virtual files if the option is enabled.
+        if !local_entry.is_valid()
+            && vfs_mode != VfsMode::Off
+            && pin_state != PinState::AlwaysLocal
+            && !filesystem::is_exclude_file(&item.borrow().file)
+        {
+            {
+                let mut i = item.borrow_mut();
+                if i.item_type == ItemType::File {
+                    i.item_type = ItemType::VirtualFile;
+                }
+            }
+            if self.is_vfs_with_suffix() {
+                self.add_virtual_file_suffix(&mut path.original);
+            }
+        }
+        // (`opts._vfs->mode() != Vfs::Off && !item->_encryptedFileName.isEmpty()`:
+        // the E2EE placeholder size correction, dead code without E2EE.)
         let query_server = self.job(id).query_server;
         self.process_file_analyze_local_info(
             id,
@@ -1847,6 +2070,7 @@ impl DiscoveryPhase {
         let path = ctx.folder_path.clone();
         let remote_perm = ctx.server_entry.remote_perm;
         if self.sync_options.confirm_external_storage
+            && self.sync_options.vfs.mode() == VfsMode::Off
             && remote_perm.has_permission(Permission::IsMounted)
         {
             // external storage. Only allow it if the white list contains
@@ -2083,7 +2307,8 @@ impl DiscoveryPhase {
                 i.instruction = Instruction::UpdateMetadata;
                 i.direction = Direction::Down;
             } else {
-                // (The E2EE + VFS migration branch is dead code without VFS.)
+                // (The E2EE + VFS placeholder size migration branch is dead code
+                // without E2EE: encrypted folders are blacklisted.)
                 self.process_file_analyze_local_info(
                     id,
                     item,
@@ -2541,6 +2766,27 @@ impl DiscoveryPhase {
                     let mut i = item.borrow_mut();
                     i.instruction = Instruction::Remove;
                     i.direction = Direction::Down;
+                } else if !db_entry.is_virtual_file() && self.is_vfs_with_suffix() {
+                    // If we find what looks to be a spurious "abc.owncloud" the base file "abc"
+                    // might have been renamed to that. Make sure that the base file is not
+                    // deleted from the server.
+                    if db_entry.modtime == local_entry.modtime
+                        && db_entry.file_size == local_entry.size
+                    {
+                        let mut file = item.borrow().file.clone();
+                        log::info!(target: LOG, "Base file was renamed to virtual file: {file}");
+                        self.add_virtual_file_suffix(&mut file);
+                        let mut i = item.borrow_mut();
+                        i.direction = Direction::Down;
+                        i.instruction = Instruction::Sync;
+                        i.item_type = ItemType::VirtualFileDehydration;
+                        i.file = file.clone();
+                        i.rename_target = file;
+                    } else {
+                        let mut i = item.borrow_mut();
+                        log::info!(target: LOG, "Virtual file with non-virtual db entry, ignoring: {}", i.file);
+                        i.instruction = Instruction::Ignore;
+                    }
                 }
             } else if !type_change
                 && ((db_entry.modtime == local_entry.modtime
@@ -2555,6 +2801,8 @@ impl DiscoveryPhase {
                 } else if db_entry.item_type == ItemType::VirtualFileDehydration
                     || local_entry.item_type == ItemType::VirtualFileDehydration
                 {
+                    // (Upstream also reads `_vfs->pinState(path._local)` here
+                    // into an unused variable.)
                     let mut i = item.borrow_mut();
                     i.direction = Direction::Down;
                     i.instruction = Instruction::Sync;
@@ -2563,14 +2811,39 @@ impl DiscoveryPhase {
                     && (db_entry.inode != local_entry.inode
                         || (local_entry.is_metadata_missing
                             && item.borrow().item_type == ItemType::File
-                            && !filesystem::is_lnk_file(&item.borrow().file)))
+                            && !filesystem::is_lnk_file(&item.borrow().file))
+                        || self.sync_options.vfs.needs_metadata_update(&item.borrow()))
                 {
                     let mut i = item.borrow_mut();
                     i.instruction = Instruction::UpdateMetadata;
                     i.direction = Direction::Down;
                 }
-            } else if server_modified {
+            } else if !type_change
+                && self.is_vfs_with_suffix()
+                && db_entry.is_virtual_file()
+                && !local_entry.is_virtual_file
+                && db_entry.inode == local_entry.inode
+                && db_entry.modtime == local_entry.modtime
+                && local_entry.size == 1
+            {
+                // A suffix vfs file can be downloaded by renaming it to remove the suffix.
+                // This check leaks some details of VfsSuffix, particularly the size of placeholders.
+                let mut i = item.borrow_mut();
+                i.direction = Direction::Down;
+                if no_server_entry {
+                    i.instruction = Instruction::Remove;
+                    i.item_type = ItemType::File;
+                } else {
+                    i.instruction = Instruction::Sync;
+                    i.item_type = ItemType::VirtualFileDownload;
+                    i.previous_size = 1;
+                }
+            } else if server_modified || (self.is_vfs_with_suffix() && db_entry.is_virtual_file()) {
                 // There's a local change and a server change: Conflict!
+                // Alternatively, this might be a suffix-file that's virtual in the db but
+                // not locally. These also become conflicts. For in-place placeholders that's
+                // not necessary: they could be replaced by real files and should then trigger
+                // a regular SYNC upwards when there's no server change.
                 self.process_file_conflict(item, &path, local_entry, server_entry, db_entry);
             } else if type_change {
                 let mut i = item.borrow_mut();
@@ -2656,6 +2929,9 @@ impl DiscoveryPhase {
         debug_assert!(!db_entry.is_valid());
         if local_entry.is_virtual_file && !no_server_entry {
             // Somehow there is a missing DB entry while the virtual file already exists.
+            // The instruction should already be set correctly.
+            debug_assert_eq!(item.borrow().instruction, Instruction::UpdateMetadata);
+            debug_assert_eq!(item.borrow().item_type, ItemType::VirtualFile);
             finalize(self, path, recurse_query_server);
             return;
         } else if server_modified {
@@ -2767,13 +3043,28 @@ impl DiscoveryPhase {
             local_entry.item_type == ItemType::VirtualDirectory && no_server_entry;
         let is_e2ee_move =
             is_move && (base.is_e2e_encrypted() || self.job(id).is_inside_encrypted_tree);
+        let is_cf_api_vfs_mode = self.sync_options.vfs.mode() == VfsMode::WindowsCfApi;
+        let is_online_only_item = is_cf_api_vfs_mode
+            && (local_entry.is_directory
+                || self
+                    .sync_options
+                    .vfs
+                    .is_dehydrated_placeholder(&format!("{}{}", self.local_dir, path.local)));
+        let is_e2ee_move_online_only_item_with_cf_api = is_e2ee_move && is_online_only_item;
         if is_e2ee_move {
             self.permanent_deletion_requests
                 .insert(original_path.clone());
         }
+        if is_e2ee_move_online_only_item_with_cf_api {
+            let mut i = item.borrow_mut();
+            i.instruction = Instruction::New;
+            i.direction = Direction::Down;
+            i.is_restoration = true;
+            i.error_string = "Moved to invalid target, restoring".to_owned();
+        }
 
         // If it's not a move it's just a local-NEW
-        if !is_move || is_e2ee_move {
+        if !is_move || (is_e2ee_move && !is_e2ee_move_online_only_item_with_cf_api) {
             if base.is_e2e_encrypted() {
                 let caps = from_end_to_end_encryption_api_version(
                     self.account.capabilities().client_side_encryption_version(),
@@ -2786,12 +3077,17 @@ impl DiscoveryPhase {
                 }
             }
             if is_stale_virtual_directory && !is_move {
+                // A virtual directory without a database record is a stale placeholder.
+                // A newly created local directory is not a virtual directory, so it can
+                // still follow the normal local-new path below.
+                log::warn!(target: LOG, "Wiping virtual directory without db entry for {}", path.local);
                 let mut i = item.borrow_mut();
                 i.instruction = Instruction::Remove;
                 i.direction = Direction::Down;
                 i.item_type = ItemType::VirtualDirectory;
+            } else {
+                self.post_process_local_new(item, local_entry, &path.local);
             }
-            // (postProcessLocalNew only acts on virtual files.)
             finalize(self, path, recurse_query_server);
             return;
         }
@@ -2810,16 +3106,21 @@ impl DiscoveryPhase {
         if !move_perms.source_ok
             || !move_perms.destination_ok
             || (server_has_mount_root_property && is_external_storage)
+            || is_e2ee_move_online_only_item_with_cf_api
         {
             log::info!(target: LOG, "Move without permission to rename base file, source: {}, target: {}, targetNew: {}, isExternalStorage: {is_external_storage}", move_perms.source_ok, move_perms.destination_ok, move_perms.destination_new_ok);
             // If we can create the destination, do that.
             // Permission errors on the destination will be handled by checkPermissions later.
+            self.post_process_local_new(item, local_entry, &path.local);
             finalize(self, path, recurse_query_server);
 
             // If the destination upload will work, we're fine with the source deletion.
             // If the source deletion can't work, checkPermissions will error.
             // In case of external storage mounted folders we are never allowed to move/delete them
-            if move_perms.destination_new_ok && !is_external_storage {
+            if move_perms.destination_new_ok
+                && !is_external_storage
+                && !is_e2ee_move_online_only_item_with_cf_api
+            {
                 return;
             }
             // The move target is in a read-only folder so it can't be uploaded,
@@ -2868,14 +3169,18 @@ impl DiscoveryPhase {
         } else {
             // We must query the server to know if the etag has not changed
             self.job_mut(id).pending_async_jobs += 1;
-            let server_original_path = format!(
+            let mut server_original_path = format!(
                 "{}{}",
                 self.remote_folder,
                 self.adjust_renamed_path(&original_path, Direction::Down)
             );
+            if base.is_virtual_file() && self.is_vfs_with_suffix() {
+                self.chop_virtual_file_suffix(&mut server_original_path);
+            }
             let account = self.account.clone();
             let ctx = RenameUpCtx {
                 item: item.clone(),
+                local_entry: local_entry.clone(),
                 path,
                 server_entry: server_entry.clone(),
                 db_entry: db_entry.clone(),
@@ -2896,6 +3201,31 @@ impl DiscoveryPhase {
                     result,
                 }
             }));
+        }
+    }
+
+    /// The `postProcessLocalNew` lambda of `processFileAnalyzeLocalInfo`:
+    /// a local virtual file without a db entry.
+    fn post_process_local_new(
+        &self,
+        item: &SyncFileItemPtr,
+        local_entry: &LocalInfo,
+        path_local: &str,
+    ) {
+        if local_entry.is_virtual_file {
+            let is_place_holder = self
+                .sync_options
+                .vfs
+                .is_dehydrated_placeholder(&format!("{}{path_local}", self.local_dir));
+            let mut i = item.borrow_mut();
+            if is_place_holder {
+                log::warn!(target: LOG, "Wiping virtual file without db entry for {path_local}");
+                i.instruction = Instruction::Remove;
+                i.direction = Direction::Down;
+            } else {
+                log::warn!(target: LOG, "Virtual file without db entry for {path_local} but looks odd, keeping");
+                i.instruction = Instruction::Ignore;
+            }
         }
     }
 
@@ -2933,6 +3263,7 @@ impl DiscoveryPhase {
         }
         if i.item_type == ItemType::VirtualFileDehydration {
             i.item_type = ItemType::File;
+            log::info!(target: LOG, "Changing item type from virtual to normal file {}", i.file);
         }
         log::info!(target: LOG, "Rename detected (up) {} -> {}", i.file, i.rename_target);
     }
@@ -2946,6 +3277,7 @@ impl DiscoveryPhase {
     ) {
         let RenameUpCtx {
             item,
+            local_entry,
             mut path,
             server_entry,
             db_entry,
@@ -2962,7 +3294,8 @@ impl DiscoveryPhase {
                 && !self.is_rename(id, &original_path));
         if cannot_rename {
             log::info!(target: LOG, "Can't rename because the etag has changed or the directory is gone or we are restoring one of the file's parents. {original_path}");
-            // Can't be a rename, leave it as a new. (postProcessLocalNew: virtual files only)
+            // Can't be a rename, leave it as a new.
+            self.post_process_local_new(&item, &local_entry, &path.local);
         } else {
             // In case the deleted item was discovered in parallel
             self.find_and_cancel_deleted_job(&original_path);
@@ -3207,7 +3540,7 @@ impl DiscoveryPhase {
         &mut self,
         id: JobId,
         item: &SyncFileItemPtr,
-        path: PathTuple,
+        mut path: PathTuple,
         mut recurse: bool,
         recurse_query_local: QueryMode,
         recurse_query_server: QueryMode,
@@ -3226,11 +3559,50 @@ impl DiscoveryPhase {
             self.emit_item_discovered(item);
             return;
         }
+        // Adjust target path for virtual-suffix files
+        if self.is_vfs_with_suffix() {
+            let suffix = self.sync_options.vfs.file_suffix().to_owned();
+            let mut i = item.borrow_mut();
+            if i.item_type == ItemType::VirtualFile {
+                path.target.push_str(&suffix);
+                if i.instruction == Instruction::Rename {
+                    i.rename_target.push_str(&suffix);
+                } else {
+                    i.file.push_str(&suffix);
+                }
+            }
+            if i.item_type == ItemType::VirtualFileDehydration
+                && i.instruction == Instruction::Sync
+                && i.rename_target.is_empty()
+            {
+                i.rename_target = format!("{}{suffix}", i.file);
+            }
+        }
+        let vfs_mode = self.sync_options.vfs.mode();
+        let local_file = format!("{}{}", self.local_dir, path.local);
         {
             let mut i = item.borrow_mut();
-            // The VFS is off: virtual items become plain files again.
+            if vfs_mode != VfsMode::Off
+                && matches!(i.item_type, ItemType::File | ItemType::Directory)
+                && i.instruction == Instruction::None
+                && !self.sync_options.vfs.is_place_holder_in_sync(&local_file)
+            {
+                i.instruction = Instruction::UpdateVfsMetadata;
+            }
+            if vfs_mode != VfsMode::Off
+                && matches!(i.item_type, ItemType::File | ItemType::Directory)
+                && i.instruction == Instruction::None
+                && filesystem::is_lnk_file(&local_file)
+                && !self.sync_options.vfs.is_place_holder_in_sync(&local_file)
+            {
+                i.instruction = Instruction::Sync;
+                i.direction = Direction::Down;
+                i.item_type = ItemType::VirtualFileDehydration;
+            }
+            // Virtual items in a folder without VFS become plain files again.
             if i.instruction == Instruction::None
                 && !i.is_directory()
+                && vfs_mode == VfsMode::Off
                 && matches!(
                     i.item_type,
                     ItemType::VirtualFile
@@ -3300,8 +3672,11 @@ impl DiscoveryPhase {
             recurse = false;
         }
         if item.borrow().item_type == ItemType::VirtualDirectory {
+            log::debug!(target: LOG, "do not recurse inside a virtual folder {}", item.borrow().file);
             recurse = false;
         }
+        // (Upstream's "wong item type" assertion follows here; its condition
+        // can never hold, `type != A || type != B` being always true.)
         if recurse {
             let inside_encrypted =
                 self.job(id).is_inside_encrypted_tree || item.borrow().is_encrypted();
@@ -3329,10 +3704,13 @@ impl DiscoveryPhase {
                 folder_quota: FolderQuota::default(),
                 is_root: false,
                 server_job_running: false,
+                pin_state: PinState::Inherited,
             };
             log::debug!(target: LOG, "PREPARING {:?} {:?} {:?} {:?}", path.server, recurse_query_server, path.local, recurse_query_local);
             self.jobs.push(Some(job));
             let new_id = self.jobs.len() - 1;
+            let parent_pin_state = self.job(id).pin_state;
+            self.compute_pin_state(new_id, parent_pin_state);
             if removed {
                 self.deleted_item
                     .insert(path.original.clone(), item.clone());
@@ -3426,9 +3804,12 @@ impl DiscoveryPhase {
                 folder_quota: FolderQuota::default(),
                 is_root: false,
                 server_job_running: false,
+                pin_state: PinState::Inherited,
             };
             self.jobs.push(Some(job));
             let new_id = self.jobs.len() - 1;
+            let parent_pin_state = self.job(id).pin_state;
+            self.compute_pin_state(new_id, parent_pin_state);
             self.job_mut(id).queued_jobs.push_back(new_id);
         } else {
             self.emit_item_discovered(&item);
@@ -3758,10 +4139,12 @@ struct MovePermissionResult {
 }
 
 /// `DiscoverySingleLocalDirectoryJob::run` (the job without its thread):
-/// lists `local_path_in`. `on_invalid_name` receives the ignored items of
-/// undecodable names (upstream `childIgnored(true)` + `itemDiscovered`).
+/// lists `local_path_in`, with the folder's VFS (`_vfs`, may be `None`) for
+/// the type of virtual files. `on_invalid_name` receives the ignored items
+/// of undecodable names (upstream `childIgnored(true)` + `itemDiscovered`).
 pub fn discovery_single_local_directory_job(
     local_path_in: &str,
+    vfs: Option<&dyn crate::vfs::Vfs>,
     file_system_reliable_permissions: bool,
     mut on_invalid_name: impl FnMut(SyncFileItemPtr),
 ) -> LocalListingResult {
@@ -3769,28 +4152,29 @@ pub fn discovery_single_local_directory_job(
     if local_path.ends_with('/') {
         local_path.pop();
     }
-    let entries =
-        match filesystem::csync_vio_local_readdir(&local_path, file_system_reliable_permissions) {
-            Ok(e) => e,
-            Err(filesystem::OpendirError::AccessDenied) => {
-                return LocalListingResult::NonFatalError(
-                    "Directory not accessible on client, permission denied".to_owned(),
-                );
-            }
-            Err(filesystem::OpendirError::NotFound) => {
-                return LocalListingResult::FatalError(format!(
-                    "Directory not found: {local_path}"
-                ));
-            }
-            Err(filesystem::OpendirError::NotADirectory) => {
-                return LocalListingResult::Finished(Vec::new());
-            }
-            Err(filesystem::OpendirError::Other) => {
-                return LocalListingResult::FatalError(format!(
-                    "Error while opening directory {local_path}"
-                ));
-            }
-        };
+    let entries = match filesystem::csync_vio_local_readdir(
+        &local_path,
+        vfs,
+        file_system_reliable_permissions,
+    ) {
+        Ok(e) => e,
+        Err(filesystem::OpendirError::AccessDenied) => {
+            return LocalListingResult::NonFatalError(
+                "Directory not accessible on client, permission denied".to_owned(),
+            );
+        }
+        Err(filesystem::OpendirError::NotFound) => {
+            return LocalListingResult::FatalError(format!("Directory not found: {local_path}"));
+        }
+        Err(filesystem::OpendirError::NotADirectory) => {
+            return LocalListingResult::Finished(Vec::new());
+        }
+        Err(filesystem::OpendirError::Other) => {
+            return LocalListingResult::FatalError(format!(
+                "Error while opening directory {local_path}"
+            ));
+        }
+    };
     let mut results = Vec::new();
     for dirent in entries {
         if dirent.item_type == ItemType::Skip {

@@ -30,9 +30,10 @@ fn test_local_directory_discovery_returns_all_entries() {
     assert!(std::fs::create_dir(tmp.path().join("subdir")).is_ok());
 
     let mut undecodable = 0;
-    let result = discovery_single_local_directory_job(tmp.path().to_str().unwrap(), false, |_| {
-        undecodable += 1
-    });
+    let result =
+        discovery_single_local_directory_job(tmp.path().to_str().unwrap(), None, false, |_| {
+            undecodable += 1
+        });
     assert_eq!(undecodable, 0);
     let LocalListingResult::Finished(results) = result else {
         panic!("the local listing failed: {result:?}");

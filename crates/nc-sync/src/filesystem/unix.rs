@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use nc_journal::csync::ItemType;
 
 use super::{FileStat, FolderPermissions, OpendirError};
+use crate::vfs::{StatData, Vfs};
 
 /// The modification time of a followed `stat`.
 pub(super) fn metadata_mtime(md: &fs::Metadata) -> i64 {
@@ -50,9 +51,11 @@ pub fn csync_vio_local_stat(path: &str, check_permissions_validity: bool) -> Opt
 
 /// `csync_vio_local_opendir` + `readdir` loop: the entries of a directory
 /// (without `.` and `..`), each stat'ed like `csync_vio_local_readdir`.
-/// Entries whose stat fails get [`ItemType::Skip`].
+/// Entries whose stat fails get [`ItemType::Skip`]. When given, `vfs` may
+/// then override the type of each entry (`statTypeVirtualFile`).
 pub fn csync_vio_local_readdir(
     path: &str,
+    vfs: Option<&dyn Vfs>,
     check_permissions_validity: bool,
 ) -> Result<Vec<FileStat>, OpendirError> {
     let rd = fs::read_dir(path).map_err(|e| match e.raw_os_error() {
@@ -82,14 +85,24 @@ pub fn csync_vio_local_readdir(
             },
             _ => FileStat::default(),
         };
-        if std::str::from_utf8(&name).is_ok() {
-            match csync_vio_local_stat(&full, check_permissions_validity) {
-                Some(s) => st = s,
-                // Will get excluded by _csync_detect_update.
-                None => st.item_type = ItemType::Skip,
-            }
+        if std::str::from_utf8(&name).is_err() {
+            st.name = name;
+            out.push(st);
+            continue;
+        }
+        match csync_vio_local_stat(&full, check_permissions_validity) {
+            Some(s) => st = s,
+            // Will get excluded by _csync_detect_update.
+            None => st.item_type = ItemType::Skip,
         }
         st.name = name;
+        // Override type for virtual files if desired
+        // (csync_vio_local_unix.cpp:111-117).
+        if let Some(vfs) = vfs {
+            // Directly modifies st.item_type. We can ignore the return value
+            // since we're done here anyway.
+            let _ = vfs.stat_type_virtual_file(&mut st, StatData::DirPath(path));
+        }
         out.push(st);
     }
     Ok(out)

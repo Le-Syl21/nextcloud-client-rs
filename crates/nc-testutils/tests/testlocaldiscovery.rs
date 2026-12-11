@@ -74,9 +74,10 @@ fn test_file_opened_as_directory_completes_discovery_job() {
 
     // The job runs synchronously here (no thread pool): it must complete with
     // `finished` (an empty listing), not hang nor fail.
-    let result = discovery_single_local_directory_job(file_name.to_str().unwrap(), false, |_| {
-        panic!("no item expected")
-    });
+    let result =
+        discovery_single_local_directory_job(file_name.to_str().unwrap(), None, false, |_| {
+            panic!("no item expected")
+        });
     assert!(
         matches!(&result, LocalListingResult::Finished(v) if v.is_empty()),
         "{result:?}"

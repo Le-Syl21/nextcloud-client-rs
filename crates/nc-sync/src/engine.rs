@@ -752,6 +752,7 @@ impl SyncEngine {
         }
 
         let root = discovery.create_root_job(RootJobSpec {
+            base_pin_state: nc_journal::pinstate::PinState::AlwaysLocal,
             path: PathTuple::default(),
             dir_item: None,
             query_local: QueryMode::NormalQuery,

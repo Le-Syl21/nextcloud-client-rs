@@ -15,6 +15,7 @@ use nc_journal::csync::ItemType;
 use nc_platform::paths::long_win_path;
 
 use super::{FileStat, LockMode, OpendirError};
+use crate::vfs::{StatData, Vfs};
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -65,9 +66,11 @@ pub fn csync_vio_local_stat(path: &str, _check_permissions_validity: bool) -> Op
 
 /// `csync_vio_local_opendir` + `readdir` loop (`FindFirstFile` upstream).
 /// Names that are not valid Unicode (unpaired surrogates) get
-/// [`ItemType::Skip`].
+/// [`ItemType::Skip`]. When given, `vfs` may set the type of each entry
+/// (`statTypeVirtualFile`).
 pub fn csync_vio_local_readdir(
     path: &str,
+    vfs: Option<&dyn Vfs>,
     check_permissions_validity: bool,
 ) -> Result<Vec<FileStat>, OpendirError> {
     let rd = fs::read_dir(long_win_path(path)).map_err(|e| match e.raw_os_error() {
@@ -98,6 +101,15 @@ pub fn csync_vio_local_readdir(
             },
         };
         st.name = name.as_bytes().to_vec();
+        // `if (vfs && vfs->statTypeVirtualFile(file_stat, &handle->ffd))`
+        // (csync_vio_local_win.cpp:139): upstream asks the VFS before the
+        // attribute-based type detection and skips it when the VFS decided.
+        // The stat above already set the type; a deciding VFS overrides it.
+        // The cfapi plugin needs the WIN32_FIND_DATA of the entry, which
+        // comes with the move to FindFirstFileExW (docs/vfs-plan.md V3).
+        if let Some(vfs) = vfs {
+            let _ = vfs.stat_type_virtual_file(&mut st, StatData::DirPath(path));
+        }
         out.push(st);
     }
     Ok(out)
