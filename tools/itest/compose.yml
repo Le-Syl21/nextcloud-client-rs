@@ -50,6 +50,9 @@ services:
     profiles: ["push"]
     environment:
       NEXTCLOUD_URL: http://nc
+      # The image's redis.config.php writes the host as tcp://redis (since
+      # 2026-12), which notify_push cannot resolve: give it the URL here.
+      REDIS_URL: redis://redis
       PORT: "7867"
       LOG: notify_push=debug
     volumes:
