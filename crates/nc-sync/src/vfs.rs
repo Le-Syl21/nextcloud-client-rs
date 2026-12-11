@@ -14,9 +14,9 @@
 //! `Folder` from the details of how a particular VFS solution works. The
 //! engine reaches it through [`crate::SyncOptions::vfs`].
 //!
-//! Only [`VfsOff`] exists so far (`docs/vfs-plan.md`, phase V0): the suffix
-//! plugin comes with V1 and the cfapi plugin (on top of
-//! `nc_platform::cfapi`) with V4.
+//! The plugins are [`VfsOff`] and [`VfsSuffix`] (`docs/vfs-plan.md`,
+//! phases V0 and V1); the cfapi plugin (on top of `nc_platform::cfapi`)
+//! comes with V4.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -29,6 +29,10 @@ pub use nc_journal::pinstate::{PinState, VfsItemAvailability};
 use crate::filesystem::FileStat;
 use crate::item::{SyncFileItem, SyncFileItemPtr};
 use crate::sync_file_status::SyncFileStatus;
+
+pub mod suffix;
+
+pub use suffix::{APPLICATION_DOTVIRTUALFILE_SUFFIX, VfsSuffix};
 
 /// `Vfs::Mode`: the kind of VFS in use (or no VFS).
 ///
@@ -454,9 +458,11 @@ impl Vfs for VfsOff {
 }
 
 /// `isVfsPluginAvailable(mode)`. Upstream loads the Qt plugin to find out;
-/// here the plugins are compiled in, and none but `Off` exists yet.
+/// here the plugins are compiled in: `off` and `suffix` (built on every OS
+/// upstream, no CMake condition). cfapi comes with V4; xattr is out of
+/// scope (`docs/vfs-plan.md` §2.5).
 pub fn is_vfs_plugin_available(mode: VfsMode) -> bool {
-    matches!(mode, VfsMode::Off)
+    matches!(mode, VfsMode::Off | VfsMode::WithSuffix)
 }
 
 /// `bestAvailableVfsMode()`: cfapi, then suffix, then xattr, then off.
@@ -479,6 +485,7 @@ pub fn best_available_vfs_mode() -> VfsMode {
 pub fn create_vfs_from_plugin(mode: VfsMode) -> Option<std::rc::Rc<dyn Vfs>> {
     match mode {
         VfsMode::Off => Some(std::rc::Rc::new(VfsOff::new())),
+        VfsMode::WithSuffix => Some(std::rc::Rc::new(VfsSuffix::new())),
         _ => {
             log::error!(target: "plugins", "Could not load plugin: not existent or bad metadata {}", mode.as_str());
             None
@@ -497,8 +504,13 @@ mod tests {
         }
         assert_eq!(VfsMode::XAttr.as_str(), "xattr");
         assert_eq!(VfsMode::from_mode_string("xattr"), None);
-        assert_eq!(best_available_vfs_mode(), VfsMode::Off);
-        assert!(create_vfs_from_plugin(VfsMode::WithSuffix).is_none());
+        assert_eq!(best_available_vfs_mode(), VfsMode::WithSuffix);
+        assert_eq!(
+            create_vfs_from_plugin(VfsMode::WithSuffix).map(|v| v.mode()),
+            Some(VfsMode::WithSuffix)
+        );
+        assert!(create_vfs_from_plugin(VfsMode::WindowsCfApi).is_none());
+        assert!(create_vfs_from_plugin(VfsMode::XAttr).is_none());
     }
 
     #[test]
