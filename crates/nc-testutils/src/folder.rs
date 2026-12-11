@@ -20,6 +20,7 @@ use std::sync::{Arc, MutexGuard};
 
 use nc_dav::{Account, Capabilities, Request, ServerUrl};
 use nc_journal::journal::SyncJournalDb;
+use nc_sync::vfs::{Vfs, VfsSetupParams};
 use nc_sync::{ErrorCategory, SyncEngine, SyncFileItem, SyncFileItemPtr, SyncOptions};
 
 use crate::disk::{DiskFileModifier, from_disk, to_disk};
@@ -253,6 +254,9 @@ impl FakeFolder {
             abort_timer: AbortTimer::default(),
             _temp_dir: temp_dir,
         };
+        // Ensure we have a valid VfsOff instance "running"
+        let vfs = ff.engine.sync_options().vfs.clone();
+        ff.switch_to_vfs(vfs);
         if perform_initial_sync {
             // A new folder will update the local file state database on first sync.
             // To have a state matching what users will encounter, we have to a sync
@@ -260,6 +264,27 @@ impl FakeFolder {
             assert!(ff.sync_once(), "initial sync failed");
         }
         ff
+    }
+
+    /// `switchToVfs(vfs)` (`syncenginetestutils.cpp:1313-1336`): stops the
+    /// current VFS, gives `vfs` to the engine and starts it on the folder
+    /// (provider `OC-TEST`). The VFS in use when the folder is dropped is
+    /// stopped and unregistered, like upstream's `destroyed` connection.
+    pub fn switch_to_vfs(&mut self, vfs: Rc<dyn Vfs>) {
+        let mut opts = self.engine.sync_options().clone();
+        opts.vfs.stop();
+        opts.vfs = vfs.clone();
+        self.engine.set_sync_options(opts);
+        let vfs_params = VfsSetupParams {
+            filesystem_path: self.local_path(),
+            remote_path: format!("{}/", self.remote_path),
+            account: Some(self.account.clone()),
+            journal: Some(self.journal.clone()),
+            provider_name: "OC-TEST".to_owned(),
+            provider_version: "0.1".to_owned(),
+            ..VfsSetupParams::default()
+        };
+        vfs.start(vfs_params);
     }
 
     /// `syncOnce()`. The [`AbortTimer`] armed before or during the sync
@@ -483,6 +508,10 @@ impl Drop for FakeFolder {
     /// without write permission behind: make them writable again so the
     /// temporary directory can be removed.
     fn drop(&mut self) {
+        // The `destroyed` connection of switchToVfs.
+        let vfs = self.engine.sync_options().vfs.clone();
+        vfs.stop();
+        vfs.unregister_folder();
         #[cfg(unix)]
         fn make_writable(dir: &Path) {
             use std::os::unix::fs::PermissionsExt;

@@ -42,7 +42,8 @@
 //! | `FakePutMultiFileReply`, `forEachReplyPart` (bulk upload) | POST handler ([`server::put_multi_file_reply`]), [`server::for_each_reply_part`] (for overrides) | ported (other POSTs answer 501) |
 //! | `FakeCredentials` | — | pending (nc-dav credentials) |
 //! | `FakeFolder` | [`FakeFolder`] | partial: trees, modifiers, server, error paths, override; no engine |
-//! | `FakeFolder::syncOnce`, `scheduleSync`, `execUntil*`, `syncEngine()`, `account()`, `switchToVfs`, `enableEnforceWindowsFileNameCompatibility` | — | pending (needs `nc-sync`) |
+//! | `FakeFolder::syncOnce`, `scheduleSync`, `execUntil*`, `syncEngine()`, `account()`, `enableEnforceWindowsFileNameCompatibility` | — | pending (needs `nc-sync`) |
+//! | `FakeFolder::switchToVfs` | [`FakeFolder::switch_to_vfs`] | ported |
 //! | `FakeFolder::dbState`, `syncJournal()` | — | pending (needs the journal API) |
 //! | `ItemCompletedSpy` | — | pending (needs `SyncFileItem`) |
 //! | `findConflict` | [`find_conflict`] | ported |
