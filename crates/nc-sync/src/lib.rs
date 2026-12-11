@@ -24,6 +24,7 @@ pub mod sync_file_status;
 pub mod sync_file_status_tracker;
 pub mod touched_files;
 pub mod utility;
+pub mod vfs;
 
 pub use engine::{AnotherSyncNeeded, EngineAbortHandle, EngineCallbacks, SyncEngine};
 pub use item::{

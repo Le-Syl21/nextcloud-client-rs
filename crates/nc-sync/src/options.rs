@@ -4,12 +4,14 @@
 //
 // Port of upstream `src/libsync/syncoptions.{h,cpp}` (nextcloud/desktop v34.0.5).
 
-//! `SyncOptions`: the options given to the sync engine. Virtual files are out
-//! of scope, so the VFS is always "off".
+//! `SyncOptions`: the options given to the sync engine.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use regex::Regex;
+
+use crate::vfs::{Vfs, VfsOff};
 
 /// `SyncOptions::chunkV2MinChunkSize`: 5 MB.
 pub const CHUNK_V2_MIN_CHUNK_SIZE: i64 = 5 * 1000 * 1000;
@@ -49,6 +51,9 @@ pub struct SyncOptions {
     /// upload in v34.0.5 (`isDelayedUploadItem()` returns false), which is
     /// what the default keeps.
     pub bulk_upload: bool,
+    /// `_vfs`: the virtual files implementation (never null; `VfsOff` by
+    /// default, like upstream's constructor).
+    pub vfs: Rc<dyn Vfs>,
     min_chunk_size: i64,
     max_chunk_size: i64,
     /// Only sync files that match the expression (`None` = upstream's
@@ -69,6 +74,7 @@ impl Default for SyncOptions {
             parallel_network_jobs: 6,
             minimum_file_age_for_upload: Duration::from_millis(2000),
             bulk_upload: false,
+            vfs: Rc::new(VfsOff::new()),
             min_chunk_size: CHUNK_V2_MIN_CHUNK_SIZE,
             max_chunk_size: CHUNK_V2_MAX_CHUNK_SIZE,
             file_regex: None,

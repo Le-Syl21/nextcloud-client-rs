@@ -49,37 +49,8 @@ impl FolderGroup {
     }
 }
 
-/// `Vfs::Mode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VfsMode {
-    #[default]
-    Off,
-    WithSuffix,
-    WindowsCfApi,
-    XAttr,
-}
-
-impl VfsMode {
-    /// `Vfs::modeToString`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::WithSuffix => "suffix",
-            Self::WindowsCfApi => "wincfapi",
-            Self::XAttr => "xattr",
-        }
-    }
-
-    /// `Vfs::modeFromString` (which does not know `xattr`).
-    pub fn from_mode_string(s: &str) -> Option<Self> {
-        match s {
-            "off" => Some(Self::Off),
-            "suffix" => Some(Self::WithSuffix),
-            "wincfapi" => Some(Self::WindowsCfApi),
-            _ => None,
-        }
-    }
-}
+/// `Vfs::Mode`, which lives with the `Vfs` interface in `nc_sync::vfs`.
+pub use nc_sync::vfs::VfsMode;
 
 /// `FolderDefinition`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
