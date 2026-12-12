@@ -349,6 +349,32 @@ fn same_folder(f: &crate::folder::Folder, account_id: &str, def: &FolderDefiniti
         && f.remote_path() == crate::folder::prepare_target_path(&def.target_path)
 }
 
+/// The suffix -> cfapi part of upstream's `Folder()` (`folder.cpp:140-156`):
+/// when the cfapi plugin is available, the suffix files are wiped from the
+/// file system and the journal, and the folder switches to cfapi.
+fn upgrade_suffix_to_cfapi(def: &mut FolderDefinition) {
+    use nc_sync::vfs::{VfsMode, create_vfs_from_plugin, is_vfs_plugin_available};
+    if !is_vfs_plugin_available(VfsMode::WindowsCfApi)
+        || create_vfs_from_plugin(VfsMode::WindowsCfApi).is_none()
+    {
+        return;
+    }
+    let Some(suffix) = create_vfs_from_plugin(VfsMode::WithSuffix) else {
+        return;
+    };
+    let journal = nc_journal::journal::SyncJournalDb::new(def.absolute_journal_path());
+    // Wipe the existing suffix files from fs and journal
+    nc_sync::SyncEngine::wipe_virtual_files(
+        &nc_journal::utility::trailing_slash_path(&def.local_path),
+        &journal,
+        &*suffix,
+    );
+    journal.close();
+    // Then switch to winvfs mode
+    def.virtual_files_mode = VfsMode::WindowsCfApi;
+    log::info!(target: LOG, "Folder {}: upgraded the suffix virtual files to the Windows Cloud Files API", def.alias);
+}
+
 /// The checks and migrations of `FolderMan::setupFoldersHelper` for one
 /// loaded folder definition: virtual files are refused, so is a folder the
 /// official client also syncs; a journal is moved from an absolute path,
@@ -391,12 +417,13 @@ fn prepare_folder(
     {
         def.journal_path = def.default_journal_path(acc);
     }
-    // Folder(): the suffix -> cfapi upgrade of a `usePlaceholders` folder
-    // ends with saveToSettings (folder.cpp:140-158); cfapi itself comes
-    // with V4, so the folder stays in suffix mode and is only saved.
+    // Folder(): potentially upgrade suffix vfs to windows vfs, then
+    // saveToSettings (folder.cpp:140-158). Done here, before the folder is
+    // created, because the save belongs to this function.
     if def.virtual_files_mode == crate::folder_definition::VfsMode::WithSuffix
         && def.upgrade_vfs_mode
     {
+        upgrade_suffix_to_cfapi(&mut def);
         needs_save = true;
     }
     if needs_save {
@@ -422,6 +449,7 @@ fn prepare_folder(
             paused: def.paused,
             ignore_hidden_files: def.ignore_hidden_files,
             virtual_files_mode: def.virtual_files_mode,
+            navigation_pane_clsid: def.navigation_pane_clsid.clone(),
         },
         backwards_compatible: folder.save_backwards_compatible,
         folders_with_placeholders: folder.save_in_folders_with_placeholders,
@@ -722,6 +750,76 @@ mod tests {
         std::fs::write(&pw, "secret\n").unwrap();
         acc.password_file = Some(pw.to_string_lossy().into_owned());
         acc
+    }
+
+    /// `folder.cpp:140-158`: a `usePlaceholders` suffix folder becomes a
+    /// cfapi folder where the plugin is available (Windows), its dehydrated
+    /// suffix files are wiped, and the definition is saved.
+    #[test]
+    fn rust_only_suffix_to_cfapi_upgrade() {
+        use crate::folder_definition::VfsMode;
+        let dir = tempfile::tempdir().unwrap();
+        let base = nc_platform::paths::from_native(
+            &std::fs::canonicalize(dir.path()).unwrap().to_string_lossy(),
+        );
+        let local = format!("{base}/e");
+        std::fs::create_dir_all(dir.path().join("e")).unwrap();
+        let cfg = dir.path().join("ncsyncd.cfg");
+        std::fs::write(
+            &cfg,
+            format!(
+                "[Accounts]\n0\\url=https://h\n0\\authType=webflow\n0\\webflow_user=u\n\
+                 0\\Folders\\e\\localPath={local}\n0\\Folders\\e\\usePlaceholders=true\n\
+                 version=13\n"
+            ),
+        )
+        .unwrap();
+        // a dehydrated suffix file and its journal row
+        let s = Settings::load(&cfg).unwrap();
+        let accounts = load_accounts(&s).accounts;
+        let mut load = crate::folder_definition::load_folders(&s, &accounts);
+        let folder = load.folders.remove(0);
+        assert_eq!(folder.definition.virtual_files_mode, VfsMode::WithSuffix);
+        {
+            let journal =
+                nc_journal::journal::SyncJournalDb::new(folder.definition.absolute_journal_path());
+            let rec = nc_journal::journal::SyncJournalFileRecord {
+                path: b"f.txt.nextcloud".to_vec(),
+                item_type: nc_journal::csync::ItemType::VirtualFile,
+                file_id: b"1".to_vec(),
+                etag: b"e".to_vec(),
+                modtime: 1,
+                ..Default::default()
+            };
+            journal.set_file_record(&rec).unwrap();
+            journal.close();
+        }
+        std::fs::write(dir.path().join("e/f.txt.nextcloud"), b" ").unwrap();
+        let options = Options {
+            location: ConfigLocation {
+                mode: ServiceMode::User,
+                config_file: cfg.clone(),
+                state_dir: dir.path().join("state"),
+            },
+            trust: false,
+            http_proxy: None,
+            no_watch: true,
+            no_push: true,
+            official_config: Some(dir.path().join("no-official.cfg")),
+        };
+        let wanted = prepare_folder(&options, &accounts, &[], folder).unwrap();
+        let saved = Settings::load(&cfg).unwrap();
+        let reloaded = crate::folder_definition::load_folders(&saved, &accounts);
+        let mode = reloaded.folders[0].definition.virtual_files_mode;
+        if cfg!(windows) {
+            assert_eq!(wanted.definition.virtual_files_mode, VfsMode::WindowsCfApi);
+            assert_eq!(mode, VfsMode::WindowsCfApi);
+            assert!(!dir.path().join("e/f.txt.nextcloud").exists());
+        } else {
+            assert_eq!(wanted.definition.virtual_files_mode, VfsMode::WithSuffix);
+            assert_eq!(mode, VfsMode::WithSuffix);
+            assert!(dir.path().join("e/f.txt.nextcloud").exists());
+        }
     }
 
     #[test]

@@ -45,6 +45,19 @@ use crate::timer::{Timer, single_shot};
 
 const LOG: &str = "nextcloud.gui.folder";
 
+/// The `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` form of a saved
+/// `navigationPaneClsid` value (`QUuid::toString()`).
+fn clsid_string(raw: &str) -> Option<String> {
+    let start = raw.find('{')?;
+    let candidate = raw.get(start..start + 38)?;
+    let inner = &candidate[1..37];
+    let groups: Vec<&str> = inner.split('-').collect();
+    let ok = candidate.ends_with('}')
+        && groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_hexdigit()));
+    ok.then(|| candidate.to_owned())
+}
+
 /// `QUuid().toString()`.
 const NULL_UUID: &str = "{00000000-0000-0000-0000-000000000000}";
 
@@ -65,6 +78,9 @@ pub struct Definition {
     pub ignore_hidden_files: bool,
     /// Which virtual files setting the folder uses
     pub virtual_files_mode: VfsMode,
+    /// The Explorer navigation pane CLSID (`navigationPaneClsid`), written by
+    /// the official client; a taken-over folder keeps it (Windows).
+    pub navigation_pane_clsid: Option<String>,
 }
 
 impl Definition {
@@ -362,12 +378,18 @@ impl Folder {
             filesystem_path: self.path().to_owned(),
             display_name,
             alias: self.alias().to_owned(),
-            // navigationPaneClsid().toString(): this port adds no Explorer
-            // navigation pane entry, so the folder's CLSID is the null QUuid,
-            // as upstream's without one. An empty string would not do: an
-            // empty NamespaceCLSID value hides the sync root from the shell
-            // (no Status column, no "Free up space").
-            navigation_pane_clsid: NULL_UUID.to_owned(),
+            // navigationPaneClsid().toString(): the CLSID the official client
+            // gave the folder (a taken-over one keeps its navigation pane
+            // entry), else the null QUuid, as upstream's without one. An
+            // empty string would not do: an empty NamespaceCLSID value hides
+            // the sync root from the shell (no Status column, no "Free up
+            // space").
+            navigation_pane_clsid: self
+                .definition
+                .navigation_pane_clsid
+                .as_deref()
+                .and_then(clsid_string)
+                .unwrap_or_else(|| NULL_UUID.to_owned()),
             remote_path: self.remote_path_trailing_slash(),
             account: Some(self.account.clone()),
             journal: Some(self.journal.clone()),
@@ -413,6 +435,22 @@ impl Folder {
         // The SyncFileStatusTracker connection only matters to the cfapi
         // plugin, whose fileStatusChanged does nothing either.
         self.vfs.start(vfs_params);
+
+        // `setRootPinState` right after `addFolder` (the folder wizard,
+        // accountsetupfromcommandlinejob.cpp:294-298) for a folder added while
+        // no engine ran (`ncsync folder add --virtual-files`, `--isvfsenabled`):
+        // the pin state was written in the journal, where the cfapi plugin
+        // does not read pins; it is set on the root now that it is a
+        // registered sync root, once.
+        if self.vfs.mode() == VfsMode::WindowsCfApi
+            && let Some(state) = self.journal.internal_pin_states().raw_for_path(b"")
+        {
+            log::info!(target: LOG, "Folder {}: root pin state {state:?} from the journal", self.definition.alias);
+            self.journal
+                .internal_pin_states()
+                .wipe_for_path_and_below(b"");
+            self.set_root_pin_state(state);
+        }
 
         // Immediately mark the sqlite temporaries as excluded. They get recreated
         // on db-open and need to get marked again every time.
@@ -2071,4 +2109,19 @@ pub fn hydration_error_details(error_code: i32, status_code: i32, error_string: 
     format!(
         "Virtual file download failed with code \"{error_code}\", status \"{status_code}\" and error message \"{error_string}\""
     )
+}
+
+#[cfg(test)]
+mod clsid_tests {
+    use super::clsid_string;
+
+    #[test]
+    fn rust_only_clsid_string() {
+        let id = "{5ea1c1f0-2b43-4c3e-9a7d-0123456789ab}";
+        assert_eq!(clsid_string(id).as_deref(), Some(id));
+        assert_eq!(clsid_string(&format!("@Variant({id})")).as_deref(), Some(id));
+        assert_eq!(clsid_string(""), None);
+        assert_eq!(clsid_string("{not-a-clsid}"), None);
+        assert_eq!(clsid_string("{5ea1c1f0-2b43-4c3e-9a7d-0123456789zz}"), None);
+    }
 }
