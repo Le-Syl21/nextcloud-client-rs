@@ -371,7 +371,7 @@ impl Folder {
             remote_path: self.remote_path_trailing_slash(),
             account: Some(self.account.clone()),
             journal: Some(self.journal.clone()),
-            provider_name: crate::config_file::APP_NAME.to_owned(),
+            provider_name: crate::config_file::APP_NAME_GUI.to_owned(),
             provider_version: env!("CARGO_PKG_VERSION").to_owned(),
             multiple_accounts_registered: self.settings.multiple_accounts_registered,
         };
@@ -719,7 +719,7 @@ impl Folder {
         if !remote.is_empty() && remote != "/" {
             remote.strip_prefix('/').unwrap_or(remote).to_owned()
         } else {
-            crate::config_file::APP_NAME.to_owned()
+            crate::config_file::APP_NAME_GUI.to_owned()
         }
     }
 

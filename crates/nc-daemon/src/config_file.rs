@@ -29,6 +29,11 @@ use crate::settings::Settings;
 /// the QtKeychain service name of the official client.
 pub const APP_NAME: &str = "Nextcloud";
 
+/// `Theme::appNameGUI()`: the product's display name (docs/gui-plan.md D1).
+/// Also the Windows cfapi provider name, so our sync roots never share the
+/// official client's `Nextcloud!…` identity (docs/vfs-plan.md D5).
+pub const APP_NAME_GUI: &str = "nc-client";
+
 const DEFAULT_REMOTE_POLL_INTERVAL_MS: i64 = 30_000;
 /// `DEFAULT_MAX_LOG_LINES`.
 pub const DEFAULT_MAX_LOG_LINES: i64 = 20_000;

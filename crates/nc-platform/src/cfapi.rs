@@ -1182,6 +1182,35 @@ pub fn register_sync_root(path: &str, reg: &SyncRootRegistration) -> Result<(), 
     Ok(())
 }
 
+/// The provider name and version a sync root is registered with
+/// (`CfGetSyncRootInfoByPath`, `CF_SYNC_ROOT_INFO_PROVIDER`); `path` is any
+/// path inside the root. Not in upstream: the takeover checks with it which
+/// provider owns a folder (docs/vfs-plan.md D5).
+pub fn sync_root_provider(path: &str) -> Result<(String, String), String> {
+    let p = wide(path);
+    let mut info = CF_SYNC_ROOT_PROVIDER_INFO::default();
+    let mut returned = 0u32;
+    // SAFETY: `p` is NUL-terminated; `info` is a writable buffer of the
+    // size passed, and `returned` a valid out pointer.
+    let result = unsafe {
+        CfGetSyncRootInfoByPath(
+            p.as_ptr(),
+            CF_SYNC_ROOT_INFO_PROVIDER,
+            (&raw mut info).cast(),
+            std::mem::size_of::<CF_SYNC_ROOT_PROVIDER_INFO>() as u32,
+            &mut returned,
+        )
+    };
+    if result != 0 {
+        return Err(hresult_message(result));
+    }
+    let text = |w: &[u16]| {
+        let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+        String::from_utf16_lossy(&w[..end])
+    };
+    Ok((text(&info.ProviderName), text(&info.ProviderVersion)))
+}
+
 /// `CfApiWrapper::unregisterSyncRoot`: the registry key, then
 /// `CfUnregisterSyncRoot`.
 pub fn unregister_sync_root(

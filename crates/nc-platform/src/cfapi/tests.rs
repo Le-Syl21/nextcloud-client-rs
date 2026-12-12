@@ -193,6 +193,59 @@ fn rust_only_check_availability() {
     assert!(err.contains("is a drive"), "{err}");
 }
 
+/// docs/vfs-plan.md D5: re-registering a registered root with
+/// `CF_REGISTER_FLAG_UPDATE` under another provider name (the takeover of
+/// an official folder) is accepted, and the root then belongs to the new
+/// provider; registering it back restores the first one (the handback).
+#[test]
+fn rust_only_update_registration_to_another_provider() {
+    let root = TestRoot::new("d5");
+    let native_root = format!("{}\\", native(&root.root));
+    assert_eq!(
+        sync_root_provider(&native_root).unwrap(),
+        (PROVIDER.to_owned(), "1.0".to_owned())
+    );
+    // a dehydrated placeholder, pinned like Explorer's "Always keep on this device"
+    let a = root.path("a");
+    create_placeholder_info(&a, MTIME, 10, b"00000001ocid").unwrap();
+    set_pin_state(&a, PinState::AlwaysLocal, SetPinRecurseMode::NoRecurse).unwrap();
+    let other = SyncRootRegistration {
+        provider_name: format!("{PROVIDER}-other"),
+        provider_version: "2.0".to_owned(),
+        folder_alias: "d5".to_owned(),
+        navigation_pane_clsid: "{00000000-0000-0000-0000-000000000000}".to_owned(),
+        display_name: "ncrs test d5 other".to_owned(),
+        account_display_name: ACCOUNT.to_owned(),
+        flags: SYNC_ROOT_FLAGS_FULL,
+        icon_resource: None,
+        shell_extension_clsids: None,
+    };
+    register_sync_root(&native_root, &other).unwrap();
+    assert_eq!(
+        sync_root_provider(&native_root).unwrap(),
+        (format!("{PROVIDER}-other"), "2.0".to_owned())
+    );
+    // the placeholder survives the switch: still dehydrated, same identity and pin
+    assert!(is_sparse_file(&a));
+    let info = find_placeholder_info(&a).unwrap();
+    assert_eq!(info.file_identity, b"00000001ocid");
+    assert_eq!(info.pin_state, PinState::AlwaysLocal);
+    // the other provider's registry key goes with it
+    let _ = delete_sync_root_registry_key(&native_root, &other.provider_name, ACCOUNT);
+    // back to the first provider (TestRoot unregisters it on drop)
+    let first = SyncRootRegistration {
+        provider_name: PROVIDER.to_owned(),
+        provider_version: "1.0".to_owned(),
+        display_name: "ncrs test d5".to_owned(),
+        ..other
+    };
+    register_sync_root(&native_root, &first).unwrap();
+    assert_eq!(
+        sync_root_provider(&native_root).unwrap(),
+        (PROVIDER.to_owned(), "1.0".to_owned())
+    );
+}
+
 #[test]
 fn rust_only_registration_keys() {
     let root = TestRoot::new("reg");
