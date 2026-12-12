@@ -18,14 +18,23 @@ const PROVIDER: &str = "ncrs-cfapi-test";
 const ACCOUNT: &str = "test@localhost";
 const MTIME: i64 = 1_700_000_000;
 
+/// Held by each [`TestRoot`]: the tests register and unregister roots of
+/// the same provider, which failed on the Windows Server runner when done
+/// concurrently (`CfRegisterSyncRoot`: "Element not found"), never on a
+/// Windows 11 client.
+static REGISTRATION: Mutex<()> = Mutex::new(());
+
 /// A registered sync root in a temp directory, unregistered on drop.
 struct TestRoot {
     _dir: tempfile::TempDir,
     root: String,
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl TestRoot {
     fn new(alias: &str) -> TestRoot {
+        // a failed test poisons the lock: the next one still runs
+        let serial = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let root = canonical_path(&dir.path().to_string_lossy());
         let reg = SyncRootRegistration {
@@ -40,7 +49,11 @@ impl TestRoot {
             shell_extension_clsids: None,
         };
         register_sync_root(&format!("{}\\", native(&root)), &reg).unwrap();
-        TestRoot { _dir: dir, root }
+        TestRoot {
+            _dir: dir,
+            root,
+            _serial: serial,
+        }
     }
 
     fn path(&self, rel: &str) -> String {

@@ -700,19 +700,18 @@ fn test_create_file_with_trailing_spaces_remote_dont_get_renamed_automatically()
 
     assert!(fake_folder.sync_once());
 
-    // #else (not Q_OS_WINDOWS)
+    // On Windows, trailing spaces fail (FileNameInvalid); elsewhere all sync.
+    let trailing = if cfg!(windows) {
+        Status::FileNameInvalid
+    } else {
+        Status::Success
+    };
     assert_eq!(
         complete_spy.find_item(file_with_spaces4).status,
         Status::Success
     );
-    assert_eq!(
-        complete_spy.find_item(file_with_spaces5).status,
-        Status::Success
-    );
-    assert_eq!(
-        complete_spy.find_item(file_with_spaces6).status,
-        Status::Success
-    );
+    assert_eq!(complete_spy.find_item(file_with_spaces5).status, trailing);
+    assert_eq!(complete_spy.find_item(file_with_spaces6).status, trailing);
 }
 
 #[test]
