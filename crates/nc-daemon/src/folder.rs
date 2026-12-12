@@ -45,6 +45,9 @@ use crate::timer::{Timer, single_shot};
 
 const LOG: &str = "nextcloud.gui.folder";
 
+/// `QUuid().toString()`.
+const NULL_UUID: &str = "{00000000-0000-0000-0000-000000000000}";
+
 /// The folder's settings (`FolderDefinition`, the fields this client uses).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Definition {
@@ -103,6 +106,9 @@ pub struct FolderSettings {
     pub exclude_files: Vec<String>,
     /// `SyncEngine::minimumFileAgeForUpload` (also `_scheduleSelfTimer`).
     pub minimum_file_age_for_upload: Duration,
+    /// `AccountManager::instance()->accounts().size() > 1` when the folder
+    /// is created (`sidebarDisplayName()`, the cfapi registration).
+    pub multiple_accounts_registered: bool,
 }
 
 impl Default for FolderSettings {
@@ -121,6 +127,7 @@ impl Default for FolderSettings {
             delete_files_threshold: 100,
             exclude_files: Vec::new(),
             minimum_file_age_for_upload: Duration::from_millis(2000),
+            multiple_accounts_registered: false,
         }
     }
 }
@@ -349,18 +356,24 @@ impl Folder {
             self.sync_result.set_status(SyncStatus::SetupError);
             return;
         }
+        let display_name = self.sidebar_display_name();
+        log::debug!(target: LOG, "Display name for VFS folder will be: {display_name}");
         let vfs_params = VfsSetupParams {
             filesystem_path: self.path().to_owned(),
-            // sidebarDisplayName() and the navigation pane CLSID are for the
-            // cfapi registration (V5).
-            display_name: self.definition.alias.clone(),
+            display_name,
             alias: self.alias().to_owned(),
+            // navigationPaneClsid().toString(): this port adds no Explorer
+            // navigation pane entry, so the folder's CLSID is the null QUuid,
+            // as upstream's without one. An empty string would not do: an
+            // empty NamespaceCLSID value hides the sync root from the shell
+            // (no Status column, no "Free up space").
+            navigation_pane_clsid: NULL_UUID.to_owned(),
             remote_path: self.remote_path_trailing_slash(),
             account: Some(self.account.clone()),
             journal: Some(self.journal.clone()),
             provider_name: crate::config_file::APP_NAME.to_owned(),
             provider_version: env!("CARGO_PKG_VERSION").to_owned(),
-            ..VfsSetupParams::default()
+            multiple_accounts_registered: self.settings.multiple_accounts_registered,
         };
         // beginHydrating -> slotHydrationStarts does nothing upstream (its
         // body is commented out). The signals come from other threads: they
@@ -696,6 +709,28 @@ impl Folder {
     /// `remotePath()`.
     pub fn remote_path(&self) -> &str {
         &self.definition.target_path
+    }
+
+    /// `shortGuiRemotePathOrAppName()` (`folder.cpp:254-265`):
+    /// `QFile(remotePath()).fileName()` is the whole path, without its
+    /// leading slash; the application name for the root.
+    pub fn short_gui_remote_path_or_app_name(&self) -> String {
+        let remote = self.remote_path();
+        if !remote.is_empty() && remote != "/" {
+            remote.strip_prefix('/').unwrap_or(remote).to_owned()
+        } else {
+            crate::config_file::APP_NAME.to_owned()
+        }
+    }
+
+    /// `sidebarDisplayName()` (`folder.cpp:267-275`).
+    pub fn sidebar_display_name(&self) -> String {
+        let display_name = self.short_gui_remote_path_or_app_name();
+        if self.settings.multiple_accounts_registered {
+            format!("{display_name} - {}", self.account.shortcut_name())
+        } else {
+            display_name
+        }
     }
 
     /// `remotePathTrailingSlash()`.

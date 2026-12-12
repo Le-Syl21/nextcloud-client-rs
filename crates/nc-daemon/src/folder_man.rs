@@ -782,12 +782,14 @@ impl FolderMan {
             .get(account_id)
             .copied()
             .unwrap_or_default();
+        let mut folder_settings = self.settings.folder.clone();
+        folder_settings.multiple_accounts_registered = self.accounts.len() > 1;
         let mut folder = Folder::new(
             id,
             definition,
             account_id,
             account,
-            self.settings.folder.clone(),
+            folder_settings,
             limits,
             &self.tx,
         );

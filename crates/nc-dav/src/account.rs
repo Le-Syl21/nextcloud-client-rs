@@ -548,6 +548,28 @@ impl Account {
         display_name(&self.credentials().user, self.url())
     }
 
+    /// `prettyName()` (`account.cpp:235-245`): the DAV display name, else
+    /// the DAV user. (Public share link accounts, named "Public Share Link"
+    /// upstream, are not supported by this port.)
+    pub fn pretty_name(&self) -> String {
+        let name = self.dav_display_name();
+        if name.is_empty() {
+            self.dav_user()
+        } else {
+            name
+        }
+    }
+
+    /// `shortcutName()` (`account.cpp:198-210`): `host[:port] - prettyName`.
+    pub fn shortcut_name(&self) -> String {
+        let url = self.url();
+        let mut url_part = url.host.clone();
+        if let Some(port) = explicit_port(url) {
+            url_part.push_str(&format!(":{port}"));
+        }
+        format!("{url_part} - {}", self.pretty_name())
+    }
+
     /// `davUser()`: the explicit DAV user, else the credentials' user.
     pub fn dav_user(&self) -> String {
         let s = self.state();
@@ -974,15 +996,18 @@ impl Account {
 /// `Account::displayName()`: `user@host`, with the port unless 80 or 443.
 pub fn display_name(user: &str, url: &ServerUrl) -> String {
     let mut name = format!("{user}@{}", url.host);
-    if let Some((_, port)) = url.authority.rsplit_once(':')
-        && let Ok(port) = port.parse::<u16>()
-        && port > 0
-        && port != 80
-        && port != 443
-    {
+    if let Some(port) = explicit_port(url) {
         name.push_str(&format!(":{port}"));
     }
     name
+}
+
+/// The URL's port when it is set and is neither 80 nor 443 (the test of
+/// `displayName()` and `shortcutName()`).
+fn explicit_port(url: &ServerUrl) -> Option<u16> {
+    let (_, port) = url.authority.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    (port > 0 && port != 80 && port != 443).then_some(port)
 }
 
 #[cfg(test)]
@@ -1025,6 +1050,29 @@ mod tests {
             "https://h/a%20b/100%25%23%3F%C3%A9"
         );
         assert_eq!(to_percent_encoding_keep_slash("/a b/(x)"), "/a%20b/%28x%29");
+    }
+
+    #[test]
+    fn rust_only_pretty_and_shortcut_names() {
+        struct Never;
+        impl Transport for Never {
+            fn send(&self, _: Request) -> crate::BoxFuture<'_, Result<Response, TransportError>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let a = Account::new(
+            ServerUrl::parse("http://admin:admin@nc:18080/").unwrap(),
+            Arc::new(Never),
+        );
+        assert_eq!(a.pretty_name(), "admin");
+        assert_eq!(a.shortcut_name(), "nc:18080 - admin");
+        a.set_dav_display_name("The Admin");
+        assert_eq!(a.pretty_name(), "The Admin");
+        let b = Account::new(
+            ServerUrl::parse("https://u:p@cloud.example.com:443/").unwrap(),
+            Arc::new(Never),
+        );
+        assert_eq!(b.shortcut_name(), "cloud.example.com - u");
     }
 
     #[test]
