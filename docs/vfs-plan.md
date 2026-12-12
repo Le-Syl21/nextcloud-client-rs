@@ -785,6 +785,42 @@ build on the host.
 A suffix folder created by the official client loads in `ncsyncd`, and its
 first sync is a no-op (FakeFolder test with a recorded official journal).
 
+**Done (2026-12-12):** commits 2542078, ac37f80, 0a0fec9, 7abfa5d, d816965,
+e9ada33, 8a586d7 (and this note).
+
+- `nc_sync::vfs::VfsSuffix` (`vfs_suffix.cpp`), returned by
+  `create_vfs_from_plugin(WithSuffix)`; `best_available_vfs_mode()` is now
+  `WithSuffix` on every OS (cfapi comes with V4).
+- `nc-daemon` `Folder`: `start_vfs`, `set_virtual_files_enabled`,
+  `set_root_pin_state`, `switch_to_virtual_files`,
+  `implicitly_hydrate_file`, `correct_placeholder_files` (before each
+  sync), the pin rules of `slotWatchedPathChanged`,
+  `updatePlaceholderMarkInSync` on lock changes, stop/unregister on wipe
+  and drop; `initializeSyncOptions` passes the folder's vfs. `FolderMan`
+  saves vfs folders in `FoldersWithPlaceholders`, migrates
+  `usePlaceholders` (version 1) to an `OnlineOnly` root, and switches vfs
+  on/off like `AccountSettings` (after the running sync, without the
+  dialogs). `check_supported`, startup and `takeover` accept suffix.
+- D8: `ConfigFile::show_experimental_options()` and
+  `show_virtual_files_option()` (`Theme::showVirtualFilesOption`) are
+  ready for the V2 GUI entries; the CLI will not be gated.
+- Tests: `testsyncvirtualfiles.cpp` 32/33 (initTestCase n/a), the
+  `WithSuffix` row of `testMovedWithError`, two `VfsSuffix` unit tests, a
+  rust_only daemon test (suffix folder → placeholders → vfs off →
+  hydrated), takeover of a suffix folder. `cargo test --workspace`: 679
+  passed, 1 ignored (643 before). Clippy is clean on Linux and, cross-built
+  in Docker (mingw-w64), on `x86_64-pc-windows-gnu` (which also compiles
+  V0's `filesystem/windows.rs` edit). `tools/itest/run.sh` and
+  `run-daemon.sh` are green.
+
+**Deferred:** the hydration signals and their `UiEvent`s (only cfapi
+emits them, V4); the suffix → cfapi upgrade of `usePlaceholders` folders
+(`folder.cpp:140-158`: the folder is only saved, V4/V5);
+`isSwitchToVfsNeeded` (a branding flag, always false here); the
+recorded-official-journal no-op acceptance, which needs a suffix folder
+from the official client (V2, §8.2 step 6); `--isvfsenabled 1` and every
+user action (V2).
+
 ### V2. User actions, CLI and GUI (suffix end to end)
 
 - Control requests `SetPinState`, `Availability`, `Hydrate`,
