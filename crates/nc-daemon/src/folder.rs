@@ -45,9 +45,46 @@ use crate::timer::{Timer, single_shot};
 
 const LOG: &str = "nextcloud.gui.folder";
 
+/// The root pin state written in the journal by a folder setup without a
+/// running engine, if any. `rawForPath` answers `Inherited` when there is no
+/// row, which is the case of every folder the cfapi plugin already manages
+/// (its pins live in the file system): applying it would reset, recursively,
+/// every pin of the folder (`CfSetPinState(INHERIT, RECURSE)`).
+fn journal_root_pin_state(journal: &SyncJournalDb) -> Option<PinState> {
+    journal
+        .internal_pin_states()
+        .raw_for_path(b"")
+        .filter(|state| *state != PinState::Inherited)
+}
+
 /// The `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` form of a saved
-/// `navigationPaneClsid` value (`QUuid::toString()`).
+/// `navigationPaneClsid` value (`QUuid::toString()`). The official client
+/// saves the QUuid as a `@Variant(...)` blob: a `QDataStream` of the user
+/// type `QUuid` whose last 16 bytes are the UUID (data1, data2 and data3
+/// big-endian, then data4).
 fn clsid_string(raw: &str) -> Option<String> {
+    if raw.starts_with("@Variant(") {
+        let crate::settings::Value::Variant(bytes) = crate::settings::unescape_value(raw) else {
+            return None;
+        };
+        let name = b"QUuid\0";
+        let at = bytes.windows(name.len()).position(|w| w == name)?;
+        let u = bytes.get(at + name.len()..)?;
+        if u.len() != 16 {
+            return None;
+        }
+        let hex = |r: std::ops::Range<usize>| -> String {
+            u[r].iter().map(|b| format!("{b:02x}")).collect()
+        };
+        return Some(format!(
+            "{{{}-{}-{}-{}-{}}}",
+            hex(0..4),
+            hex(4..6),
+            hex(6..8),
+            hex(8..10),
+            hex(10..16)
+        ));
+    }
     let start = raw.find('{')?;
     let candidate = raw.get(start..start + 38)?;
     let inner = &candidate[1..37];
@@ -443,7 +480,7 @@ impl Folder {
         // does not read pins; it is set on the root now that it is a
         // registered sync root, once.
         if self.vfs.mode() == VfsMode::WindowsCfApi
-            && let Some(state) = self.journal.internal_pin_states().raw_for_path(b"")
+            && let Some(state) = journal_root_pin_state(&self.journal)
         {
             log::info!(target: LOG, "Folder {}: root pin state {state:?} from the journal", self.definition.alias);
             self.journal
@@ -2112,15 +2149,38 @@ pub fn hydration_error_details(error_code: i32, status_code: i32, error_string: 
 }
 
 #[cfg(test)]
-mod clsid_tests {
-    use super::clsid_string;
+mod start_vfs_tests {
+    use super::{PinState, SyncJournalDb, clsid_string, journal_root_pin_state};
+
+    #[test]
+    fn rust_only_journal_root_pin_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = SyncJournalDb::new(dir.path().join(".sync_test.db"));
+        // no row: rawForPath says Inherited, which must not be applied
+        assert_eq!(journal_root_pin_state(&journal), None);
+        journal
+            .internal_pin_states()
+            .set_for_path(b"", PinState::OnlineOnly);
+        assert_eq!(journal_root_pin_state(&journal), Some(PinState::OnlineOnly));
+        journal
+            .internal_pin_states()
+            .set_for_path(b"", PinState::Inherited);
+        assert_eq!(journal_root_pin_state(&journal), None);
+    }
 
     #[test]
     fn rust_only_clsid_string() {
         let id = "{5ea1c1f0-2b43-4c3e-9a7d-0123456789ab}";
         assert_eq!(clsid_string(id).as_deref(), Some(id));
-        assert_eq!(clsid_string(&format!("@Variant({id})")).as_deref(), Some(id));
         assert_eq!(clsid_string(""), None);
+        // as the official client 35.0.5 saved it
+        assert_eq!(
+            clsid_string(
+                r"@Variant(\0\0\0\x7f\0\0\0\x6QUuid\0n\x11\xaa\x8f\xfeVG\x5\xa8\x19\x62\xe6tK\xe9W)"
+            )
+            .as_deref(),
+            Some("{6e11aa8f-fe56-4705-a819-62e6744be957}")
+        );
         assert_eq!(clsid_string("{not-a-clsid}"), None);
         assert_eq!(clsid_string("{5ea1c1f0-2b43-4c3e-9a7d-0123456789zz}"), None);
     }
