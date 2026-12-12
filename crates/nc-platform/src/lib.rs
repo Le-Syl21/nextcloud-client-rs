@@ -14,6 +14,8 @@
 //! * `windows`: Win32 file attributes, file index, volume information and
 //!   the `ReadDirectoryChangesW` directory watcher (port of
 //!   `UP/src/gui/folderwatcher_win.cpp`);
+//! * `cfapi`: the Windows Cloud Files API layer of the virtual files (port
+//!   of `UP/src/libsync/vfs/cfapi/cfapiwrapper.cpp`);
 //! * `fd`: registration of a file descriptor with tokio's reactor (Unix).
 
 pub mod paths;
@@ -26,6 +28,9 @@ pub use fd::register_async_fd;
 
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(windows)]
+pub mod cfapi;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

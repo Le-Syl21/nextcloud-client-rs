@@ -108,6 +108,14 @@ All versions are the latest on crates.io on 2026-10-07 (`cargo add`).
 | Client status reporting database (`clientstatusreportingdatabase.cpp`, `QSqlDatabase`) | **rusqlite** (now also a dependency of `nc-sync`), **md-5** for the database name | 0.40.2, 0.11.0 | The same SQL as upstream; byte arrays bound as blobs like Qt's SQLite driver. |
 | Client status reporting network and statuses (`clientstatusreportingnetwork.cpp`, `clientstatusreporting.cpp`, `clientstatusreportingcommon.cpp`) | ported (`nc-sync/src/client_status_reporting.rs`, `nc-dav/src/client_status.rs`); the send timer is a tokio task | — | The report format, the 2 min / 24 h intervals and the success rules (including upstream's "a request that failed without an HTTP status counts as sent") are the behaviour under test. |
 
+## VFS (in the tree, docs/vfs-plan.md)
+
+| Component (upstream) | Rust | Version | Notes |
+|---|---|---|---|
+| Cloud Files API wrapper (`cfapiwrapper.cpp`) | ported (`nc-platform/src/cfapi.rs`) on **windows-sys** (`Win32_Storage_CloudFilters`, `Wdk_Storage_FileSystem`) | 0.101.0 | Not **cloud-filter** (0.1.0): its callbacks, identities and registration differ from upstream's, whose exact bytes and flags are the behaviour under test. The process sets `PHCM_EXPOSE_PLACEHOLDERS` (upstream's executable gets it from Windows). |
+| SyncRootManager registry keys (`QSettings` on `HKEY_LOCAL_MACHINE`) | **windows-registry** | 0.101.0 | Same key names, values and `UserSyncRoots\<SID>` entry. |
+| `csync_vio_local_win.cpp` readdir (`FindFirstFile`) | ported (`nc-platform/src/windows.rs` `find_directory`, `nc-sync/src/filesystem/windows.rs`) | — | Needed so `statTypeVirtualFile` sees the attributes and reparse tag of the find data. |
+
 ## Planned (later phases), from the study
 
 All of these are to be re-checked for the latest version when they are added

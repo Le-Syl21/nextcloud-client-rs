@@ -521,6 +521,125 @@ pub fn find_file_names(path: &str) -> Vec<String> {
     names
 }
 
+/// One `WIN32_FIND_DATAW` entry of a directory listing: what
+/// `csync_vio_local_readdir` reads (`csync_vio_local_win.cpp:107-175`) and
+/// what the cfapi plugin's `statTypeVirtualFile` inspects and changes
+/// (`vfs_cfapi.cpp:273-310`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindData {
+    /// `cFileName`, `Err` with the raw UTF-16 when it is not valid Unicode
+    /// (an unpaired surrogate).
+    pub name: Result<String, Vec<u16>>,
+    /// `dwFileAttributes`.
+    pub attributes: u32,
+    /// `dwReserved0`: the reparse tag when `FILE_ATTRIBUTE_REPARSE_POINT`
+    /// is set.
+    pub reparse_tag: u32,
+    /// `nFileSizeHigh:nFileSizeLow`.
+    pub size: i64,
+    /// `ftLastWriteTime` as a Unix time (`FileTimeToUnixTime`).
+    pub modtime: i64,
+}
+
+/// `FILE_ATTRIBUTE_*` and `IO_REPARSE_TAG_*` values the readdir and the
+/// cfapi plugin test, so the callers need no Win32 bindings.
+pub mod attributes {
+    pub const READONLY: u32 = 0x1;
+    pub const HIDDEN: u32 = 0x2;
+    pub const DIRECTORY: u32 = 0x10;
+    pub const DEVICE: u32 = 0x40;
+    pub const SPARSE_FILE: u32 = 0x200;
+    pub const REPARSE_POINT: u32 = 0x400;
+    pub const OFFLINE: u32 = 0x1000;
+    pub const PINNED: u32 = 0x0008_0000;
+    pub const UNPINNED: u32 = 0x0010_0000;
+    pub const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    pub const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    pub const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    pub const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    pub const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0x0000_F000;
+}
+
+/// `FileTimeToUnixTime` of `csync_vio_local_win.cpp:87-102` (rounds down,
+/// also before 1970).
+fn file_time_to_unix_time(high: u32, low: u32) -> i64 {
+    let t = ((i64::from(high)) << 32) + i64::from(low) - 116_444_736_000_000_000;
+    t.div_euclid(10_000_000)
+}
+
+/// Why [`find_directory`] could not list a directory: the `GetLastError`
+/// of `FindFirstFileW`, or of a `FindNextFileW` that did not end with
+/// `ERROR_NO_MORE_FILES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindError {
+    pub code: u32,
+    /// Whether it happened after the first entry (`FindNextFileW`).
+    pub after_first: bool,
+}
+
+/// `csync_vio_local_opendir` + the `FindNextFile` loop of
+/// `csync_vio_local_readdir`: every entry of `dir` except `.` and `..`, in
+/// the order of the file system.
+pub fn find_directory(dir: &str) -> Result<Vec<FindData>, FindError> {
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+    // `longWinPath(name + "/*")`
+    let w = wide(&long_win_path(&format!("{dir}/*")));
+    // SAFETY: `WIN32_FIND_DATAW` is plain data, so all zeroes is valid.
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `w` is NUL-terminated and `data` outlives the call.
+    let handle = unsafe { FindFirstFileW(w.as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(FindError {
+            // SAFETY: reads the calling thread's last error.
+            code: unsafe { GetLastError() },
+            after_first: false,
+        });
+    }
+    let mut out = Vec::new();
+    let result = loop {
+        let len = data
+            .cFileName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(data.cFileName.len());
+        let raw = &data.cFileName[..len];
+        let name = String::from_utf16(raw).map_err(|_| raw.to_vec());
+        if !matches!(name.as_deref(), Ok("." | "..")) {
+            out.push(FindData {
+                name,
+                attributes: data.dwFileAttributes,
+                reparse_tag: data.dwReserved0,
+                size: ((i64::from(data.nFileSizeHigh)) << 32) + i64::from(data.nFileSizeLow),
+                modtime: file_time_to_unix_time(
+                    data.ftLastWriteTime.dwHighDateTime,
+                    data.ftLastWriteTime.dwLowDateTime,
+                ),
+            });
+        }
+        // SAFETY: `handle` comes from the successful FindFirstFileW above
+        // and `data` outlives the call.
+        if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            // SAFETY: reads the calling thread's last error.
+            let code = unsafe { GetLastError() };
+            break if code == ERROR_NO_MORE_FILES {
+                Ok(out)
+            } else {
+                log::warn!(target: "nextcloud.sync.csync.vio_local", "FindNextFile error {code}");
+                Err(FindError {
+                    code,
+                    after_first: true,
+                })
+            };
+        }
+    };
+    // SAFETY: `handle` is closed once and not used afterwards.
+    unsafe { FindClose(handle) };
+    result
+}
+
 /// `ACCESS_DENIED_ACE_TYPE`.
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 

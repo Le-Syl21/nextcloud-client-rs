@@ -64,51 +64,97 @@ pub fn csync_vio_local_stat(path: &str, _check_permissions_validity: bool) -> Op
     })
 }
 
-/// `csync_vio_local_opendir` + `readdir` loop (`FindFirstFile` upstream).
-/// Names that are not valid Unicode (unpaired surrogates) get
-/// [`ItemType::Skip`]. When given, `vfs` may set the type of each entry
-/// (`statTypeVirtualFile`).
+/// `csync_vio_local_opendir` + `readdir` loop (`FindFirstFile`,
+/// `csync_vio_local_win.cpp:44-175`). Names that are not valid Unicode
+/// (unpaired surrogates) get [`ItemType::Skip`]. When given, `vfs` may set
+/// the type of each entry from its `WIN32_FIND_DATA`
+/// (`statTypeVirtualFile`); otherwise the type comes from the attributes
+/// and the reparse tag. The inode, size and modification time are then
+/// read with [`csync_vio_local_stat`]'s `GetFileInformationByHandle`, like
+/// upstream, and an entry that cannot be opened becomes
+/// [`ItemType::Skip`].
 pub fn csync_vio_local_readdir(
     path: &str,
     vfs: Option<&dyn Vfs>,
-    check_permissions_validity: bool,
+    _check_permissions_validity: bool,
 ) -> Result<Vec<FileStat>, OpendirError> {
-    let rd = fs::read_dir(long_win_path(path)).map_err(|e| match e.raw_os_error() {
-        Some(5) => OpendirError::AccessDenied,
-        Some(2 | 3) => OpendirError::NotFound,
-        Some(267) => OpendirError::NotADirectory,
-        _ => OpendirError::Other,
+    use nc_platform::windows::attributes as attr;
+    let entries = nc_platform::windows::find_directory(path).map_err(|e| match e {
+        nc_platform::windows::FindError {
+            after_first: true, ..
+        } => OpendirError::Other,
+        nc_platform::windows::FindError { code, .. } => match code {
+            5 => OpendirError::AccessDenied,
+            2 | 3 => OpendirError::NotFound,
+            267 => OpendirError::NotADirectory,
+            _ => OpendirError::Other,
+        },
     })?;
-    let mut out = Vec::new();
-    for entry in rd {
-        let entry = entry.map_err(|_| OpendirError::Other)?;
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
-            out.push(FileStat {
-                name: file_name.to_string_lossy().into_owned().into_bytes(),
-                item_type: ItemType::Skip,
-                ..FileStat::default()
-            });
-            continue;
+    let mut out = Vec::with_capacity(entries.len());
+    for mut ffd in entries {
+        let name = match &ffd.name {
+            Ok(name) => name.clone(),
+            Err(raw) => {
+                out.push(FileStat {
+                    name: String::from_utf16_lossy(raw).into_bytes(),
+                    item_type: ItemType::Skip,
+                    ..FileStat::default()
+                });
+                continue;
+            }
         };
+        let mut st = FileStat {
+            name: name.as_bytes().to_vec(),
+            ..FileStat::default()
+        };
+        let is_directory = ffd.attributes & attr::DIRECTORY != 0;
+        let decided = match vfs {
+            Some(vfs) => vfs.stat_type_virtual_file(&mut st, StatData::FindData(&mut ffd)),
+            None => false,
+        };
+        if decided {
+            // all good
+        } else if ffd.attributes & attr::REPARSE_POINT != 0 && !is_directory {
+            // Detect symlinks, and treat junctions as symlinks too.
+            st.item_type = if ffd.reparse_tag == attr::IO_REPARSE_TAG_SYMLINK
+                || ffd.reparse_tag == attr::IO_REPARSE_TAG_MOUNT_POINT
+            {
+                ItemType::SoftLink
+            } else {
+                // The SIS and DEDUP reparse points should be treated as
+                // regular files. We don't know about the other ones yet,
+                // but will also treat them normally for now.
+                ItemType::File
+            };
+        } else if ffd.attributes & (attr::DEVICE | attr::OFFLINE) != 0 && !is_directory {
+            st.item_type = ItemType::Skip;
+        } else if is_directory {
+            st.item_type = if ffd.attributes & attr::REPARSE_POINT != 0
+                && (ffd.reparse_tag == attr::IO_REPARSE_TAG_SYMLINK
+                    || ffd.reparse_tag == attr::IO_REPARSE_TAG_MOUNT_POINT)
+            {
+                ItemType::SoftLink
+            } else {
+                ItemType::Directory
+            };
+        } else {
+            st.item_type = ItemType::File;
+        }
+        // Check for the hidden flag
+        if ffd.attributes & attr::HIDDEN != 0 {
+            st.is_hidden = true;
+        }
+        st.size = ffd.size;
+        st.modtime = ffd.modtime;
         let full = format!("{}/{}", path.trim_end_matches(['/', '\\']), name);
-        let mut st = match csync_vio_local_stat(&full, check_permissions_validity) {
-            Some(s) => s,
+        match csync_vio_local_stat(&full, true) {
+            Some(fs) => {
+                st.inode = fs.inode;
+                st.size = fs.size;
+                st.modtime = fs.modtime;
+            }
             // Will get excluded by _csync_detect_update.
-            None => FileStat {
-                item_type: ItemType::Skip,
-                ..FileStat::default()
-            },
-        };
-        st.name = name.as_bytes().to_vec();
-        // `if (vfs && vfs->statTypeVirtualFile(file_stat, &handle->ffd))`
-        // (csync_vio_local_win.cpp:139): upstream asks the VFS before the
-        // attribute-based type detection and skips it when the VFS decided.
-        // The stat above already set the type; a deciding VFS overrides it.
-        // The cfapi plugin needs the WIN32_FIND_DATA of the entry, which
-        // comes with the move to FindFirstFileExW (docs/vfs-plan.md V3).
-        if let Some(vfs) = vfs {
-            let _ = vfs.stat_type_virtual_file(&mut st, StatData::DirPath(path));
+            None => st.item_type = ItemType::Skip,
         }
         out.push(st);
     }

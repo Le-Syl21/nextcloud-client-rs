@@ -162,14 +162,17 @@ impl fmt::Debug for VfsSetupParams {
 
 /// The platform-specific data `csync_vio_local_readdir` passes to
 /// [`Vfs::stat_type_virtual_file`] (upstream's `void *stat_data`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub enum StatData<'a> {
     /// `&handle->path`: the directory being listed (Unix,
-    /// `csync_vio_local_unix.cpp:116`). The Windows readdir passes it too
-    /// until it moves to `FindFirstFileExW`; upstream gives the
-    /// `WIN32_FIND_DATA` of the entry there (`csync_vio_local_win.cpp:139`),
-    /// which only the cfapi plugin reads.
+    /// `csync_vio_local_unix.cpp:116`).
     DirPath(&'a str),
+    /// `&handle->ffd`: the `WIN32_FIND_DATA` of the entry (Windows,
+    /// `csync_vio_local_win.cpp:139`). The cfapi plugin may clear its
+    /// `FILE_ATTRIBUTE_REPARSE_POINT` (`vfs_cfapi.cpp:290-293`), which the
+    /// readdir then sees.
+    #[cfg(windows)]
+    FindData(&'a mut nc_platform::windows::FindData),
 }
 
 /// `OCC::Vfs`: how to deal with virtual/placeholder files.

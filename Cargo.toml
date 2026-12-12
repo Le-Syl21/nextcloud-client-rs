@@ -55,7 +55,7 @@ tokio-rustls = "0.26.6"
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
-windows-sys = "0.61.2"
+windows-sys = "0.101.0"
 dirs = "7.0.0"
 unicode-normalization = "0.1.26"
 interprocess = { version = "2.4.7", features = ["tokio"] }
