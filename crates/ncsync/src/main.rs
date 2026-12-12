@@ -17,6 +17,7 @@ mod config_cmds;
 mod control_cmds;
 mod netrc;
 mod provisioning;
+mod vfs_cmds;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -84,6 +85,23 @@ enum Command {
     /// Print the events of a running ncsyncd as they happen, one JSON
     /// object per line (what a GUI attached to it receives).
     Events(control_cmds::ControlArgs),
+    /// Show or set the availability of files and folders of a virtual
+    /// files folder: "Make always available locally" (--always-local) or
+    /// "Free up local space" (--online-only).
+    Availability {
+        #[command(flatten)]
+        args: vfs_cmds::AvailabilityArgs,
+        #[command(flatten)]
+        config: config_cmds::ConfigArgs,
+    },
+    /// Download virtual files (a "name.nextcloud" file in suffix mode),
+    /// like opening them in the desktop client.
+    Hydrate {
+        #[command(flatten)]
+        args: vfs_cmds::HydrateArgs,
+        #[command(flatten)]
+        config: config_cmds::ConfigArgs,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -186,8 +204,9 @@ struct SyncArgs {
     /// Remote folder path to sync, default /.
     #[arg(long, value_name = "PATH", help_heading = PROVISIONING)]
     remotedirpath: Option<String>,
-    /// Enable virtual files (1) or disable (0). Creating a virtual files
-    /// folder is not supported yet: 1 is refused.
+    /// Enable virtual files (1) or disable (0): the folder uses the best
+    /// available virtual files mode (suffix, experimental, on Linux and
+    /// macOS) and starts online only.
     #[arg(long, value_name = "0|1", help_heading = PROVISIONING)]
     isvfsenabled: Option<String>,
 
@@ -238,6 +257,20 @@ fn main() -> ExitCode {
             "sync scheduled",
         ),
         Command::Events(c) => control_cmds::run_events(c),
+        Command::Availability { args, config } => {
+            config_cmds::init_logging();
+            match config_cmds::context(&config, None) {
+                Ok(ctx) => vfs_cmds::run_availability(&ctx, args),
+                Err(e) => config_cmds::fail(e),
+            }
+        }
+        Command::Hydrate { args, config } => {
+            config_cmds::init_logging();
+            match config_cmds::context(&config, None) {
+                Ok(ctx) => vfs_cmds::run_hydrate(&ctx, args),
+                Err(e) => config_cmds::fail(e),
+            }
+        }
     }
 }
 

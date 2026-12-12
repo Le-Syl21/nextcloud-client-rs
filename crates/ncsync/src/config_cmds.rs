@@ -108,6 +108,11 @@ pub enum FolderCommand {
     Include(SelectiveSyncArgs),
     /// List the excluded remote subfolders of a folder.
     Excluded(ExcludedArgs),
+    /// Enable or disable the virtual files of a folder (needs a running
+    /// ncsyncd or nc-client). Off downloads every file that is online
+    /// only; on keeps the files there are, makes the excluded subfolders
+    /// online only and resets the selective sync.
+    Vfs(FolderVfsArgs),
 }
 
 #[derive(Args, Debug)]
@@ -138,6 +143,21 @@ pub struct FolderAddArgs {
     /// Account id (needed when several accounts are configured).
     #[arg(long, value_name = "ID")]
     account: Option<String>,
+    /// Use virtual files instead of downloading content immediately
+    /// (experimental on Linux and macOS: suffix mode, a 1-byte
+    /// "name.nextcloud" file per remote file). The folder starts online
+    /// only; download files with `ncsync hydrate` or `ncsync availability`.
+    #[arg(long = "virtual-files")]
+    virtual_files: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FolderVfsArgs {
+    /// Folder alias or local path (see `ncsync folder list`).
+    folder: String,
+    /// `on` or `off`.
+    #[arg(value_parser = ["on", "off"])]
+    state: String,
 }
 
 #[derive(Args, Debug)]
@@ -176,12 +196,12 @@ pub struct HandbackArgs {
     to: Option<PathBuf>,
 }
 
-fn init_logging() {
+pub(crate) fn init_logging() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .try_init();
 }
 
-fn context(config: &ConfigArgs, http: Option<&HttpArgs>) -> Result<Context, String> {
+pub(crate) fn context(config: &ConfigArgs, http: Option<&HttpArgs>) -> Result<Context, String> {
     let location = match &config.instance {
         Some(name) => ConfigLocation::system(name),
         None => ConfigLocation::user(),
@@ -207,7 +227,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("Could not start the event loop: {e}"))
 }
 
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
+pub(crate) fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("Error: {msg}");
     ExitCode::FAILURE
 }
@@ -215,7 +235,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 /// The end of a command that wrote the configuration: on a system instance,
 /// run as root, gives the state directory (and `extra`, a local folder the
 /// command created) to the instance user.
-fn hand_over(ctx: &Context, extra: Option<&std::path::Path>) -> ExitCode {
+pub(crate) fn hand_over(ctx: &Context, extra: Option<&std::path::Path>) -> ExitCode {
     match nc_daemon::instance::hand_to_instance_user(&ctx.location, extra) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(e),
@@ -269,14 +289,14 @@ fn socket_path(ctx: &Context) -> PathBuf {
 }
 
 /// What the running daemon made of a request.
-enum DaemonAnswer {
+pub(crate) enum DaemonAnswer {
     /// No daemon listens on the socket.
     NotRunning,
     Done(serde_json::Value),
     Refused(String),
 }
 
-fn ask_daemon(ctx: &Context, request: &Request) -> DaemonAnswer {
+pub(crate) fn ask_daemon(ctx: &Context, request: &Request) -> DaemonAnswer {
     let path = socket_path(ctx);
     match nc_daemon::control::request(&path, request) {
         Ok(v) if v["ok"] == true => DaemonAnswer::Done(v),
@@ -295,7 +315,7 @@ fn ask_daemon(ctx: &Context, request: &Request) -> DaemonAnswer {
 
 /// Tells a running daemon to reload its configuration (best effort);
 /// `wipe` are removed folders whose journal it deletes.
-fn reload_daemon(ctx: &Context, wipe: &[String]) -> DaemonAnswer {
+pub(crate) fn reload_daemon(ctx: &Context, wipe: &[String]) -> DaemonAnswer {
     let config = std::path::absolute(&ctx.location.config_file)
         .unwrap_or_else(|_| ctx.location.config_file.clone());
     ask_daemon(
@@ -307,7 +327,7 @@ fn reload_daemon(ctx: &Context, wipe: &[String]) -> DaemonAnswer {
     )
 }
 
-fn print_reload(answer: &DaemonAnswer) {
+pub(crate) fn print_reload(answer: &DaemonAnswer) {
     match answer {
         DaemonAnswer::NotRunning => {
             println!("ncsyncd is not running: it will use the change when it starts.")
@@ -590,12 +610,29 @@ pub fn run_folder(cmd: FolderCommand, config: ConfigArgs) -> ExitCode {
         FolderCommand::Add(args) => {
             let local = std::path::absolute(&args.local_dir).ok();
             let created = local.as_ref().filter(|p| !p.exists()).cloned();
-            match manage::add_folder(&ctx, &args.local_dir, &args.remote, args.account.as_deref()) {
+            match manage::add_folder_with(
+                &ctx,
+                &args.local_dir,
+                &args.remote,
+                args.account.as_deref(),
+                args.virtual_files,
+            ) {
                 Ok(def) => {
                     println!(
                         "Added folder {}: {} -> {}",
                         def.alias, def.local_path, def.target_path
                     );
+                    if args.virtual_files {
+                        println!(
+                            "It uses virtual files ({}{}): files stay online only until you hydrate them.",
+                            def.virtual_files_mode.as_str(),
+                            if def.virtual_files_mode == nc_sync::vfs::VfsMode::WithSuffix {
+                                ", experimental"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
                     let code = hand_over(&ctx, created.as_deref());
                     print_reload(&reload_daemon(&ctx, &[]));
                     code
@@ -616,6 +653,9 @@ pub fn run_folder(cmd: FolderCommand, config: ConfigArgs) -> ExitCode {
             }
             Err(e) => fail(e),
         },
+        FolderCommand::Vfs(args) => {
+            crate::vfs_cmds::run_folder_vfs(&ctx, &args.folder, args.state == "on")
+        }
         FolderCommand::Exclude(args) => run_selective_sync(&ctx, &args.folder, &args.paths, true),
         FolderCommand::Include(args) => run_selective_sync(&ctx, &args.folder, &args.paths, false),
         FolderCommand::Excluded(args) => {

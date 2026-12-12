@@ -39,6 +39,7 @@ use nc_daemon::config_file::ConfigLocation;
 use nc_daemon::credentials::SecretStore;
 use nc_daemon::folder_definition::load_folders;
 use nc_daemon::manage::Context;
+use nc_daemon::settings::Settings;
 use nc_dav::HttpClientOptions;
 
 /// `AccountSetupCommandLineManager`.
@@ -243,16 +244,12 @@ pub fn run(args: &[String]) -> ExitCode {
         crate::print_sync_help();
         return ExitCode::from(255);
     }
-    if manager.is_vfs_enabled {
-        // Upstream creates the folder in the best available virtual files
-        // mode. ncsyncd syncs suffix folders, but creating one (and its
-        // root pin state) comes with the CLI actions (docs/vfs-plan.md V2):
-        // nothing is written.
-        eprintln!(
-            "Virtual files are not supported by ncsync: --isvfsenabled 1 is refused (use --isvfsenabled 0)."
-        );
-        log::warn!("Creation of the account failed. See prior messages for a detailed error.");
-        return ExitCode::from(255);
+    // Only a command line that actually provisions an account carries a meaningful
+    // --isvfsenabled value (application.cpp:396-402: cfg.setVfsEnabled).
+    if let Err(e) = Settings::modify(&ctx.location.config_file, |s| {
+        s.set_value("isVfsEnabled", manager.is_vfs_enabled)
+    }) {
+        log::warn!("Could not write isVfsEnabled: {e}");
     }
 
     log::info!(target: "nextcloud.gui.accountsetupcommandlinemanager", "Command line has been parsed and account setup parameters have been found. Attempting setup a new account {}...", manager.user_id);
@@ -274,6 +271,7 @@ pub fn run(args: &[String]) -> ExitCode {
         server_url: manager.server_url,
         local_dir_path: manager.local_dir_path,
         remote_dir_path: manager.remote_dir_path,
+        is_vfs_enabled: manager.is_vfs_enabled,
     };
     let show_link = |url: &str| crate::config_cmds::print_login_link(url);
     let on_error = |e: &nc_daemon::flow2auth::Flow2Error| eprintln!("Warning: {e}");

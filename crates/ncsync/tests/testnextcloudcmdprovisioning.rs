@@ -397,25 +397,48 @@ fn rust_only_provisioning_writes_account_folder_and_app_password() {
 }
 
 #[test]
-fn rust_only_provisioning_refuses_virtual_files_and_writes_nothing() {
+fn rust_only_provisioning_virtual_files_folder() {
     let sb = Sandbox::new();
+    let server = fake_server(207);
     let conf_dir = sb.path().join("conf");
+    let local = sb.path().join("sync/Alice");
     let (output, exit_code) = sb.run_cmd(&[
         "--confdir",
         conf_dir.to_str().unwrap(),
         "--userid",
         "alice",
+        "--apppassword",
+        "secret",
         "--serverurl",
-        "http://127.0.0.1:1",
+        &server.base_url(),
+        "--localdirpath",
+        local.to_str().unwrap(),
         "--isvfsenabled",
         "1",
     ]);
-    assert_eq!(exit_code, REJECTED, "{output}");
+    assert_eq!(exit_code, 0, "{output}");
+    let cfg = std::fs::read_to_string(conf_dir.join("ncsyncd.cfg")).unwrap();
+    // definition.virtualFilesMode = bestAvailableVfsMode(), saved in
+    // FoldersWithPlaceholders; cfg.setVfsEnabled(true).
     assert!(
-        output.contains("Virtual files are not supported"),
-        "{output}"
+        cfg.contains("0\\FoldersWithPlaceholders\\0\\virtualFilesMode=suffix"),
+        "{cfg}"
     );
-    assert!(!config_has_account(&conf_dir));
+    assert!(cfg.contains("isVfsEnabled=true"), "{cfg}");
+    // folder->setRootPinState(PinState::OnlineOnly)
+    let journal = std::fs::read_dir(&local)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with(".sync_") && n.ends_with(".db")
+        })
+        .expect("the folder's journal was created");
+    let db = nc_journal::journal::SyncJournalDb::new(journal.path().to_string_lossy().into_owned());
+    assert_eq!(
+        db.internal_pin_states().raw_for_path(b""),
+        Some(nc_journal::pinstate::PinState::OnlineOnly)
+    );
 }
 
 #[test]
