@@ -1,6 +1,6 @@
 # Virtual files (VFS) plan
 
-Status: study, 2026-12-11. V0 is done (2026-12-11); V1 and later are not started.
+Status: study, 2026-12-11. V0 to V3 are done (2026-12-11 to 2026-12-12); V4 is in progress.
 
 Goal: virtual files, the way the official client does them, so that a user
 can switch between the official client and ours (`ncsync takeover` /
@@ -932,6 +932,27 @@ user registration, the 4096-byte `FETCH_DATA` alignment) before any
 **Acceptance:** the Windows CI job runs these tests green. `cargo clippy -D
 warnings` is clean on all targets. Every `unsafe` block is documented.
 
+**Done (2026-12-12):** commit 64b5b14. `nc_platform::cfapi` on windows-sys
+0.101.0 and windows-registry 0.101.0; the Windows readdir now lists with
+`FindFirstFile` (`csync_vio_local_win.cpp`), so `statTypeVirtualFile` gets
+the find data. Seven `rust_only` tests run against the real API: run in the
+Windows VM (Windows 11 25H2, build 26200), not yet on a GitHub runner
+(no push CI). Findings:
+- Our executables start in `PHCM_DISGUISE_PLACEHOLDERS`: a dehydrated
+  placeholder then shows neither `FILE_ATTRIBUTE_SPARSE_FILE` nor the cloud
+  reparse tag, and `isSparseFile` / `statTypeVirtualFile` would never see a
+  virtual file. `cfapi::expose_placeholders` sets
+  `PHCM_EXPOSE_PLACEHOLDERS` for the process (upstream does not call it).
+- Listing a sync root that is populated on demand fails with
+  `ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING` (362) while no provider is
+  connected.
+- A pin state set to `CF_PIN_STATE_INHERIT` reads back as
+  `CF_PIN_STATE_UNSPECIFIED`.
+- §11 risk 1: the `SyncRootManager` ACL gives `BUILTIN\Users` SetValue and
+  CreateSubKey, and CREATOR OWNER full control of the subkeys, so a
+  standard user can write its own sync root keys. Only checked on the ACL
+  so far: the VM user is an administrator.
+
 ### V4. `VfsCfApi`, hydration, folders on demand (Windows)
 
 - `VfsCfApi` (port of `vfs_cfapi.cpp`), the hydration job over channels
@@ -945,6 +966,28 @@ warnings` is clean on all targets. Every `unsafe` block is documented.
 **Acceptance:** the 35 + 1 tests pass on `windows-latest`. A manual check
 in the VM with our own fresh folder: browse, hydrate, free up space, pin,
 and populate a type-7 folder.
+
+**In progress (2026-12-12):** commit 3c610ea (with 9060945, a Windows-only
+discovery fix the VM run found). Done: `VfsCfApi`, the hydration job (GET
+on a process-wide thread with its own event loop, data streamed to the
+callback), `listRemoteFolder` / `finalizeNewPlaceholders`,
+`BulkPropagatorDownloadJob`, move-to-trash for cfapi, the hydration
+signals to the folder, `Vfs::checkAvailability`, and the cfapi row of
+`testMovedWithError`. `testsynccfapi`: 13 of 34 functions plus
+`rust_only_hydration_on_open` (a program opening a virtual file hydrates
+it end to end), green in the VM; the other 19 are pending
+(`docs/test-parity.md`). Left for V4:
+- the 19 pending `testsynccfapi` tests (pin states, dehydration, renames,
+  folders on demand, `testDetectSpuriousNotification`);
+- the manual check in the VM (Explorer: browse, hydrate, free up space,
+  pin, a type-7 folder);
+- end-to-end encrypted files are not hydrated (E2EE is out of scope: the
+  request is refused and logged);
+- `nextcloudcmd --isvfsenabled` writes the root pin state to the journal;
+  with cfapi upstream sets it on the folder through `Folder::setRootPinState`
+  (file system). To align in V5 with the Windows integration;
+- the hydration failure dialog (`VfsDownloadErrorDialog`) is a sync error
+  event for the UI.
 
 ### V5. Windows integration, takeover and handback
 
