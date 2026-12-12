@@ -1514,9 +1514,14 @@ impl DiscoveryPhase {
             || self
                 .leading_and_trailing_spaces_files_allowed
                 .contains(&format!("{}{}", self.local_dir, path));
-        if has_leading_or_trailing_spaces
-            && (was_synced_already || leading_and_trailing_spaces_files_allowed)
-        {
+        // `#if defined Q_OS_WINDOWS`: a file already on the server or synced
+        // keeps its warning there (it cannot exist locally).
+        let allowed = if cfg!(windows) {
+            leading_and_trailing_spaces_files_allowed
+        } else {
+            was_synced_already || leading_and_trailing_spaces_files_allowed
+        };
+        if has_leading_or_trailing_spaces && allowed {
             excluded = ExcludeType::NotExcluded;
         }
         let mut is_invalid_pattern = false;
