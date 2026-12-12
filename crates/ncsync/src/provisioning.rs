@@ -245,8 +245,9 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if manager.is_vfs_enabled {
         // Upstream creates the folder in the best available virtual files
-        // mode; ncsyncd refuses folders in virtual files mode, so nothing is
-        // written.
+        // mode. ncsyncd syncs suffix folders, but creating one (and its
+        // root pin state) comes with the CLI actions (docs/vfs-plan.md V2):
+        // nothing is written.
         eprintln!(
             "Virtual files are not supported by ncsync: --isvfsenabled 1 is refused (use --isvfsenabled 0)."
         );

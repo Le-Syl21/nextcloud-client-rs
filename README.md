@@ -181,7 +181,9 @@ client without its GUI:
   journal (`ncsync takeover` / `ncsync handback`);
 * a folder that the official client's configuration also lists is never synced (never run
   both clients on one folder): take it over first;
-* folders in virtual files mode are refused;
+* folders in suffix virtual files mode (`virtualFilesMode=suffix`, an experimental option
+  of the official client on Linux and macOS) are synced like the official client does;
+  folders in Windows virtual files mode (`wincfapi`) are refused;
 * when the server has file locking (the `files_lock` app), a document opened in an office
   application (LibreOffice/Office `.~lock.*#` and `~$*` lock files, AutoCAD, Adobe
   InDesign/InCopy/Premiere and Affinity lock files) is locked on the server while its lock
@@ -370,9 +372,10 @@ ncsync handback 1             # gives it back, restoring its original entry
 entry when it can be read, otherwise Login Flow v2 or `--app-password-file`) and the folder
 entry, keeping the local path and the journal, and removes the folder from the official
 configuration (a backup of the official file is kept as `nextcloud.cfg.ncsyncd-bak`). Both
-commands refuse while the official client runs. A folder with virtual files (the official
-client's default on Windows) is refused: turn them off first in the official client (the
-folder's menu, "Disable virtual file support", which downloads the files).
+commands refuse while the official client runs. A folder with Windows virtual files (the
+official client's default on Windows) is refused for now: turn them off first in the
+official client (the folder's menu, "Disable virtual file support", which downloads the
+files). Suffix virtual files folders are taken over as they are.
 
 ### Divergences from upstream
 
@@ -416,8 +419,10 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
-- **No virtual files** (files that are downloaded on first use). Folders in virtual files
-  mode are refused, by `ncsyncd` and by `--isvfsenabled 1`.
+- **Virtual files: suffix mode only, no way to use it yet.** `ncsyncd` syncs suffix
+  folders (dehydrated files are `name.nextcloud` placeholders) but has no command yet to
+  create one, hydrate a file or change availability (`docs/vfs-plan.md`, V2). Windows
+  virtual files (`wincfapi`) are refused, so is `--isvfsenabled 1`.
 - **No file manager integration** (overlay icons, context menu), no sharing dialog, no
   Talk notifications, no updater. The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a

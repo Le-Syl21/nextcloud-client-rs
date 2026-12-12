@@ -186,8 +186,8 @@ struct SyncArgs {
     /// Remote folder path to sync, default /.
     #[arg(long, value_name = "PATH", help_heading = PROVISIONING)]
     remotedirpath: Option<String>,
-    /// Enable virtual files (1) or disable (0). Virtual files are not
-    /// supported: 1 is refused.
+    /// Enable virtual files (1) or disable (0). Creating a virtual files
+    /// folder is not supported yet: 1 is refused.
     #[arg(long, value_name = "0|1", help_heading = PROVISIONING)]
     isvfsenabled: Option<String>,
 

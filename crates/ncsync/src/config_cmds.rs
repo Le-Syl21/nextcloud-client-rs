@@ -569,8 +569,10 @@ pub fn run_folder(cmd: FolderCommand, config: ConfigArgs) -> ExitCode {
                     if f.taken_over {
                         flags.push("taken over");
                     }
-                    if f.virtual_files_mode != "off" {
-                        flags.push("virtual files: not supported");
+                    match f.virtual_files_mode {
+                        "off" => {}
+                        "suffix" => flags.push("virtual files (suffix, experimental)"),
+                        _ => flags.push("virtual files: not supported"),
                     }
                     let flags = if flags.is_empty() {
                         String::new()
