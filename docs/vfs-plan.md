@@ -1,6 +1,6 @@
 # Virtual files (VFS) plan
 
-Status: study, 2026-12-11. V0 to V3 are done (2026-12-11 to 2026-12-12); V4 is in progress.
+Status: study, 2026-12-11. V0 to V4 are done (2026-12-11 to 2026-12-12); V5 is next.
 
 Goal: virtual files, the way the official client does them, so that a user
 can switch between the official client and ours (`ncsync takeover` /
@@ -967,20 +967,48 @@ Windows VM (Windows 11 25H2, build 26200), not yet on a GitHub runner
 in the VM with our own fresh folder: browse, hydrate, free up space, pin,
 and populate a type-7 folder.
 
-**In progress (2026-12-12):** commit 3c610ea (with 9060945, a Windows-only
-discovery fix the VM run found). Done: `VfsCfApi`, the hydration job (GET
-on a process-wide thread with its own event loop, data streamed to the
-callback), `listRemoteFolder` / `finalizeNewPlaceholders`,
+**Done (2026-12-12):** commits 3c610ea, 9060945 (a Windows-only discovery
+fix the VM run found), 79e37bf (the rest of `testsynccfapi`) and 413ffd1
+(registration values, found by the manual check). `VfsCfApi`, the
+hydration job (GET on a process-wide thread with its own event loop, data
+streamed to the callback), `listRemoteFolder` / `finalizeNewPlaceholders`,
 `BulkPropagatorDownloadJob`, move-to-trash for cfapi, the hydration
 signals to the folder, `Vfs::checkAvailability`, and the cfapi row of
-`testMovedWithError`. `testsynccfapi`: 13 of 34 functions plus
-`rust_only_hydration_on_open` (a program opening a virtual file hydrates
-it end to end), green in the VM; the other 19 are pending
-(`docs/test-parity.md`). Left for V4:
-- the 19 pending `testsynccfapi` tests (pin states, dehydration, renames,
-  folders on demand, `testDetectSpuriousNotification`);
-- the manual check in the VM (Explorer: browse, hydrate, free up space,
-  pin, a type-7 folder);
+`testMovedWithError`.
+
+Tests: `testsynccfapi` 33 of 35 upstream functions (the other 2 are n/a:
+`initTestCase` and a test upstream skips with `QSKIP`) plus
+`rust_only_hydration_on_open`, 34/34 in the VM and on `windows-latest`
+(workflow_dispatch run 49019518628). The same binaries pass when run as a
+local standard user (medium integrity, not an administrator) in the VM:
+registration writes the HKLM `SyncRootManager` keys without elevation.
+
+Manual check in the VM (Windows 11, our `ncsyncd` with a fresh wincfapi
+folder against the `tools/itest` server; screenshots kept outside the
+repository):
+- browse: the root lists placeholders with their remote sizes, the Status
+  column shows "Available when online";
+- folder on demand: opening a type-7 folder populates it (FETCH_PLACEHOLDERS);
+- hydrate on open: Notepad opens a placeholder and shows the server's
+  content, the file turns "Available on this device";
+- "Free up space" on a file and on a folder dehydrates it (O + U
+  attributes, cloud icon back);
+- "Always keep on this device" on a populated folder hydrates its files
+  within seconds (watcher → spurious-notification check → download).
+
+Found by the manual check:
+- an empty `NamespaceCLSID` hides the sync root from the shell (no Status
+  column, no context menu entries). `start_vfs` now passes the null QUuid
+  like upstream for a folder without a navigation pane entry, and
+  `sidebarDisplayName()` as the display name (413ffd1);
+- pinning a folder that was never opened (not yet populated): the shell
+  populates it and sets the pins, but the watcher only sees a "modified"
+  event on the folder, which upstream also skips, and the new placeholders
+  produce no event. Their download waits for the next full local discovery
+  (hourly, or the daemon's start), which hydrated them. Same logic as
+  upstream; to compare with the official client in V5.
+
+Left as known divergences:
 - end-to-end encrypted files are not hydrated (E2EE is out of scope: the
   request is refused and logged);
 - `nextcloudcmd --isvfsenabled` writes the root pin state to the journal;
@@ -991,9 +1019,9 @@ it end to end), green in the VM; the other 19 are pending
 
 ### V5. Windows integration, takeover and handback
 
-- `Folder::start_vfs` on Windows (provider name and version, display name =
-  `sidebarDisplayName`, the navigation pane CLSID), the suffix → cfapi
-  upgrade, and the `navigationPaneClsid` fix in
+- `Folder::start_vfs` on Windows: provider name and version, display name
+  (`sidebarDisplayName`) and the null navigation pane CLSID are done (V4,
+  413ffd1); left: the suffix → cfapi upgrade, and the `navigationPaneClsid` fix in
   `folder_definition.rs:236-238`.
 - Takeover/handback of wincfapi folders with the sync-root handling of
   §4.6 (D5, D6). `check_supported` accepts `wincfapi` on Windows only.

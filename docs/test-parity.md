@@ -581,7 +581,7 @@ functions (testResetServer depends on it); each Rust test sets
 | testServerForbiddenFilenames | test_server_forbidden_filenames | ported |
 | testRedownloadDeletedLivePhotoMov | test_redownload_deleted_live_photo_mov | ported |
 | testCreateFileWithTrailingSpaces_localAndRemoteTrimmedDoNotExist_renameAndUploadFile | test_create_file_with_trailing_spaces_local_and_remote_trimmed_do_not_exist_rename_and_upload_file | ported (non-Windows branch) |
-| testCreateFileWithTrailingSpaces_remoteDontGetRenamedAutomatically | test_create_file_with_trailing_spaces_remote_dont_get_renamed_automatically | ported (non-Windows branch) |
+| testCreateFileWithTrailingSpaces_remoteDontGetRenamedAutomatically | test_create_file_with_trailing_spaces_remote_dont_get_renamed_automatically | ported (both branches) |
 | testCreateLocalPathsWithLeadingAndTrailingSpaces_syncOnSupportingOs | test_create_local_paths_with_leading_and_trailing_spaces_sync_on_supporting_os | ported |
 | testCreateFileWithTrailingSpaces_remoteGetRenamedManually | test_create_file_with_trailing_spaces_remote_get_renamed_manually | ported (non-Windows branch) |
 | testCreateFileWithTrailingSpaces_localTrimmedAlsoCreated_dontRenameAutomaticallyAndDontUploadFile | test_create_file_with_trailing_spaces_local_trimmed_also_created_dont_rename_automatically_and_dont_upload_file | ported |
