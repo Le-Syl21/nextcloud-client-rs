@@ -6,7 +6,10 @@
 //! synchronize in it. The engine checks the local path
 //! (`checkPathValidityForNewFolder`) when the folder is added; the remote
 //! page warns about folders already synchronized like
-//! `FolderWizardRemotePath::checkAndRaiseWarning`.
+//! `FolderWizardRemotePath::checkAndRaiseWarning`. The last page offers
+//! virtual files like `FolderWizardSelectiveSync` when
+//! `Theme::showVirtualFilesOption()` (suffix mode only with
+//! `showExperimentalOptions`, `docs/vfs-plan.md` D8).
 
 use rust_i18n::t;
 use serde_json::Value;
@@ -29,6 +32,7 @@ pub enum Out {
         local: String,
         remote: String,
         exclude: Vec<String>,
+        virtual_files: bool,
     },
     Close,
 }
@@ -45,6 +49,37 @@ pub struct FolderWizard {
     pub synced: Vec<String>,
     pub error: Option<String>,
     pub busy: bool,
+    /// The virtual files checkbox, when offered: `Some(experimental)`
+    /// (suffix mode is experimental, the Windows Cloud Files API is not).
+    pub vfs_offer: Option<bool>,
+    /// "Use virtual files instead of downloading content immediately".
+    pub use_virtual_files: bool,
+    /// The experimental feature question is open
+    /// (`Utility::askExperimentalVirtualFilesFeature`).
+    pub asking_experimental: bool,
+}
+
+/// `Utility::askExperimentalVirtualFilesFeature` for suffix mode
+/// (`guiutility.cpp:127-146`): `Some(true)` to enable, `Some(false)` for
+/// "Stay safe".
+pub fn experimental_question(ui: &mut egui::Ui) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.strong(t!("vfs_experimental_title"));
+        ui.label(t!(
+            "vfs_experimental_text",
+            suffix = nc_daemon::ui_event::APPLICATION_DOTVIRTUALFILE_SUFFIX
+        ));
+        ui.horizontal(|ui| {
+            if ui.button(t!("vfs_stay_safe")).clicked() {
+                answer = Some(false);
+            }
+            if ui.button(t!("vfs_experimental_button")).clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    answer
 }
 
 /// `FolderWizardRemotePath::checkAndRaiseWarning`: the folder, a parent or
@@ -69,7 +104,8 @@ pub fn remote_warning(selected: &str, synced: &[String]) -> Option<String> {
 }
 
 impl FolderWizard {
-    pub fn new(account: &str, synced: Vec<String>) -> Self {
+    /// `vfs_offer`: see [`FolderWizard::vfs_offer`].
+    pub fn new(account: &str, synced: Vec<String>, vfs_offer: Option<bool>) -> Self {
         let mut remote = Tree::new("/", Mode::Pick, Vec::<String>::new());
         remote.selected = Some(String::new());
         Self {
@@ -82,6 +118,10 @@ impl FolderWizard {
             synced,
             error: None,
             busy: false,
+            vfs_offer,
+            // checked by default only for the Windows Cloud Files API
+            use_virtual_files: vfs_offer == Some(false),
+            asking_experimental: false,
         }
     }
 
@@ -186,15 +226,45 @@ impl FolderWizard {
                 let tree = self
                     .selective
                     .get_or_insert_with(|| Tree::new(&root, Mode::Check, Vec::<String>::new()));
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(240.0)
-                        .show(ui, |ui| {
-                            for p in tree.ui(ui) {
-                                out.push(Out::ListRemote(p));
-                            }
-                        });
+                // the tree is disabled while virtual files are checked
+                ui.add_enabled_ui(!self.use_virtual_files, |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                for p in tree.ui(ui) {
+                                    out.push(Out::ListRemote(p));
+                                }
+                            });
+                    });
                 });
+                if let Some(experimental) = self.vfs_offer {
+                    let text = t!(
+                        "vfs_use_virtual_files",
+                        experimental = if experimental {
+                            t!("vfs_experimental")
+                        } else {
+                            "".into()
+                        }
+                    );
+                    if ui
+                        .checkbox(&mut self.use_virtual_files, text.trim_end())
+                        .clicked()
+                        && self.use_virtual_files
+                        && experimental
+                    {
+                        // virtualFilesCheckboxClicked
+                        self.asking_experimental = true;
+                    }
+                    if self.asking_experimental
+                        && let Some(enable) = experimental_question(ui)
+                    {
+                        self.asking_experimental = false;
+                        if !enable {
+                            self.use_virtual_files = false;
+                        }
+                    }
+                }
             }
         }
         if let Some(e) = &self.error {
@@ -247,19 +317,28 @@ impl FolderWizard {
                 }
                 Page::Selective => {
                     if ui
-                        .add_enabled(!self.busy, egui::Button::new(t!("wizard_done")))
+                        .add_enabled(
+                            !self.busy && !self.asking_experimental,
+                            egui::Button::new(t!("wizard_done")),
+                        )
                         .clicked()
                     {
                         self.busy = true;
                         self.error = None;
+                        // validatePage: no blacklist with virtual files
+                        let virtual_files = self.vfs_offer.is_some() && self.use_virtual_files;
                         out.push(Out::AddFolder {
                             local: self.local.trim().to_owned(),
                             remote: format!("/{}", self.selected()),
-                            exclude: self
-                                .selective
-                                .as_ref()
-                                .map(|t| t.blacklist.iter().cloned().collect())
-                                .unwrap_or_default(),
+                            exclude: if virtual_files {
+                                Vec::new()
+                            } else {
+                                self.selective
+                                    .as_ref()
+                                    .map(|t| t.blacklist.iter().cloned().collect())
+                                    .unwrap_or_default()
+                            },
+                            virtual_files,
                         });
                     }
                 }

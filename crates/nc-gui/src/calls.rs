@@ -43,11 +43,13 @@ pub enum Call {
 }
 
 /// The tree a listing is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {
     Wizard,
     FolderWizard,
     Selective,
+    /// The subfolders of a virtual files folder (its alias).
+    Availability(String),
 }
 
 #[derive(Default)]

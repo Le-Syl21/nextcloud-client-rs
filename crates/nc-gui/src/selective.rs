@@ -4,7 +4,9 @@
 //! The remote folder tree with tri-state checkboxes of the selective sync
 //! dialog and of the wizard's "Choose what to sync"
 //! (`SelectiveSyncWidget`), and the single-selection tree of the folder
-//! wizard's remote page (`FolderWizardRemotePath`).
+//! wizard's remote page (`FolderWizardRemotePath`), and the subfolders of
+//! a virtual files folder with their "Availability" menu (the folder
+//! tree of `AccountSettings`, `slotSubfolderContextMenuRequested`).
 //!
 //! Folders are loaded one level at a time with `list-remote`; the widget
 //! asks for a listing by returning its path from [`Tree::ui`], and gets it
@@ -35,6 +37,17 @@ pub enum Mode {
     Check,
     /// One selected folder (the folder wizard).
     Pick,
+    /// An "Availability" menu per folder (virtual files).
+    Availability,
+}
+
+/// A choice of an "Availability" menu (`slotSetSubFolderAvailability`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailabilityChoice {
+    /// The folder, relative to the tree's root, without slashes.
+    pub path: String,
+    /// "Make always available locally" (else "Free up local space").
+    pub always_local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +72,9 @@ pub struct Tree {
     /// The root's quota (bytes used, bytes available), when the server
     /// sent it.
     pub quota: Option<(i64, i64)>,
+    /// The "Availability" choices made since the last call (Availability
+    /// mode).
+    pub choices: Vec<AvailabilityChoice>,
 }
 
 /// Formats a byte count like upstream's `Utility::octetsToString`.
@@ -104,7 +120,13 @@ impl Tree {
             selected: None,
             mode,
             quota: None,
+            choices: Vec::new(),
         }
+    }
+
+    /// The path of a folder relative to the root, without slashes.
+    pub fn relative_path(&self, path: &str) -> String {
+        self.relative(path).trim_end_matches('/').to_owned()
     }
 
     /// The path of a folder relative to the root, with a trailing slash
@@ -277,7 +299,7 @@ impl Tree {
                     ui.label(t!("selective_loading"));
                 });
             }
-            Some(c) if c.is_empty() && self.mode == Mode::Check => {
+            Some(c) if c.is_empty() && self.mode != Mode::Pick => {
                 ui.label(t!("selective_empty"));
             }
             Some(children) => {
@@ -304,7 +326,7 @@ impl Tree {
         let Some(node) = self.nodes.get(path).cloned() else {
             return;
         };
-        let id = ui.make_persistent_id(("remote-tree", self.mode == Mode::Pick, path));
+        let id = ui.make_persistent_id(("remote-tree", self.mode as u8, path));
         let header =
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
         let mut size = human_size(node.size);
@@ -330,6 +352,26 @@ impl Tree {
                     if ui.selectable_label(selected, label).clicked() {
                         self.selected = Some(path.to_owned());
                     }
+                }
+                Mode::Availability => {
+                    ui.label(label);
+                    ui.menu_button(t!("vfs_availability"), |ui| {
+                        let rel = self.relative_path(path);
+                        if ui.button(t!("vfs_pin_action")).clicked() {
+                            self.choices.push(AvailabilityChoice {
+                                path: rel.clone(),
+                                always_local: true,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(t!("vfs_free_space_action")).clicked() {
+                            self.choices.push(AvailabilityChoice {
+                                path: rel,
+                                always_local: false,
+                            });
+                            ui.close();
+                        }
+                    });
                 }
             })
             .body(|ui| match &node.children {

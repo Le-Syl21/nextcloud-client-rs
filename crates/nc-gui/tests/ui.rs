@@ -46,6 +46,9 @@ fn snapshot(local: &str) -> Snapshot {
             unresolved_conflicts: false,
             watcher: true,
             progress: None,
+            virtual_files: false,
+            vfs_switch_pending: false,
+            availability: None,
         }],
     }
 }
@@ -224,6 +227,9 @@ fn window_pages_dialogs_theme_and_language() {
         egui::ThemePreference::Dark
     );
 
+    // virtual files (behind showExperimentalOptions for suffix mode)
+    vfs_entries(&mut h, &local);
+
     // French
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Language")
         .click();
@@ -237,4 +243,140 @@ fn window_pages_dialogs_theme_and_language() {
     h.run();
     h.get_by_label("Pause");
     h.get_by_label("Synchroniser");
+}
+
+/// The virtual files entries: the folder menu ("Enable virtual file
+/// support", "Availability", "Disable virtual file support"), the
+/// subfolder tree and the folder wizard's checkbox.
+fn vfs_entries(h: &mut Harness<'_, App>, local: &str) {
+    use nc_daemon::control::{PinStateArg, Request};
+    use nc_gui::app::Dialog;
+
+    let ctx = h.ctx.clone();
+    let sent = |h: &mut Harness<'_, App>| std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("alice@cloud…xample.org").click();
+    h.run();
+    // without the option, no entry
+    h.state_mut().settings = Some(serde_json::json!({
+        "ok": true, "showVirtualFilesOption": false, "bestAvailableVfsMode": "suffix",
+    }));
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Choose what to sync");
+    assert!(h.query_by_label_contains("virtual file support").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run();
+
+    h.state_mut().settings = Some(serde_json::json!({
+        "ok": true, "showVirtualFilesOption": true, "bestAvailableVfsMode": "suffix",
+    }));
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Enable virtual file support (experimental) …")
+        .click();
+    h.run();
+    h.get_by_label("Enable experimental feature?");
+    h.get_by_label("Stay safe").click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    sent(h);
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Enable virtual file support (experimental) …")
+        .click();
+    h.run();
+    h.get_by_label("Enable experimental placeholder mode")
+        .click();
+    h.run();
+    assert!(sent(h).contains(&Request::SetVirtualFiles {
+        folder: "1".into(),
+        enabled: true
+    }));
+
+    // the folder uses virtual files now
+    let mut folder = snapshot(local).folders.remove(0);
+    folder.virtual_files = true;
+    folder.availability = Some(nc_daemon::ui_event::Availability::Mixed);
+    h.state_mut()
+        .apply_event(&ctx, UiEvent::FolderStateChanged { folder });
+    h.run();
+    h.get_by_label("…").click();
+    h.run();
+    assert!(h.query_by_label("Choose what to sync").is_none());
+    h.get_by_label("Availability").click();
+    h.run();
+    h.get_by_label("Free up local space").click();
+    h.run();
+    assert!(sent(h).contains(&Request::SetPinState {
+        path: local.to_owned(),
+        state: PinStateArg::OnlineOnly
+    }));
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Disable virtual file support …").click();
+    h.run();
+    h.get_by_label("Disable virtual file support?");
+    h.get_by_label("Disable support").click();
+    h.run();
+    assert!(sent(h).contains(&Request::SetVirtualFiles {
+        folder: "1".into(),
+        enabled: false
+    }));
+
+    // the subfolders and their availability
+    h.get_by_label("Subfolders").click();
+    // the tree spins while it waits for the listing
+    h.run_steps(3);
+    assert!(sent(h).contains(&Request::ListRemote {
+        account: "0".into(),
+        path: String::new()
+    }));
+    h.state_mut().vfs_trees.get_mut("1").unwrap().loaded(
+        "",
+        &serde_json::json!({"ok": true, "entries": [{"path": "Photos", "size": 10}]}),
+    );
+    h.run();
+    h.get_by_label("Availability").click();
+    h.run();
+    h.get_by_label("Make always available locally").click();
+    h.run();
+    assert!(sent(h).contains(&Request::SetPinState {
+        path: format!("{}/Photos", local.trim_end_matches('/')),
+        state: PinStateArg::AlwaysLocal
+    }));
+
+    // the folder wizard's checkbox and its question
+    h.get_by_label("Add Folder Sync Connection").click();
+    h.run();
+    if let Some(Dialog::FolderWizard(w)) = &mut h.state_mut().dialog {
+        w.local = format!("{local}new");
+        w.page = nc_gui::folder_wizard::Page::Selective;
+    }
+    // the selective sync tree spins while it waits for the listing
+    h.run_steps(3);
+    h.get_by_label("Use virtual files instead of downloading content immediately (experimental)")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("Enable experimental feature?");
+    h.get_by_label("Enable experimental placeholder mode")
+        .click();
+    h.run_steps(3);
+    sent(h);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    let added = sent(h);
+    assert!(
+        added.iter().any(|r| matches!(
+            r,
+            Request::AddFolder {
+                virtual_files: true,
+                ..
+            }
+        )),
+        "{added:?}"
+    );
+    h.state_mut().dialog = None;
+    h.run();
+    h.get_by_label("General").click();
+    h.run();
 }

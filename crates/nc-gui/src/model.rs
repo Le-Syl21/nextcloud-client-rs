@@ -168,6 +168,9 @@ mod tests {
             unresolved_conflicts: false,
             watcher: true,
             progress: None,
+            virtual_files: false,
+            vfs_switch_pending: false,
+            availability: None,
         }
     }
 

@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use nc_daemon::control::{Request, Secret, TransferLimit};
+use nc_daemon::control::{PinStateArg, Request, Secret, TransferLimit};
 use nc_daemon::sync_result::SyncStatus;
 use nc_daemon::tray_status::{StateIcon, TooltipStyle, sync_state_icon};
-use nc_daemon::ui_event::{AccountSnapshot, FolderSnapshot, ProgressPhase, Snapshot, UiEvent};
+use nc_daemon::ui_event::{
+    AccountSnapshot, Availability, FolderSnapshot, ProgressPhase, Snapshot, UiEvent,
+};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,6 +79,8 @@ pub struct Confirm {
     pub title: String,
     pub text: String,
     pub button: String,
+    /// The reject button's text ("Cancel" when `None`).
+    pub cancel: Option<String>,
     pub request: Request,
 }
 
@@ -170,6 +174,10 @@ pub struct App {
     archive: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     /// An information line (debug archive written, …).
     pub info: Option<String>,
+    /// The subfolder trees of the virtual files folders, by alias.
+    pub vfs_trees: HashMap<String, Tree>,
+    /// The requests made without an engine ([`App::for_test`]).
+    pub sent: Vec<Request>,
 }
 
 impl App {
@@ -260,6 +268,8 @@ impl App {
             problems: HashMap::new(),
             archive: None,
             info: None,
+            vfs_trees: HashMap::new(),
+            sent: Vec::new(),
         }
     }
 
@@ -302,6 +312,8 @@ impl App {
     fn call(&mut self, call: Call, request: Request) {
         if let Some(engine) = &self.engine {
             self.calls.push(call, engine.request(request));
+        } else {
+            self.sent.push(request);
         }
     }
 
@@ -564,6 +576,11 @@ impl App {
                     self.wizard_out(out);
                 }
             }
+            Call::ListRemote(Owner::Availability(alias), path) => {
+                if let Some(t) = self.vfs_trees.get_mut(&alias) {
+                    t.loaded(&path, &v);
+                }
+            }
             Call::ListRemote(owner, path) => {
                 let tree = match (&mut self.dialog, owner) {
                     (Some(Dialog::Wizard(w)), Owner::Wizard) => w.tree.as_mut(),
@@ -729,6 +746,7 @@ impl App {
                         local_path: local,
                         remote_path: "/".to_owned(),
                         account: Some(account),
+                        virtual_files: false,
                     },
                 ),
                 wizard::Out::OpenUrl(u) => Self::open_url(&u),
@@ -778,12 +796,14 @@ impl App {
                     local,
                     remote,
                     exclude,
+                    virtual_files,
                 } => self.call(
                     Call::AddFolder(exclude),
                     Request::AddFolder {
                         local_path: local,
                         remote_path: remote,
                         account: Some(account.clone()),
+                        virtual_files,
                     },
                 ),
                 folder_wizard::Out::Close => self.dialog = None,
@@ -971,10 +991,13 @@ impl App {
         let icon = Self::folder_icon(f);
         ui.horizontal(|ui| {
             self.state_icon(ui, icon);
-            ui.strong(nc_daemon::tray_status::short_gui_local_path(
+            let name = ui.strong(nc_daemon::tray_status::short_gui_local_path(
                 &f.local_path,
                 &self.home,
             ));
+            if let Some(a) = f.availability {
+                name.on_hover_text(Self::availability_text(a));
+            }
             ui.weak(&f.remote_path);
             if full {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1017,6 +1040,8 @@ impl App {
         }
         if !full {
             ui.horizontal(|ui| self.folder_buttons(ui, f));
+        } else if f.virtual_files {
+            self.vfs_subfolders(ui, f);
         }
     }
 
@@ -1054,7 +1079,11 @@ impl App {
             self.dialog = Some(Dialog::Ignore(Box::new(IgnoreEditor::open(path, false))));
             ui.close();
         }
-        if ui.button(t!("folder_choose_what")).clicked() {
+        // folder->supportsSelectiveSync()
+        if !f.virtual_files
+            && !f.vfs_switch_pending
+            && ui.button(t!("folder_choose_what")).clicked()
+        {
             self.open_selective(f);
             ui.close();
         }
@@ -1087,12 +1116,146 @@ impl App {
                 title: t!("folder_remove_title").into_owned(),
                 text: t!("folder_remove_text", path = f.local_path).into_owned(),
                 button: t!("folder_remove_button").into_owned(),
+                cancel: None,
                 request: Request::RemoveFolder {
                     folder: f.alias.clone(),
                     force: false,
                 },
             });
             ui.close();
+        }
+        self.folder_vfs_menu(ui, f);
+    }
+
+    /// The virtual files offer of the folder wizard and the folder menu:
+    /// `Some(experimental)` when `Theme::showVirtualFilesOption()` and a
+    /// mode is available (`bestAvailableVfsMode() != Vfs::Off`).
+    fn vfs_offer(&self) -> Option<bool> {
+        let s = self.settings.as_ref()?;
+        let mode = s["bestAvailableVfsMode"].as_str().unwrap_or("off");
+        (s["showVirtualFilesOption"] == true && mode != "off").then_some(mode != "wincfapi")
+    }
+
+    /// The virtual files entries of the folder menu
+    /// (`accountsettings.cpp:815-845`).
+    fn folder_vfs_menu(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot) {
+        if f.virtual_files {
+            ui.menu_button(t!("vfs_availability"), |ui| {
+                // slotSetCurrentFolderAvailability
+                for (text, state) in [
+                    (t!("vfs_pin_action"), PinStateArg::AlwaysLocal),
+                    (t!("vfs_free_space_action"), PinStateArg::OnlineOnly),
+                ] {
+                    if ui.button(text).clicked() {
+                        self.request(Request::SetPinState {
+                            path: f.local_path.clone(),
+                            state,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button(t!("vfs_disable")).clicked() {
+                // slotDisableVfsCurrentFolder
+                self.confirm = Some(Confirm {
+                    title: t!("vfs_disable_title").into_owned(),
+                    text: t!("vfs_disable_text").into_owned(),
+                    button: t!("vfs_disable_button").into_owned(),
+                    cancel: None,
+                    request: Request::SetVirtualFiles {
+                        folder: f.alias.clone(),
+                        enabled: false,
+                    },
+                });
+                ui.close();
+            }
+        } else if let Some(experimental) = self.vfs_offer() {
+            // Suffix mode only with showExperimentalOptions, which
+            // showVirtualFilesOption already requires off Windows.
+            let label = t!(
+                "vfs_enable",
+                experimental = if experimental {
+                    t!("vfs_experimental")
+                } else {
+                    "".into()
+                }
+            );
+            if ui
+                .add_enabled(!f.vfs_switch_pending, egui::Button::new(label))
+                .clicked()
+            {
+                // slotEnableVfsCurrentFolder after askExperimentalVirtualFilesFeature
+                let request = Request::SetVirtualFiles {
+                    folder: f.alias.clone(),
+                    enabled: true,
+                };
+                if experimental {
+                    self.confirm = Some(Confirm {
+                        title: t!("vfs_experimental_title").into_owned(),
+                        text: t!(
+                            "vfs_experimental_text",
+                            suffix = nc_daemon::ui_event::APPLICATION_DOTVIRTUALFILE_SUFFIX
+                        )
+                        .into_owned(),
+                        button: t!("vfs_experimental_button").into_owned(),
+                        cancel: Some(t!("vfs_stay_safe").into_owned()),
+                        request,
+                    });
+                } else {
+                    self.request(request);
+                }
+                ui.close();
+            }
+        }
+    }
+
+    /// `Utility::vfsCurrentAvailabilityText(availability)`.
+    pub fn availability_text(a: Availability) -> String {
+        match a {
+            Availability::AlwaysLocal => t!("vfs_availability_always_local"),
+            Availability::AllHydrated => t!("vfs_availability_all_hydrated"),
+            Availability::Mixed => t!("vfs_availability_mixed"),
+            Availability::AllDehydrated | Availability::OnlineOnly => {
+                t!("vfs_availability_online_only")
+            }
+        }
+        .into_owned()
+    }
+
+    /// The subfolders of a virtual files folder with their "Availability"
+    /// menu (the folder tree of `AccountSettings`,
+    /// `slotSubfolderContextMenuRequested`).
+    fn vfs_subfolders(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot) {
+        let mut wanted = Vec::new();
+        let mut choices = Vec::new();
+        egui::CollapsingHeader::new(t!("vfs_subfolders"))
+            .id_salt(("vfs-subfolders", &f.alias))
+            .show(ui, |ui| {
+                let tree = self
+                    .vfs_trees
+                    .entry(f.alias.clone())
+                    .or_insert_with(|| Tree::new(&f.remote_path, Mode::Availability, Vec::new()));
+                wanted = tree.ui(ui);
+                choices = std::mem::take(&mut tree.choices);
+            });
+        for p in wanted {
+            self.call(
+                Call::ListRemote(Owner::Availability(f.alias.clone()), p.clone()),
+                Request::ListRemote {
+                    account: f.account.clone(),
+                    path: p,
+                },
+            );
+        }
+        for c in choices {
+            // slotSetSubFolderAvailability
+            let path = format!("{}/{}", f.local_path.trim_end_matches('/'), c.path);
+            let state = if c.always_local {
+                PinStateArg::AlwaysLocal
+            } else {
+                PinStateArg::OnlineOnly
+            };
+            self.request(Request::SetPinState { path, state });
         }
     }
 
@@ -1218,8 +1381,9 @@ impl App {
             .clicked()
         {
             let synced = folders.iter().map(|f| f.remote_path.clone()).collect();
+            let vfs_offer = self.vfs_offer();
             self.dialog = Some(Dialog::FolderWizard(Box::new(FolderWizard::new(
-                id, synced,
+                id, synced, vfs_offer,
             ))));
         }
 
@@ -1256,6 +1420,7 @@ impl App {
                         title: t!("account_log_out").into_owned(),
                         text: t!("account_log_out_attached").into_owned(),
                         button: t!("account_log_out").into_owned(),
+                        cancel: None,
                         request: Request::SignOut {
                             account: id.to_owned(),
                         },
@@ -1271,6 +1436,7 @@ impl App {
                     title: t!("account_remove_title").into_owned(),
                     text: t!("account_remove_text", account = account.display_name).into_owned(),
                     button: t!("account_remove_button").into_owned(),
+                    cancel: None,
                     request: Request::RemoveAccount {
                         account: id.to_owned(),
                         force: true,
@@ -1724,7 +1890,11 @@ impl App {
             ui.label(&c.text);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(t!("wizard_cancel")).clicked() {
+                let cancel = c
+                    .cancel
+                    .clone()
+                    .unwrap_or_else(|| t!("wizard_cancel").into());
+                if ui.button(cancel).clicked() {
                     answer = Some(false);
                 }
                 if ui.button(&c.button).clicked() {
