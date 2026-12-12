@@ -464,8 +464,9 @@ mod tests {
         assert!(!c.move_to_trash());
         assert!(!c.stop_syncing_existing_folders_over_limit());
         assert!(!c.show_experimental_options());
-        // Suffix is the best mode here: hidden without the experimental options.
-        assert!(!c.show_virtual_files_option());
+        // Off Windows suffix is the best mode: hidden without the
+        // experimental options. On Windows cfapi is, and it is shown.
+        assert_eq!(c.show_virtual_files_option(), cfg!(windows));
         let s = Settings::parse("[General]\nshowExperimentalOptions=true\n").unwrap();
         assert!(ConfigFile::new(&s).show_virtual_files_option());
     }

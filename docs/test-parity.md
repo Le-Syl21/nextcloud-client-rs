@@ -17,9 +17,8 @@ a `_data` function is counted with its test function, whose data rows all
 run inside the one Rust test. Tests marked *derived* or *rust_only* are
 additions without an upstream counterpart.
 
-Not counted here: test files of later phases not ported yet, GUI tests, the
-Windows virtual files test file (`testsynccfapi.cpp`, `docs/vfs-plan.md`
-V4) and the end-to-end encryption test files (out of scope).
+Not counted here: test files of later phases not ported yet, GUI tests and
+the end-to-end encryption test files (out of scope).
 
 ## Summary
 
@@ -40,6 +39,7 @@ V4) and the end-to-end encryption test files (out of scope).
 | test/testsyncengine.cpp | 57 | 55 | 0 | 2 |
 | test/testsyncmove.cpp | 30 | 29 | 0 | 1 |
 | test/testsyncvirtualfiles.cpp | 33 | 32 | 0 | 1 |
+| test/testsynccfapi.cpp (Windows) | 34 | 13 | 19 | 2 |
 | test/testsyncconflict.cpp | 15 | 14 | 0 | 1 |
 | test/testremotediscovery.cpp | 7 | 6 | 0 | 1 |
 | test/testsyncdelete.cpp | 3 | 2 | 0 | 1 |
@@ -397,7 +397,7 @@ bulk upload tests run with the opt-in; `FakePutMultiFileReply` and
 | moveFileToDifferentFolderOnBothSides | move_file_to_different_folder_on_both_sides | ported (idem) |
 | testRenameParallelism | test_rename_parallelism | ported |
 | testRenameParallelismWithBlacklist | test_rename_parallelism_with_blacklist | ported |
-| testMovedWithError (+_data) | test_moved_with_error | adapted (rows `Vfs::Off` and `Vfs::WithSuffix`; the Windows-only `WindowsCfApi` row comes with the cfapi plugin, `docs/vfs-plan.md` V4; skipped on macOS like upstream) |
+| testMovedWithError (+_data) | test_moved_with_error | ported (rows `Vfs::Off`, `Vfs::WithSuffix` and, on Windows, `Vfs::WindowsCfApi`; skipped on macOS like upstream) |
 | testRenameDeepHierarchy | test_rename_deep_hierarchy | ported |
 | testRenameSameFileInMultiplePaths | test_rename_same_file_in_multiple_paths | ported |
 | testBlockRenameTopFolderFromGroupFolder | test_block_rename_top_folder_from_group_folder | ported |
@@ -452,6 +452,51 @@ port runs on every OS.
 | testServer_subFolderCaseClash_createConflictOnMove | test_server_sub_folder_case_clash_create_conflict_on_move | ported |
 | testDataFingerPrint | test_data_finger_print | ported |
 | testLockFile_lockedFileReadOnly_afterSync | test_lock_file_locked_file_read_only_after_sync | ported |
+
+## test/testsynccfapi.cpp → `crates/nc-testutils/tests/testsynccfapi.rs`
+
+Windows only, on the real Cloud Files API (run in the Windows VM). Upstream
+ends twelve tests at a `QEXPECT_FAIL(..., Abort)` ("folders on-demand
+breaks existing tests"): the ports assert that the check after it fails,
+then stop like upstream.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | — | n/a (logger / QStandardPaths setup) |
+| testVirtualFileLifecycle (+_data) | test_virtual_file_lifecycle | ported (both rows; up to the expected failure) |
+| testReplaceFileByIdenticalFile | test_replace_file_by_identical_file | ported |
+| testReplaceOnlineOnlyFile | test_replace_online_only_file | ported |
+| testVirtualFileConflict | test_virtual_file_conflict | ported (up to the expected failure) |
+| testStaleVirtualDirectoryWithoutDatabaseEntry | — | pending |
+| testOnlineOnlyVirtualDirectoryRename | — | pending |
+| testWithNormalSync | test_with_normal_sync | ported |
+| testVirtualFileDownload | test_virtual_file_download | ported (up to the expected failure) |
+| testVirtualFileDownloadResume | test_virtual_file_download_resume | ported (up to the expected failure) |
+| testNewFilesNotVirtual | test_new_files_not_virtual | ported (up to the expected failure) |
+| testDownloadRecursive | test_download_recursive | ported (up to the expected failure) |
+| testRenameVirtual | — | pending |
+| testSyncDehydration | — | pending |
+| testNewVirtuals | — | pending |
+| testAvailability | test_availability | ported (up to the expected failure) |
+| testPinStateLocals | — | pending |
+| testEmptyFolderInOnlineOnlyRoot | — | pending |
+| testIncompatiblePins | — | pending |
+| testOpeningOnlineFileTriggersDownload (+_data) | test_opening_online_file_triggers_download | ported (the rows only differ after the expected failure) |
+| testDataFingerPrint | — | pending |
+| testLockFile_lockedFileReadOnly_afterSync | test_lock_file_locked_file_read_only_after_sync | ported (up to the expected failure) |
+| testLinkFileDownload | — | pending |
+| testFolderDoesNotUpdatePlaceholderMetadata | — | pending |
+| testRemoteTypeChangeExistingLocalMustGetRemoved | — | pending |
+| testDetectSpuriousNotification | — | pending |
+| renameOnBothSides | — | pending |
+| createFolderAndFiles | create_folder_and_files | ported (up to the expected failure; `FakeFolder::current_local_state` now skips a file it cannot read, like upstream's `fromDisk`) |
+| testSyncFolderNewDeleteConflictExpectDeletion | — | n/a (`QSKIP` upstream) |
+| syncFoldersOnDemand | — | pending |
+| syncFoldersOnDemandFromSubFolder | — | pending |
+| switchVfsOffWithOnDemandFolder | — | pending |
+| moveItemsFromClientShouldBeMoveOnServer | — | pending |
+| testServer_caseClash_createConflict | — | pending |
+| — | rust_only_hydration_on_open | rust_only: another process opens a virtual file; the hydration goes through `FETCH_DATA`, the GET of the hydration thread and `finalizeHydrationJob`, the journal then has a plain file and the next sync is empty |
 
 ## test/testsyncconflict.cpp → `crates/nc-testutils/tests/testsyncconflict.rs`
 

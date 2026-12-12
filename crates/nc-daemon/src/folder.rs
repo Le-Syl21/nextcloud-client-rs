@@ -30,7 +30,7 @@ use nc_journal::journal::{SelectiveSyncListType, SyncJournalDb, SyncJournalFileR
 use nc_sync::discovery::LocalDiscoveryStyle;
 use nc_sync::sync_file_status::{SyncFileStatus, SyncFileStatusTag};
 use nc_sync::touched_files::TouchedFiles;
-use nc_sync::vfs::{PinState, Vfs, VfsMode, VfsSetupParams};
+use nc_sync::vfs::{HydrationSignal, PinState, Vfs, VfsMode, VfsSetupParams};
 use nc_sync::{
     AnotherSyncNeeded, EngineAbortHandle, ErrorCategory, Instruction, LocalDiscoveryTracker,
     LockOwnerType, LockStatus, ProgressInfo, Status as ItemStatus, SyncEngine, SyncFileItemPtr,
@@ -344,7 +344,11 @@ impl Folder {
     /// `startVfs()` (`folder.cpp:571-617`).
     fn start_vfs(&mut self) {
         debug_assert_eq!(self.vfs.mode(), self.definition.virtual_files_mode);
-        // Vfs::checkAvailability only refuses cfapi folders (V3).
+        if let Err(e) = nc_sync::vfs::check_availability(self.path(), self.vfs.mode()) {
+            self.sync_result.append_error_string(&e);
+            self.sync_result.set_status(SyncStatus::SetupError);
+            return;
+        }
         let vfs_params = VfsSetupParams {
             filesystem_path: self.path().to_owned(),
             // sidebarDisplayName() and the navigation pane CLSID are for the
@@ -358,9 +362,43 @@ impl Folder {
             provider_version: env!("CARGO_PKG_VERSION").to_owned(),
             ..VfsSetupParams::default()
         };
-        // The hydration signals (beginHydrating, doneHydrating,
-        // failureHydrating) and the SyncFileStatusTracker connection only
-        // matter to the cfapi plugin (V4): suffix never emits nor reads them.
+        // beginHydrating -> slotHydrationStarts does nothing upstream (its
+        // body is commented out). The signals come from other threads: they
+        // reach the folder as events, through a channel drained on the
+        // folder's event loop. Only cfapi emits them.
+        if self.vfs.mode() == VfsMode::WindowsCfApi {
+            let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel();
+            self.vfs
+                .set_hydration_listener(Some(std::sync::Arc::new(move |signal| {
+                    let _ = signal_tx.send(signal);
+                })));
+            let tx = self.tx.clone();
+            let id = self.id;
+            tokio::task::spawn_local(async move {
+                while let Some(signal) = signal_rx.recv().await {
+                    let event = match signal {
+                        HydrationSignal::Begin => continue,
+                        HydrationSignal::Done => FolderEvent::HydrationDone,
+                        HydrationSignal::Failure {
+                            error_code,
+                            status_code,
+                            error_string,
+                            folder_path,
+                        } => FolderEvent::HydrationFailed {
+                            error_code,
+                            status_code,
+                            error_string,
+                            file_name: folder_path,
+                        },
+                    };
+                    if tx.send(Event::Folder(id, event)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        // The SyncFileStatusTracker connection only matters to the cfapi
+        // plugin, whose fileStatusChanged does nothing either.
         self.vfs.start(vfs_params);
 
         // Immediately mark the sqlite temporaries as excluded. They get recreated
@@ -738,7 +776,30 @@ impl Folder {
 
     /// `isSyncRunning()`.
     pub fn is_sync_running(&self) -> bool {
-        self.engine.is_none()
+        self.engine.is_none() || self.vfs.is_hydrating()
+    }
+
+    /// `slotHydrationDone()`: update the UI and reschedule normal syncs if
+    /// necessary.
+    pub fn slot_hydration_done(&mut self) -> Vec<FolderAction> {
+        self.sync_result.set_status(SyncStatus::Success);
+        vec![FolderAction::SyncFinished, FolderAction::SyncStateChange]
+    }
+
+    /// `slotHydrationFailed(errorCode, statusCode, errorString, fileName)`.
+    /// The `VfsDownloadErrorDialog` is the UI's sync error event.
+    pub fn slot_hydration_failed(
+        &mut self,
+        error_code: i32,
+        status_code: i32,
+        error_string: &str,
+        file_name: &str,
+    ) -> Vec<FolderAction> {
+        self.sync_result.set_status(SyncStatus::Error);
+        let details = hydration_error_details(error_code, status_code, error_string);
+        log::warn!(target: LOG, "{file_name}: {details}");
+        self.sync_result.append_error_string(&details);
+        Vec::new()
     }
 
     /// `syncPaused()`.
@@ -1968,4 +2029,11 @@ pub fn prepare_target_path(path: &str) -> String {
     } else {
         format!("/{p}")
     }
+}
+
+/// The `errorMessageDetails` of `Folder::slotHydrationFailed`.
+pub fn hydration_error_details(error_code: i32, status_code: i32, error_string: &str) -> String {
+    format!(
+        "Virtual file download failed with code \"{error_code}\", status \"{status_code}\" and error message \"{error_string}\""
+    )
 }

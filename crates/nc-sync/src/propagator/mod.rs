@@ -29,6 +29,7 @@
 
 pub mod bandwidth;
 mod bulk;
+mod bulk_download;
 mod download;
 pub use bandwidth::{BandwidthManager, NetworkLimits};
 pub use download::{
@@ -353,6 +354,8 @@ enum NodeKind {
     Directory(DirectoryJob),
     /// `BulkPropagatorJob`.
     Bulk(bulk::BulkJob),
+    /// `BulkPropagatorDownloadJob`: its files to download.
+    BulkDownload(Vec<SyncFileItemPtr>),
 }
 
 struct Node {
@@ -1477,9 +1480,23 @@ impl Propagator {
             }
             *removed_directory = format!("{file}/");
         } else {
-            let top = directories.last().expect("root").1;
-            let sub = self.directory(top).sub_jobs;
-            self.composite_mut(sub).tasks_to_do.push_back(item.clone());
+            let (is_download, is_virtual_file, is_encrypted) = {
+                let i = item.borrow();
+                (
+                    i.direction == crate::item::Direction::Down
+                        && matches!(i.instruction, Instruction::New | Instruction::Sync),
+                    i.item_type == ItemType::VirtualFile,
+                    i.is_encrypted(),
+                )
+            };
+            let is_vfs_cf_api = self.shared.options.vfs.mode() == crate::vfs::VfsMode::WindowsCfApi;
+            if is_download && is_virtual_file && is_vfs_cf_api && !is_encrypted {
+                self.add_bulk_propagate_download_item(item, directories);
+            } else {
+                let top = directories.last().expect("root").1;
+                let sub = self.directory(top).sub_jobs;
+                self.composite_mut(sub).tasks_to_do.push_back(item.clone());
+            }
         }
         if instruction == Instruction::Conflict {
             // This might be a file or a directory on the local side. If it's a
@@ -1655,7 +1672,7 @@ impl Propagator {
                 }
                 Parallelism::FullParallelism
             }
-            NodeKind::Bulk(_) => Parallelism::FullParallelism,
+            NodeKind::Bulk(_) | NodeKind::BulkDownload(_) => Parallelism::FullParallelism,
             NodeKind::Directory(d) => {
                 if d.root.is_some() {
                     // the root directory parallelism isn't important
@@ -1680,6 +1697,7 @@ impl Propagator {
             NodeKind::Item(_) => self.item_schedule_self_or_child(id),
             NodeKind::Composite(_) => self.composite_schedule_self_or_child(id),
             NodeKind::Bulk(_) => self.bulk_schedule_self_or_child(id),
+            NodeKind::BulkDownload(_) => self.bulk_download_schedule_self_or_child(id),
             NodeKind::Directory(d) => {
                 if d.root.is_some() {
                     self.root_schedule_self_or_child(id)

@@ -198,19 +198,7 @@ fn html_escaped(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// `Account::displayName()`: `user@host`, with the port unless 80 or 443.
-pub fn display_name(user: &str, url: &ServerUrl) -> String {
-    let mut name = format!("{user}@{}", url.host);
-    if let Some((_, port)) = url.authority.rsplit_once(':')
-        && let Ok(port) = port.parse::<u16>()
-        && port > 0
-        && port != 80
-        && port != 443
-    {
-        name.push_str(&format!(":{port}"));
-    }
-    name
-}
+pub use nc_dav::account::display_name;
 
 /// The host of a configured account URL (lower case, like `QUrl::host()`).
 fn host_of(url: &str) -> String {

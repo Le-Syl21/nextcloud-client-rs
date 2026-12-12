@@ -177,12 +177,16 @@ fn from_disk_into(dir: &Path, template: &mut FileInfo) {
             );
             from_disk_into(&entry.path(), sub);
         } else {
+            // A failed open or read leaves the content empty, like
+            // upstream's `QFile::read` after a failed `open` (a dehydrated
+            // cloud placeholder cannot be read by the provider's process).
             let mut first = Vec::with_capacity(1);
-            File::open(entry.path())
-                .unwrap()
-                .take(1)
-                .read_to_end(&mut first)
-                .unwrap();
+            match File::open(entry.path()) {
+                Ok(f) => {
+                    let _ = f.take(1).read_to_end(&mut first);
+                }
+                Err(_) => eprintln!("error while opening the file {:?}", entry.path()),
+            }
             let Some(&content_char) = first.first() else {
                 eprintln!("Empty file at: {:?}", entry.path());
                 continue;

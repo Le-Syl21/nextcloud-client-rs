@@ -1257,10 +1257,11 @@ fn test_moved_with_error() {
     if cfg!(target_os = "macos") {
         return;
     }
-    // _data rows "Vfs::Off" and "Vfs::WithSuffix"; the Windows-only
-    // "Vfs::WindowsCfApi" row comes with the cfapi plugin (V4).
     moved_with_error(VfsMode::Off);
     moved_with_error(VfsMode::WithSuffix);
+    if cfg!(windows) && nc_sync::vfs::is_vfs_plugin_available(VfsMode::WindowsCfApi) {
+        moved_with_error(VfsMode::WindowsCfApi);
+    }
 }
 
 const SHA1_511: &str = "<oc:checksums><checksum>SHA1:22596363b3de40b06f981fb85d82312e8c0ed511</checksum></oc:checksums>";

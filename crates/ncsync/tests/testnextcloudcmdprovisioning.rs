@@ -420,8 +420,11 @@ fn rust_only_provisioning_virtual_files_folder() {
     let cfg = std::fs::read_to_string(conf_dir.join("ncsyncd.cfg")).unwrap();
     // definition.virtualFilesMode = bestAvailableVfsMode(), saved in
     // FoldersWithPlaceholders; cfg.setVfsEnabled(true).
+    let mode = if cfg!(windows) { "wincfapi" } else { "suffix" };
     assert!(
-        cfg.contains("0\\FoldersWithPlaceholders\\0\\virtualFilesMode=suffix"),
+        cfg.contains(&format!(
+            "0\\FoldersWithPlaceholders\\0\\virtualFilesMode={mode}"
+        )),
         "{cfg}"
     );
     assert!(cfg.contains("isVfsEnabled=true"), "{cfg}");

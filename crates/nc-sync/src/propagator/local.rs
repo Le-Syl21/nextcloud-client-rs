@@ -122,10 +122,36 @@ pub(super) fn local_remove(ctx: &JobCtx, trash: &[String]) -> Outcome {
             format!("Could not remove {filename} because of a local file name clash"),
         );
     }
-    // Moving to the trash is only feasible with the Windows cfapi VFS
-    // (`moveToTrashIsFeasible`, propagatorjobs.cpp:160-163): it comes with
-    // that plugin (docs/vfs-plan.md V4).
+    let move_to_trash = ctx.shared.options.move_files_to_trash
+        || ctx.item.borrow().wants_specific_actions
+            == crate::item::SynchronizationOptions::MoveToClientTrashBin;
+    let mut move_to_trash_is_feasible =
+        ctx.shared.options.vfs.mode() == crate::vfs::VfsMode::WindowsCfApi;
     if is_dir {
+        if filesystem::is_folder_read_only(&filename) {
+            move_to_trash_is_feasible = false;
+        }
+    } else if !filesystem::is_writable(&filename) {
+        move_to_trash_is_feasible = false;
+    }
+    if move_to_trash && move_to_trash_is_feasible {
+        if filesystem::file_exists(&filename) {
+            let _parent = FilePermissionsRestore::new(
+                &filesystem::parent_dir(&filename),
+                FolderPermissions::ReadWrite,
+            );
+            // `FileSystem::moveToTrash`
+            if let Err(e) = trash::delete(&filename) {
+                log::warn!(target: "nextcloud.sync.propagator.localremove", "move to trash failed {filename} {e}");
+                return generic(
+                    Status::NormalError,
+                    "Temporary error when removing local item removed from server.",
+                );
+            }
+        } else {
+            log::warn!(target: "nextcloud.sync.propagator.localremove", "move to trash failed {filename} was already deleted");
+        }
+    } else if is_dir {
         if filesystem::file_exists(&filename) && !remove_recursively(ctx, &file, trash) {
             return generic(
                 Status::NormalError,

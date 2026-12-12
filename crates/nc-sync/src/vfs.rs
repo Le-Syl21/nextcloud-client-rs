@@ -14,9 +14,9 @@
 //! `Folder` from the details of how a particular VFS solution works. The
 //! engine reaches it through [`crate::SyncOptions::vfs`].
 //!
-//! The plugins are [`VfsOff`] and [`VfsSuffix`] (`docs/vfs-plan.md`,
-//! phases V0 and V1); the cfapi plugin (on top of `nc_platform::cfapi`)
-//! comes with V4.
+//! The plugins are [`VfsOff`], [`VfsSuffix`] (`docs/vfs-plan.md`, phases
+//! V0 and V1) and, on Windows, `VfsCfApi` (on top of `nc_platform::cfapi`,
+//! V4).
 
 use std::cell::RefCell;
 use std::fmt;
@@ -30,7 +30,12 @@ use crate::filesystem::FileStat;
 use crate::item::{SyncFileItem, SyncFileItemPtr};
 use crate::sync_file_status::SyncFileStatus;
 
+#[cfg(windows)]
+pub mod cfapi;
 pub mod suffix;
+
+#[cfg(windows)]
+pub use cfapi::VfsCfApi;
 
 pub use suffix::{APPLICATION_DOTVIRTUALFILE_SUFFIX, VfsSuffix};
 
@@ -175,6 +180,28 @@ pub enum StatData<'a> {
     FindData(&'a mut nc_platform::windows::FindData),
 }
 
+/// The `beginHydrating` / `doneHydrating` / `failureHydrating` signals of
+/// `OCC::Vfs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HydrationSignal {
+    /// `beginHydrating()`: the first hydration of a batch started.
+    Begin,
+    /// `doneHydrating()`: no hydration is left.
+    Done,
+    /// `failureHydrating(errorCode, statusCode, errorString, folderRelativePath)`.
+    Failure {
+        error_code: i32,
+        status_code: i32,
+        error_string: String,
+        folder_path: String,
+    },
+}
+
+/// Who receives the [`HydrationSignal`]s. They are emitted from the
+/// threads of the Cloud Files callbacks and of the hydration, so the
+/// listener forwards them (to the folder's event loop).
+pub type HydrationListener = Arc<dyn Fn(HydrationSignal) + Send + Sync>;
+
 /// `OCC::Vfs`: how to deal with virtual/placeholder files.
 ///
 /// Upstream's `start()` stores the parameters in the base class and calls
@@ -183,8 +210,8 @@ pub enum StatData<'a> {
 /// db-backed pin state helpers of the base class are the free functions
 /// [`set_pin_state_in_db`], [`pin_state_in_db`] and [`availability_in_db`].
 ///
-/// The `beginHydrating` / `doneHydrating` / `failureHydrating` signals come
-/// with the plugins that hydrate (V1, V4).
+/// The `beginHydrating` / `doneHydrating` / `failureHydrating` signals go
+/// to the listener of [`Vfs::set_hydration_listener`].
 pub trait Vfs: fmt::Debug {
     /// `mode()`.
     fn mode(&self) -> VfsMode;
@@ -214,6 +241,11 @@ pub trait Vfs: fmt::Debug {
 
     /// `isHydrating()`: a download of a file's data is currently ongoing.
     fn is_hydrating(&self) -> bool;
+
+    /// Connects the `beginHydrating` / `doneHydrating` /
+    /// `failureHydrating` signals. Only the plugins that hydrate by
+    /// themselves emit them.
+    fn set_hydration_listener(&self, _listener: Option<HydrationListener>) {}
 
     /// `updateMetadata(syncItem, filePath, replacesFile)`: update the
     /// placeholder metadata during discovery.
@@ -460,12 +492,24 @@ impl Vfs for VfsOff {
     fn file_status_changed(&self, _system_file_name: &str, _file_status: SyncFileStatus) {}
 }
 
+/// `Vfs::checkAvailability(path, mode)`: whether a folder can use `mode`.
+/// Only cfapi has conditions (Windows).
+pub fn check_availability(path: &str, mode: VfsMode) -> Result<(), String> {
+    #[cfg(windows)]
+    if mode == VfsMode::WindowsCfApi {
+        return nc_platform::cfapi::check_availability(path);
+    }
+    let _ = (path, mode);
+    Ok(())
+}
+
 /// `isVfsPluginAvailable(mode)`. Upstream loads the Qt plugin to find out;
 /// here the plugins are compiled in: `off` and `suffix` (built on every OS
-/// upstream, no CMake condition). cfapi comes with V4; xattr is out of
-/// scope (`docs/vfs-plan.md` §2.5).
+/// upstream, no CMake condition) and `cfapi` (Windows only, like
+/// upstream's CMake). xattr is out of scope (`docs/vfs-plan.md` §2.5).
 pub fn is_vfs_plugin_available(mode: VfsMode) -> bool {
     matches!(mode, VfsMode::Off | VfsMode::WithSuffix)
+        || (cfg!(windows) && mode == VfsMode::WindowsCfApi)
 }
 
 /// `bestAvailableVfsMode()`: cfapi, then suffix, then xattr, then off.
@@ -489,6 +533,8 @@ pub fn create_vfs_from_plugin(mode: VfsMode) -> Option<std::rc::Rc<dyn Vfs>> {
     match mode {
         VfsMode::Off => Some(std::rc::Rc::new(VfsOff::new())),
         VfsMode::WithSuffix => Some(std::rc::Rc::new(VfsSuffix::new())),
+        #[cfg(windows)]
+        VfsMode::WindowsCfApi => Some(std::rc::Rc::new(VfsCfApi::new())),
         _ => {
             log::error!(target: "plugins", "Could not load plugin: not existent or bad metadata {}", mode.as_str());
             None
@@ -507,12 +553,20 @@ mod tests {
         }
         assert_eq!(VfsMode::XAttr.as_str(), "xattr");
         assert_eq!(VfsMode::from_mode_string("xattr"), None);
-        assert_eq!(best_available_vfs_mode(), VfsMode::WithSuffix);
         assert_eq!(
             create_vfs_from_plugin(VfsMode::WithSuffix).map(|v| v.mode()),
             Some(VfsMode::WithSuffix)
         );
-        assert!(create_vfs_from_plugin(VfsMode::WindowsCfApi).is_none());
+        if cfg!(windows) {
+            assert_eq!(best_available_vfs_mode(), VfsMode::WindowsCfApi);
+            assert_eq!(
+                create_vfs_from_plugin(VfsMode::WindowsCfApi).map(|v| v.mode()),
+                Some(VfsMode::WindowsCfApi)
+            );
+        } else {
+            assert_eq!(best_available_vfs_mode(), VfsMode::WithSuffix);
+            assert!(create_vfs_from_plugin(VfsMode::WindowsCfApi).is_none());
+        }
         assert!(create_vfs_from_plugin(VfsMode::XAttr).is_none());
     }
 

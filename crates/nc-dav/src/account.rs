@@ -542,6 +542,12 @@ impl Account {
         }
     }
 
+    /// `displayName()` (`account.cpp:181-195`): `user@host[:port]` of the
+    /// credentials' user.
+    pub fn display_name(&self) -> String {
+        display_name(&self.credentials().user, self.url())
+    }
+
     /// `davUser()`: the explicit DAV user, else the credentials' user.
     pub fn dav_user(&self) -> String {
         let s = self.state();
@@ -963,6 +969,20 @@ impl Account {
         }
         response
     }
+}
+
+/// `Account::displayName()`: `user@host`, with the port unless 80 or 443.
+pub fn display_name(user: &str, url: &ServerUrl) -> String {
+    let mut name = format!("{user}@{}", url.host);
+    if let Some((_, port)) = url.authority.rsplit_once(':')
+        && let Ok(port) = port.parse::<u16>()
+        && port > 0
+        && port != 80
+        && port != 443
+    {
+        name.push_str(&format!(":{port}"));
+    }
+    name
 }
 
 #[cfg(test)]

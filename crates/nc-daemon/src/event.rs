@@ -114,6 +114,15 @@ pub enum FolderEvent {
     AllFilesDeletedRestore,
     /// `SyncEngine::finished(success)`: the engine comes back to the folder.
     EngineFinished(Box<SyncEngine>, bool),
+    /// `Vfs::doneHydrating()`.
+    HydrationDone,
+    /// `Vfs::failureHydrating(errorCode, statusCode, errorString, fileName)`.
+    HydrationFailed {
+        error_code: i32,
+        status_code: i32,
+        error_string: String,
+        file_name: String,
+    },
 }
 
 /// The end of a `setLockFileState` request made by a folder.

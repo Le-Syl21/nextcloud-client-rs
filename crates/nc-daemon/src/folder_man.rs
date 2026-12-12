@@ -1904,6 +1904,13 @@ impl FolderMan {
             }
             FolderEvent::AllFilesDeletedRestore => f.all_files_deleted_restore(),
             FolderEvent::EngineFinished(engine, success) => f.engine_finished(*engine, success),
+            FolderEvent::HydrationDone => f.slot_hydration_done(),
+            FolderEvent::HydrationFailed {
+                error_code,
+                status_code,
+                error_string,
+                file_name,
+            } => f.slot_hydration_failed(error_code, status_code, &error_string, &file_name),
         };
         if let Some(ui) = ui {
             self.emit(|| ui.resolve());
@@ -1943,6 +1950,20 @@ impl FolderMan {
                 path: path.clone(),
             },
             FolderEvent::AllFilesDeletedRestore => UiEvent::AllFilesDeletedRestored { folder },
+            // `VfsDownloadErrorDialog`: the UI shows it as a sync error.
+            FolderEvent::HydrationFailed {
+                error_code,
+                status_code,
+                error_string,
+                file_name,
+            } => UiEvent::SyncError {
+                folder,
+                message: format!(
+                    "{file_name}: {}",
+                    crate::folder::hydration_error_details(*error_code, *status_code, error_string)
+                ),
+                category: "VirtualFileDownload".to_owned(),
+            },
             _ => return None,
         })))
     }

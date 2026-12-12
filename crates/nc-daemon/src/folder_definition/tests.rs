@@ -80,13 +80,17 @@ fn derived_load_fixture_folders() {
         virtual_files_mode: VfsMode::WindowsCfApi,
         ..vfs.definition.clone()
     };
-    assert!(matches!(
-        cfapi.check_supported(),
-        Err(FolderError::VirtualFilesNotSupported {
-            mode: "wincfapi",
-            ..
-        })
-    ));
+    if cfg!(windows) {
+        assert!(cfapi.check_supported().is_ok());
+    } else {
+        assert!(matches!(
+            cfapi.check_supported(),
+            Err(FolderError::VirtualFilesNotSupported {
+                mode: "wincfapi",
+                ..
+            })
+        ));
+    }
 }
 
 #[test]
