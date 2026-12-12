@@ -42,6 +42,8 @@ use crate::timer::{Timer, single_shot};
 use crate::ui_event::{
     AccountSnapshot, CompletedItem, FolderSnapshot, ProgressSummary, UI_EVENT_CAPACITY, UiEvent,
 };
+use nc_journal::journal::SelectiveSyncListType;
+use nc_sync::vfs::PinState;
 
 const LOG: &str = "nextcloud.gui.folder.manager";
 
@@ -69,14 +71,16 @@ impl Default for FolderManSettings {
 /// Where folder definitions are saved (`Folder::saveToSettings`,
 /// `removeFromSettings`).
 pub trait FolderSettingsStore {
-    /// Saves the definition in the account's `Folders` group (when
-    /// `backwards_compatible`) or `Multifolders` group, removing it from
-    /// the other groups first.
+    /// Saves the definition in the account's `FoldersWithPlaceholders`
+    /// group (when `with_placeholders`: virtual files are or were enabled),
+    /// else `Folders` (when `backwards_compatible`) or `Multifolders`,
+    /// removing it from the other groups first.
     fn save_folder(
         &mut self,
         account_id: &str,
         definition: &Definition,
         backwards_compatible: bool,
+        with_placeholders: bool,
     );
     /// Removes the folder from all the groups of the account.
     fn remove_folder(&mut self, account_id: &str, alias: &str);
@@ -90,7 +94,7 @@ pub trait FolderSettingsStore {
 pub struct NullSettingsStore;
 
 impl FolderSettingsStore for NullSettingsStore {
-    fn save_folder(&mut self, _: &str, _: &Definition, _: bool) {}
+    fn save_folder(&mut self, _: &str, _: &Definition, _: bool, _: bool) {}
     fn remove_folder(&mut self, _: &str, _: &str) {}
 }
 
@@ -137,6 +141,9 @@ pub struct FolderMan {
     /// their journal is wiped (`removeFolder`) or only closed
     /// (`unloadFolder`) once their engine is back.
     unloading: HashMap<FolderId, (Folder, bool)>,
+    /// Virtual files switches waiting for the folder's running sync to end
+    /// (`setVfsOnOffSwitchPending`): the folder and whether to enable.
+    pending_vfs_switches: HashMap<FolderId, bool>,
     /// The events for a GUI ([`Self::subscribe`]).
     ui: tokio::sync::broadcast::Sender<UiEvent>,
 }
@@ -161,6 +168,7 @@ impl FolderMan {
             folder_map: BTreeMap::new(),
             aliases: HashMap::new(),
             next_id: 1,
+            pending_vfs_switches: HashMap::new(),
             disabled_folders: HashSet::new(),
             current_sync_folder: None,
             last_sync_folder: None,
@@ -807,9 +815,11 @@ impl FolderMan {
             .values()
             .any(|other| other.alias() != alias && other.clean_path() == clean);
         let backwards = f.save_backwards_compatible() || one_account_only;
+        let with_placeholders = f.save_in_folders_with_placeholders();
         let (account_id, definition) = (f.account_id().to_owned(), f.definition().clone());
         self.store.remove_folder(&account_id, alias);
-        self.store.save_folder(&account_id, &definition, backwards);
+        self.store
+            .save_folder(&account_id, &definition, backwards, with_placeholders);
         log::info!(target: LOG, "Saved folder {alias} to settings");
     }
 
@@ -1004,6 +1014,100 @@ impl FolderMan {
         self.set_folder_sync_paused(id, false);
         // Insert the selected folder at the front of the queue
         self.schedule_folder_next(id);
+    }
+
+    /// `AccountSettings::slotEnableVfsCurrentFolder` /
+    /// `slotDisableVfsCurrentFolder` (`accountsettings.cpp:1099-1231`),
+    /// without the dialogs: it is unsafe to switch while a sync is
+    /// running, so a running sync is terminated and the switch happens
+    /// when it finished.
+    pub fn set_virtual_files_enabled(&mut self, alias: &str, enabled: bool) {
+        let Some(f) = self.folder_map.get_mut(alias) else {
+            return;
+        };
+        let id = f.id();
+        if f.is_sync_running() {
+            f.set_vfs_on_off_switch_pending(true);
+            f.slot_terminate_sync();
+            self.pending_vfs_switches.insert(id, enabled);
+            self.emit_folder(id);
+        } else {
+            self.switch_vfs(id, enabled);
+        }
+    }
+
+    /// The `switchVfsOn` / `switchVfsOff` lambdas.
+    fn switch_vfs(&mut self, id: FolderId, enabled: bool) {
+        let Some(folder) = self.folder_by_id_mut(id) else {
+            return;
+        };
+        let journal = folder.journal().clone();
+        let actions = if enabled {
+            log::info!(target: LOG, "Enabling vfs support for folder {}", folder.path());
+
+            // Wipe selective sync blacklist
+            let old_blacklist = journal
+                .get_selective_sync_list(SelectiveSyncListType::BlackList)
+                .unwrap_or_default();
+            journal.set_selective_sync_list(SelectiveSyncListType::BlackList, &[]);
+
+            // Change the folder vfs mode and load the plugin
+            let actions = folder.set_virtual_files_enabled(true);
+            folder.set_vfs_on_off_switch_pending(false);
+
+            // Setting to Unspecified retains existing data.
+            // Selective sync excluded folders become OnlineOnly.
+            folder.set_root_pin_state(PinState::Unspecified);
+            for entry in &old_blacklist {
+                journal.schedule_path_for_remote_discovery(entry.as_bytes());
+                // Upstream tests FileSystem::fileExists(entry), a path
+                // relative to the working directory.
+                if nc_sync::filesystem::file_exists(entry)
+                    && !folder.vfs().set_pin_state(entry, PinState::OnlineOnly)
+                {
+                    log::warn!(target: LOG, "Could not set pin state of {entry} to online only");
+                }
+            }
+            folder.slot_next_sync_full_local_discovery();
+            actions
+        } else {
+            log::info!(target: LOG, "Disabling vfs support for folder {}", folder.path());
+
+            // Also wipes virtual files, schedules remote discovery
+            let actions = folder.set_virtual_files_enabled(false);
+            folder.set_vfs_on_off_switch_pending(false);
+
+            // Wipe pin states and selective sync db
+            folder.set_root_pin_state(PinState::AlwaysLocal);
+            journal.set_selective_sync_list(SelectiveSyncListType::BlackList, &[]);
+
+            // Prevent issues with missing local files
+            folder.slot_next_sync_full_local_discovery();
+            actions
+        };
+        self.run_actions(id, actions);
+        self.schedule_folder(id);
+        self.emit_folder(id);
+    }
+
+    /// `Folder::setRootPinState(state)`, then schedule the folder.
+    pub fn set_root_pin_state(&mut self, alias: &str, state: PinState) {
+        let Some(f) = self.folder_map.get_mut(alias) else {
+            return;
+        };
+        let id = f.id();
+        f.set_root_pin_state(state);
+        self.schedule_folder(id);
+    }
+
+    /// `Folder::implicitlyHydrateFile(relativepath)` with its signals.
+    pub fn implicitly_hydrate_file(&mut self, alias: &str, relativepath: &str) {
+        let Some(f) = self.folder_map.get_mut(alias) else {
+            return;
+        };
+        let id = f.id();
+        let actions = f.implicitly_hydrate_file(relativepath);
+        self.run_actions(id, actions);
     }
 
     /// `Folder::setSyncPaused(paused)` with its signals.
@@ -1342,6 +1446,11 @@ impl FolderMan {
     /// late file change notifications (that we caused ourselves by syncing)
     /// from triggering another spurious sync.
     fn slot_folder_sync_finished(&mut self, id: FolderId) {
+        // A virtual files switch waiting for this sync (the syncFinished
+        // connection of AccountSettings).
+        if let Some(enabled) = self.pending_vfs_switches.remove(&id) {
+            self.switch_vfs(id, enabled);
+        }
         if let Some(f) = self.folder_by_id(id) {
             log::info!(target: LOG, "<========== Sync finished for folder [{}] of account [{}] with remote [{}]", f.path(), f.account().dav_display_name(), f.remote_url());
         }

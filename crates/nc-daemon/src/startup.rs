@@ -85,6 +85,7 @@ fn to_folder_definition(def: &Definition) -> FolderDefinition {
         target_path: def.target_path.clone(),
         paused: def.paused,
         ignore_hidden_files: def.ignore_hidden_files,
+        virtual_files_mode: def.virtual_files_mode,
         ..FolderDefinition::default()
     }
 }
@@ -95,8 +96,9 @@ impl FolderSettingsStore for FileSettingsStore {
         account_id: &str,
         definition: &Definition,
         backwards_compatible: bool,
+        with_placeholders: bool,
     ) {
-        let group = choose_group(false, backwards_compatible, false);
+        let group = choose_group(with_placeholders, backwards_compatible, false);
         let mut def = to_folder_definition(definition);
         if let Err(e) = Settings::modify(&self.path, |s| {
             (def.navigation_pane_clsid, def.security_scoped_bookmark_data) =
@@ -331,6 +333,11 @@ struct WantedFolder {
     account_id: String,
     definition: Definition,
     backwards_compatible: bool,
+    /// `setSaveInFoldersWithPlaceholders()`: read from that group.
+    folders_with_placeholders: bool,
+    /// Migrate the old "usePlaceholders" setting to the root folder pin
+    /// state (`folderman.cpp:394-399`).
+    migrate_use_placeholders: bool,
 }
 
 /// The identity of a folder: what makes a loaded folder the same as a
@@ -384,8 +391,21 @@ fn prepare_folder(
     {
         def.journal_path = def.default_journal_path(acc);
     }
+    // Folder(): the suffix -> cfapi upgrade of a `usePlaceholders` folder
+    // ends with saveToSettings (folder.cpp:140-158); cfapi itself comes
+    // with V4, so the folder stays in suffix mode and is only saved.
+    if def.virtual_files_mode == crate::folder_definition::VfsMode::WithSuffix
+        && def.upgrade_vfs_mode
+    {
+        needs_save = true;
+    }
     if needs_save {
-        let group = choose_group(false, folder.save_backwards_compatible, false);
+        let group = choose_group(
+            def.virtual_files_mode != crate::folder_definition::VfsMode::Off
+                || folder.save_in_folders_with_placeholders,
+            folder.save_backwards_compatible,
+            false,
+        );
         let account_id = folder.account_id.clone();
         let _ = Settings::modify(config_path, |s| {
             crate::folder_definition::remove_folder(s, &account_id, &folder.escaped_alias);
@@ -401,8 +421,11 @@ fn prepare_folder(
             target_path: def.target_path.clone(),
             paused: def.paused,
             ignore_hidden_files: def.ignore_hidden_files,
+            virtual_files_mode: def.virtual_files_mode,
         },
         backwards_compatible: folder.save_backwards_compatible,
+        folders_with_placeholders: folder.save_in_folders_with_placeholders,
+        migrate_use_placeholders: folder.migrate_use_placeholders,
     })
 }
 
@@ -421,6 +444,16 @@ fn add_folder(fm: &mut FolderMan, wanted: WantedFolder) -> Option<String> {
         log::error!(target: LOG, "Folder {name}: its account {} is not available", wanted.account_id);
         return None;
     };
+    if let Some(folder) = fm.folder_mut(&alias) {
+        // Migrate the old "usePlaceholders" setting to the root folder pin state
+        if wanted.migrate_use_placeholders {
+            log::info!(target: LOG, "Migrate: From usePlaceholders to PinState::OnlineOnly");
+            folder.set_root_pin_state(nc_sync::vfs::PinState::OnlineOnly);
+        }
+        if wanted.folders_with_placeholders {
+            folder.set_save_in_folders_with_placeholders();
+        }
+    }
     log::info!(target: LOG, "Folder {alias}: {local} <-> {remote}");
     Some(alias)
 }

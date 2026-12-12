@@ -156,9 +156,14 @@ fn derived_take_over_refusals() {
         take_over(&mut off, &mut ours, "1", Path::new("/o")),
         Err(TakeoverError::Ambiguous(..))
     ));
-    // Virtual files.
+    // Windows virtual files (the cfapi plugin comes later).
+    let mut cfapi = official();
+    cfapi.set_value(
+        "Accounts/1/FoldersWithPlaceholders/1/virtualFilesMode",
+        "wincfapi",
+    );
     assert!(matches!(
-        take_over(&mut off, &mut ours, "/home/alice/Work VFS/", Path::new("/o")),
+        take_over(&mut cfapi, &mut Settings::new(), "/home/alice/Work VFS/", Path::new("/o")),
         Err(TakeoverError::Unsupported(m)) if m.contains("virtual files")
     ));
     assert!(matches!(
@@ -187,6 +192,32 @@ fn derived_take_over_refusals() {
         Err(TakeoverError::AlreadyOurs(_))
     ));
     assert_eq!(off.to_string(), before, "nothing changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn derived_take_over_suffix_virtual_files() {
+    let mut off = official();
+    let mut ours = Settings::new();
+    let outcome = take_over(
+        &mut off,
+        &mut ours,
+        "/home/alice/Work VFS/",
+        Path::new("/o"),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome.folder.virtual_files_mode,
+        crate::folder_definition::VfsMode::WithSuffix
+    );
+    // Still in FoldersWithPlaceholders, mode and version kept verbatim.
+    let group = folder_group(
+        &outcome.account_id,
+        FolderGroup::FoldersWithPlaceholders,
+        &escape_alias(&outcome.alias),
+    );
+    assert_eq!(ours.string(&join_key(&group, "virtualFilesMode")), "suffix");
+    assert_eq!(ours.string(&join_key(&group, "version")), "2");
 }
 
 #[test]

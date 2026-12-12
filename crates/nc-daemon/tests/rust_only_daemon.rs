@@ -678,3 +678,102 @@ fn rust_only_daemon_hands_credentials_needed_to_its_hooks() {
         assert!(credentials_needed);
     });
 }
+
+/// rust_only: a folder in suffix virtual files mode syncs placeholders
+/// (`name.nextcloud`) for an online-only root, and switching virtual files
+/// off (`slotDisableVfsCurrentFolder`) downloads the files again.
+// Pending on Windows: see above (second journal connection).
+#[cfg(not(windows))]
+#[test]
+fn rust_only_daemon_suffix_virtual_files_folder() {
+    use nc_sync::vfs::PinState;
+    use nc_sync::vfs::VfsMode;
+
+    let fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut fm = FolderMan::new(
+            &tx,
+            FolderManSettings::default(),
+            Box::new(NullSettingsStore),
+            nc_daemon::folder_man::no_watcher(),
+        );
+        fm.add_fake_connected_account("0", fake_folder.account().clone());
+        // The folder's files exist locally: they are wiped by the switch
+        // only once dehydrated, so start from an empty local tree.
+        for d in ["A", "B", "C", "S"] {
+            std::fs::remove_dir_all(fake_folder.local_dir().join(d)).unwrap();
+        }
+        let alias = fm
+            .add_folder_from_settings(
+                "0",
+                Definition {
+                    alias: "0".to_owned(),
+                    local_path: fake_folder.local_path(),
+                    journal_path: ".sync_test.db".to_owned(),
+                    target_path: "/".to_owned(),
+                    virtual_files_mode: VfsMode::WithSuffix,
+                    ..Definition::default()
+                },
+                true,
+            )
+            .unwrap();
+        assert!(fm.folder(&alias).unwrap().virtual_files_enabled());
+        fm.set_root_pin_state(&alias, PinState::OnlineOnly);
+        let dir = fake_folder.local_dir().to_path_buf();
+        pump_until(&mut fm, &mut rx, "the placeholders", || {
+            dir.join("A/a1.nextcloud").exists() && dir.join("S/s2.nextcloud").exists()
+        })
+        .await;
+        pump_until(&mut fm, &mut rx, "the end of the sync", || true).await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+        assert!(!dir.join("A/a1").exists());
+        assert_eq!(
+            std::fs::metadata(dir.join("A/a1.nextcloud")).unwrap().len(),
+            1
+        );
+
+        // Virtual files off: the placeholders become real files.
+        fm.set_virtual_files_enabled(&alias, false);
+        assert!(!fm.folder(&alias).unwrap().virtual_files_enabled());
+        pump_until(&mut fm, &mut rx, "the hydrated files", || {
+            dir.join("S/s2").exists() && !dir.join("A/a1.nextcloud").exists()
+        })
+        .await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+        drop(fm);
+        assert_eq!(
+            fake_folder.current_local_state(),
+            fake_folder.current_remote_state()
+        );
+    });
+}
+
+/// Handles the folder manager's events until `cond` holds (checked after
+/// each event, 30 s at most).
+async fn pump_until(
+    fm: &mut FolderMan,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
+    what: &str,
+    mut cond: impl FnMut() -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(e)) => fm.handle_event(e),
+            _ => panic!("timed out waiting for {what}"),
+        }
+        if cond() {
+            return;
+        }
+    }
+}

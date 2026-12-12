@@ -80,7 +80,7 @@ pub struct FolderDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FolderError {
     #[error(
-        "folder {alias:?} ({path}) uses virtual files (mode {mode}); ncsyncd only syncs folders without virtual files: turn them off in the official client first (the folder's menu, \"Disable virtual file support\", which downloads the files)"
+        "folder {alias:?} ({path}) uses Windows virtual files (mode {mode}), which this client does not support yet: turn them off in the official client first (the folder's menu, \"Disable virtual file support\", which downloads the files)"
     )]
     VirtualFilesNotSupported {
         alias: String,
@@ -182,9 +182,12 @@ impl FolderDefinition {
         )
     }
 
-    /// The daemon syncs folders without virtual files only.
+    /// The modes the daemon syncs: off and suffix (on every OS, like
+    /// upstream builds the suffix plugin everywhere). `wincfapi` waits for
+    /// the cfapi plugin (`docs/vfs-plan.md` V4/V5); elsewhere than Windows
+    /// such a configuration was copied from Windows and stays refused.
     pub fn check_supported(&self) -> Result<(), FolderError> {
-        if self.virtual_files_mode != VfsMode::Off {
+        if !nc_sync::vfs::is_vfs_plugin_available(self.virtual_files_mode) {
             return Err(FolderError::VirtualFilesNotSupported {
                 alias: self.alias.clone(),
                 path: self.local_path.clone(),
@@ -325,6 +328,9 @@ pub struct LoadedFolder {
     pub save_backwards_compatible: bool,
     /// `setSaveInFoldersWithPlaceholders()`.
     pub save_in_folders_with_placeholders: bool,
+    /// The folder's settings `version` is 1 and `usePlaceholders` is set:
+    /// its root pin state becomes `OnlineOnly` (`folderman.cpp:394-399`).
+    pub migrate_use_placeholders: bool,
     pub journal_migration: JournalMigration,
     /// The definition changed and should be saved (migration #2).
     pub needs_save: bool,
@@ -395,6 +401,8 @@ fn load_folders_helper(
             continue;
         }
         let mut def = FolderDefinition::load(settings, &fg, &escaped_alias);
+        let migrate_use_placeholders = settings.i64_or(&join_key(&fg, VERSION), 1) == 1
+            && settings.bool_or(&join_key(&fg, "usePlaceholders"), false);
         // Upstream computes the default journal name for every folder; it is
         // only used by the migrations below, and computing it probes the
         // folder with a test file, so it is computed only when needed.
@@ -415,6 +423,7 @@ fn load_folders_helper(
                 definition: def,
                 save_backwards_compatible: false,
                 save_in_folders_with_placeholders: false,
+                migrate_use_placeholders: false,
                 journal_migration: JournalMigration::FromAbsolutePath(old),
                 needs_save: true,
             });
@@ -439,6 +448,7 @@ fn load_folders_helper(
             definition: def,
             save_backwards_compatible: backwards_compatible,
             save_in_folders_with_placeholders: folders_with_placeholders,
+            migrate_use_placeholders,
             journal_migration: if backwards_compatible {
                 JournalMigration::MaybeMigrateLegacyDb
             } else {

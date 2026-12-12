@@ -36,7 +36,7 @@ struct RecordingStore {
 }
 
 impl FolderSettingsStore for RecordingStore {
-    fn save_folder(&mut self, _: &str, _: &Definition, _: bool) {}
+    fn save_folder(&mut self, _: &str, _: &Definition, _: bool, _: bool) {}
     fn remove_folder(&mut self, _account_id: &str, alias: &str) {
         self.removed_folders.lock().unwrap().push(alias.to_owned());
     }

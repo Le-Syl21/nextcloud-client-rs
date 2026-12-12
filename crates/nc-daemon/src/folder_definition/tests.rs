@@ -75,9 +75,17 @@ fn derived_load_fixture_folders() {
     let vfs = &load.folders[3];
     assert!(vfs.save_in_folders_with_placeholders);
     assert_eq!(vfs.definition.virtual_files_mode, VfsMode::WithSuffix);
+    assert!(vfs.definition.check_supported().is_ok());
+    let cfapi = FolderDefinition {
+        virtual_files_mode: VfsMode::WindowsCfApi,
+        ..vfs.definition.clone()
+    };
     assert!(matches!(
-        vfs.definition.check_supported(),
-        Err(FolderError::VirtualFilesNotSupported { mode: "suffix", .. })
+        cfapi.check_supported(),
+        Err(FolderError::VirtualFilesNotSupported {
+            mode: "wincfapi",
+            ..
+        })
     ));
 }
 

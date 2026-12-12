@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Port of upstream `src/gui/folder.{h,cpp}` (nextcloud/desktop v34.0.5),
-// without the virtual files, the GUI (popups, activities, dialogs), the
-// socket API and end-to-end encryption.
+// without the GUI (popups, activities, dialogs), the socket API and
+// end-to-end encryption.
 
 //! `Folder`: one synchronized folder, its sync engine, its journal, its
 //! folder watcher and its sync state.
@@ -28,7 +28,9 @@ use nc_dav::Account;
 use nc_journal::exclude::ExcludedFiles;
 use nc_journal::journal::{SelectiveSyncListType, SyncJournalDb, SyncJournalFileRecord};
 use nc_sync::discovery::LocalDiscoveryStyle;
+use nc_sync::sync_file_status::{SyncFileStatus, SyncFileStatusTag};
 use nc_sync::touched_files::TouchedFiles;
+use nc_sync::vfs::{PinState, Vfs, VfsMode, VfsSetupParams};
 use nc_sync::{
     AnotherSyncNeeded, EngineAbortHandle, ErrorCategory, Instruction, LocalDiscoveryTracker,
     LockOwnerType, LockStatus, ProgressInfo, Status as ItemStatus, SyncEngine, SyncFileItemPtr,
@@ -58,6 +60,8 @@ pub struct Definition {
     pub paused: bool,
     /// whether the folder syncs hidden files
     pub ignore_hidden_files: bool,
+    /// Which virtual files setting the folder uses
+    pub virtual_files_mode: VfsMode,
 }
 
 impl Definition {
@@ -220,6 +224,20 @@ pub struct Folder {
     settings: FolderSettings,
     network_limits: NetworkLimits,
     tx: UnboundedSender<Event>,
+    /// The vfs mode instance (created by plugin) to use. Never null.
+    vfs: Rc<dyn Vfs>,
+    /// Whether the folder should be saved in that settings group
+    ///
+    /// If it was read from there it had virtual files enabled at some
+    /// point and might still have db entries or suffix-virtual files even
+    /// if they are disabled right now. This flag ensures folders that were
+    /// in that group once never go back.
+    save_in_folders_with_placeholders: bool,
+    /// Whether a vfs mode switch is pending
+    ///
+    /// When the user switches vfs on or off but a sync is currently running
+    /// the switch is deferred until the sync is done.
+    vfs_on_off_switch_pending: bool,
 }
 
 impl Folder {
@@ -237,6 +255,11 @@ impl Folder {
         definition.local_path = nc_journal::utility::trailing_slash_path(&definition.local_path);
         definition.target_path = prepare_target_path(&definition.target_path);
         let journal = Arc::new(SyncJournalDb::new(definition.absolute_journal_path()));
+        // FolderMan::setupFoldersHelper / addFolder: createVfsFromPlugin
+        // (upstream aborts with "Could not load plugin"; check_supported
+        // keeps unavailable modes out, so this falls back to off).
+        let vfs = nc_sync::vfs::create_vfs_from_plugin(definition.virtual_files_mode)
+            .unwrap_or_else(|| Rc::new(nc_sync::vfs::VfsOff::new()));
         let mut sync_result = SyncResult::new();
         let status = if definition.paused {
             SyncStatus::Paused
@@ -277,9 +300,12 @@ impl Folder {
             settings,
             network_limits,
             tx: tx.clone(),
+            vfs,
+            save_in_folders_with_placeholders: false,
+            vfs_on_off_switch_pending: false,
         };
         // check if the local path exists
-        folder.check_local_path();
+        let folder_ok = folder.check_local_path();
         folder.sync_result.set_folder(&folder.definition.alias);
         let options = folder.initialize_sync_options();
         let path = folder.path().to_owned();
@@ -305,7 +331,216 @@ impl Folder {
         folder.excluded_files = engine.excluded_files_handle();
         folder.connect_engine(&mut engine);
         folder.engine = Some(engine);
+        // The suffix -> cfapi upgrade of `usePlaceholders` folders
+        // (`folder.cpp:140-158`) needs the cfapi plugin (V4); until then the
+        // definition is only saved again (`startup::prepare_folder`).
+        if folder_ok {
+            // Initialize the vfs plugin
+            folder.start_vfs();
+        }
         folder
+    }
+
+    /// `startVfs()` (`folder.cpp:571-617`).
+    fn start_vfs(&mut self) {
+        debug_assert_eq!(self.vfs.mode(), self.definition.virtual_files_mode);
+        // Vfs::checkAvailability only refuses cfapi folders (V3).
+        let vfs_params = VfsSetupParams {
+            filesystem_path: self.path().to_owned(),
+            // sidebarDisplayName() and the navigation pane CLSID are for the
+            // cfapi registration (V5).
+            display_name: self.definition.alias.clone(),
+            alias: self.alias().to_owned(),
+            remote_path: self.remote_path_trailing_slash(),
+            account: Some(self.account.clone()),
+            journal: Some(self.journal.clone()),
+            provider_name: crate::config_file::APP_NAME.to_owned(),
+            provider_version: env!("CARGO_PKG_VERSION").to_owned(),
+            ..VfsSetupParams::default()
+        };
+        // The hydration signals (beginHydrating, doneHydrating,
+        // failureHydrating) and the SyncFileStatusTracker connection only
+        // matter to the cfapi plugin (V4): suffix never emits nor reads them.
+        self.vfs.start(vfs_params);
+
+        // Immediately mark the sqlite temporaries as excluded. They get recreated
+        // on db-open and need to get marked again every time.
+        let state_db_file = self
+            .journal
+            .database_file_path()
+            .to_string_lossy()
+            .into_owned();
+        let state_db_wal_file = format!("{state_db_file}-wal");
+        let state_db_shm_file = format!("{state_db_file}-shm");
+        nc_sync::filesystem::set_file_read_only(&state_db_file, false);
+        nc_sync::filesystem::set_file_read_only(&state_db_wal_file, false);
+        nc_sync::filesystem::set_file_read_only(&state_db_shm_file, false);
+        nc_sync::filesystem::set_folder_permissions(
+            self.path(),
+            nc_sync::filesystem::FolderPermissions::ReadWrite,
+        );
+
+        self.journal.open();
+        let excluded = SyncFileStatus::new(SyncFileStatusTag::StatusExcluded);
+        self.vfs.file_status_changed(&state_db_wal_file, excluded);
+        self.vfs.file_status_changed(&state_db_shm_file, excluded);
+    }
+
+    /// `vfs()`.
+    pub fn vfs(&self) -> &Rc<dyn Vfs> {
+        &self.vfs
+    }
+
+    /// `virtualFilesEnabled()` (`folder.cpp:1783-1786`).
+    pub fn virtual_files_enabled(&self) -> bool {
+        self.definition.virtual_files_mode != VfsMode::Off && !self.vfs_on_off_switch_pending
+    }
+
+    /// `isVfsOnOffSwitchPending()`.
+    pub fn is_vfs_on_off_switch_pending(&self) -> bool {
+        self.vfs_on_off_switch_pending
+    }
+
+    /// `setVfsOnOffSwitchPending(pending)`.
+    pub fn set_vfs_on_off_switch_pending(&mut self, pending: bool) {
+        self.vfs_on_off_switch_pending = pending;
+    }
+
+    /// `supportsSelectiveSync()`.
+    pub fn supports_selective_sync(&self) -> bool {
+        !self.virtual_files_enabled() && !self.is_vfs_on_off_switch_pending()
+    }
+
+    /// `setSaveInFoldersWithPlaceholders()`.
+    pub fn set_save_in_folders_with_placeholders(&mut self) {
+        self.save_in_folders_with_placeholders = true;
+    }
+
+    /// Whether `saveToSettings` writes the folder to the
+    /// `FoldersWithPlaceholders` group (`folder.cpp:962`).
+    pub fn save_in_folders_with_placeholders(&self) -> bool {
+        self.virtual_files_enabled() || self.save_in_folders_with_placeholders
+    }
+
+    /// `implicitlyHydrateFile(relativepath)` (`folder.cpp:845-883`): marks
+    /// a virtual file for download and schedules a sync. `relativepath` is
+    /// the journal path (with the suffix for suffix files).
+    pub fn implicitly_hydrate_file(&mut self, relativepath: &str) -> Vec<FolderAction> {
+        log::info!(target: LOG, "Implicitly hydrate virtual file: {relativepath}");
+
+        // Set in the database that we should download the file
+        let mut record = match self.journal.get_file_record(relativepath.as_bytes()) {
+            Ok(Some(r)) => r,
+            Ok(None) => SyncJournalFileRecord::default(),
+            Err(_) => {
+                log::warn!(target: LOG, "could not get file from local DB {relativepath}");
+                return Vec::new();
+            }
+        };
+        if !record.is_valid() {
+            log::info!(target: LOG, "Did not find file in db");
+            return Vec::new();
+        }
+        if !record.is_virtual_file() {
+            log::info!(target: LOG, "The file is not virtual");
+            return Vec::new();
+        }
+
+        record.item_type = nc_journal::csync::ItemType::VirtualFileDownload;
+
+        if let Err(e) = self.journal.set_file_record(&record) {
+            log::warn!(target: LOG, "Error when setting the file record to the database {} {e}", record.path_str());
+            return Vec::new();
+        }
+
+        // Change the file's pin state if it's contradictory to being hydrated
+        // (suffix-virtual file's pin state is stored at the hydrated path)
+        if self.vfs.pin_state(relativepath) == Some(PinState::OnlineOnly)
+            && !self.vfs.set_pin_state(relativepath, PinState::Unspecified)
+        {
+            log::warn!(target: LOG, "Could not set pin state of {relativepath} to unspecified");
+        }
+
+        // Add to local discovery
+        self.schedule_path_for_local_discovery(relativepath);
+        // slotScheduleThisFolder()
+        vec![FolderAction::Schedule]
+    }
+
+    /// `setVirtualFilesEnabled(enabled)` (`folder.cpp:887-916`). Like
+    /// upstream ("TODO: Must wait for current sync to finish!") it does not
+    /// wait for a running sync: callers stop it first (the GUI only offers
+    /// the switch on an idle folder, accountsettings.cpp:1131-1160).
+    pub fn set_virtual_files_enabled(&mut self, enabled: bool) -> Vec<FolderAction> {
+        let mut new_mode = self.definition.virtual_files_mode;
+        if !enabled {
+            new_mode = VfsMode::Off;
+        } else if new_mode == VfsMode::Off {
+            new_mode = nc_sync::vfs::best_available_vfs_mode();
+        }
+
+        if new_mode == self.definition.virtual_files_mode {
+            return Vec::new();
+        }
+        let Some(new_vfs) = nc_sync::vfs::create_vfs_from_plugin(new_mode) else {
+            return Vec::new();
+        };
+        // TODO: Must wait for current sync to finish!
+        nc_sync::SyncEngine::wipe_virtual_files(self.path(), &self.journal, &*self.vfs);
+
+        self.vfs.stop();
+        self.vfs.unregister_folder();
+
+        self.vfs = new_vfs;
+        if let Some(engine) = self.engine.as_mut() {
+            let mut opts = engine.sync_options().clone();
+            opts.vfs = self.vfs.clone();
+            engine.set_sync_options(opts);
+        }
+
+        self.definition.virtual_files_mode = new_mode;
+        self.start_vfs();
+        self.save_in_folders_with_placeholders = new_mode != VfsMode::Off;
+        if new_mode != VfsMode::Off {
+            self.switch_to_virtual_files();
+        }
+        vec![FolderAction::SaveToSettings]
+    }
+
+    /// `setRootPinState(state)` (`folder.cpp:918-927`).
+    pub fn set_root_pin_state(&mut self, state: PinState) {
+        if !self.vfs.set_pin_state("", state) {
+            log::warn!(target: LOG, "Could not set root pin state of {}", self.definition.alias);
+        }
+
+        // We don't actually need discovery, but it's important to recurse
+        // into all folders, so the changes can be applied.
+        self.slot_next_sync_full_local_discovery();
+    }
+
+    /// `switchToVirtualFiles()` (`folder.cpp:929-933`). Upstream also sets
+    /// `_hasSwitchedToVfs` for `processSwitchedToVirtualFiles`, which only
+    /// matters with the `ENFORCE_VIRTUAL_FILES_SYNC_FOLDER` branding option.
+    pub fn switch_to_virtual_files(&mut self) {
+        nc_sync::SyncEngine::switch_to_virtual_files(self.path(), &self.journal, &*self.vfs);
+    }
+
+    /// `correctPlaceholderFiles()` (`folder.cpp:1233-1245`): once per
+    /// journal, make sure all virtual files are placeholder files.
+    fn correct_placeholder_files(&mut self) {
+        if self.definition.virtual_files_mode == VfsMode::Off {
+            return;
+        }
+        const PLACEHOLDERS_CORRECTED_KEY: &str = "placeholders_corrected";
+        let placeholders_corrected = self
+            .journal
+            .key_value_store_get_int(PLACEHOLDERS_CORRECTED_KEY, 0);
+        if placeholders_corrected == 0 {
+            log::debug!(target: LOG, "Make sure all virtual files are placeholder files");
+            self.switch_to_virtual_files();
+            self.journal
+                .key_value_store_set(PLACEHOLDERS_CORRECTED_KEY, 1);
+        }
     }
 
     /// The engine's signals, posted to the queue (`connect(_engine, ...)`).
@@ -737,10 +972,24 @@ impl Folder {
             return Vec::new();
         };
         let relative_path = relative_path.to_owned();
-        // With virtual files off (VfsOff), an ignored path only gets its pin
-        // state set to "excluded", which VfsOff ignores.
         if self.path_is_ignored(path) {
+            let pin_state = self.vfs.pin_state(&relative_path);
+            // Upstream checks FileSystem::fileExists(relativePath), a path
+            // relative to the process' working directory.
+            if pin_state != Some(PinState::Excluded)
+                && nc_sync::filesystem::file_exists(&relative_path)
+                && !self.vfs.set_pin_state(&relative_path, PinState::Excluded)
+            {
+                log::warn!(target: LOG, "Could not set pin state of {relative_path} to excluded");
+            }
             return Vec::new();
+        } else {
+            let pin_state = self.vfs.pin_state(&relative_path);
+            if pin_state == Some(PinState::Excluded)
+                && !self.vfs.set_pin_state(&relative_path, PinState::Inherited)
+            {
+                log::warn!(target: LOG, "Could not switch pin state of {relative_path} from Excluded to inherited");
+            }
         }
         // Add to list of locally modified paths
         //
@@ -767,14 +1016,32 @@ impl Folder {
         let record = record.filter(|r| r.is_valid());
         if !unlock {
             // Check that the mtime/size actually changed or there was
-            // an attribute change (pin state) that caused the notification.
-            // With VfsOff the pin state is always AlwaysLocal and every file
-            // is "in sync" as a placeholder: an unchanged file is spurious
-            // unless the record is a virtual file.
+            // an attribute change (pin state) that caused the notification
+            let mut spurious = false;
             if let Some(r) = &record
                 && !nc_sync::filesystem::file_changed(path, r.file_size, r.modtime)
-                && !r.is_virtual_file()
             {
+                spurious = true;
+                match self.vfs.pin_state(&relative_path) {
+                    Some(pin_state) => {
+                        log::debug!(target: LOG, "PinState for {relative_path} is {pin_state:?}");
+                        if pin_state == PinState::Unspecified {
+                            spurious = false;
+                        }
+                        if pin_state == PinState::AlwaysLocal && r.is_virtual_file() {
+                            spurious = false;
+                        }
+                        if pin_state == PinState::OnlineOnly && r.is_file() {
+                            spurious = false;
+                        }
+                    }
+                    None => spurious = false,
+                }
+                if spurious && !self.vfs.is_place_holder_in_sync(path) {
+                    spurious = false;
+                }
+            }
+            if spurious {
                 log::debug!(target: LOG, "Ignoring spurious notification for file {relative_path}");
                 return Vec::new(); // probably a spurious notification
             }
@@ -885,7 +1152,13 @@ impl Folder {
         for file in files {
             let file_record_path = self.file_from_local_path(file);
             let rec = self.valid_file_record(&file_record_path);
-            // (VfsOff: `updatePlaceholderMarkInSync` does nothing.)
+            if let Some(rec) = &rec {
+                let item_pointer = nc_sync::SyncFileItem::from_sync_journal_file_record(rec);
+                let _ = self.vfs.update_placeholder_mark_in_sync(
+                    &format!("{}{}", self.path(), rec.path_str()),
+                    &item_pointer,
+                );
+            }
             let can_unlock_file = rec.as_ref().is_some_and(|rec| {
                 rec.lockstate.locked
                     && (!files_lock_type_available
@@ -909,10 +1182,20 @@ impl Folder {
         }
     }
 
-    /// `slotFilesLockImposed(files)`: with virtual files off it only
-    /// updates placeholders, which does nothing.
+    /// `slotFilesLockImposed(files)`: updates the placeholders of the
+    /// locked documents.
     pub fn slot_files_lock_imposed(&self, files: &[String]) {
         log::debug!(target: LOG, "Lock files detected for office files {files:?}");
+        for file in files {
+            let file_record_path = self.file_from_local_path(file);
+            if let Some(rec) = self.valid_file_record(&file_record_path) {
+                let item_pointer = nc_sync::SyncFileItem::from_sync_journal_file_record(&rec);
+                let _ = self.vfs.update_placeholder_mark_in_sync(
+                    &format!("{}{}", self.path(), rec.path_str()),
+                    &item_pointer,
+                );
+            }
+        }
     }
 
     /// `slotLockedFilesFound(files)`: an application opened these
@@ -1080,6 +1363,12 @@ impl Folder {
         for suffix in [".ctmp", "-shm", "-wal", "-journal"] {
             let _ = std::fs::remove_file(format!("{state_db_file}{suffix}"));
         }
+
+        self.vfs.stop();
+        self.vfs.unregister_folder();
+        // Upstream resets the plugin (the folder is then in an invalid
+        // state); the stopped instance stays here, and drop stops it again,
+        // a no-op.
     }
 
     /// The part of `FolderMan::unloadFolder` this port needs once the
@@ -1128,6 +1417,7 @@ impl Folder {
         }; // convert from MB to B
         opt.confirm_external_storage = self.settings.confirm_external_storage;
         opt.move_files_to_trash = self.settings.move_to_trash;
+        opt.vfs = self.vfs.clone();
         opt.notify_existing_folders_over_limit = self.settings.notify_existing_folders_over_limit;
         opt.minimum_file_age_for_upload = self.settings.minimum_file_age_for_upload;
         let caps = self.account.capabilities();
@@ -1223,6 +1513,7 @@ impl Folder {
         engine.set_filesystem_permissions_reliable(can_set_permissions);
         self.engine_abort = Some(engine.abort_handle());
         self.progress = None;
+        self.correct_placeholder_files();
         // QMetaObject::invokeMethod(_engine.data(), "startSync", Qt::QueuedConnection)
         let tx = self.tx.clone();
         let id = self.id;
@@ -1588,6 +1879,14 @@ impl Folder {
             list.retain(|p| *p != folder_path);
             self.journal.set_selective_sync_list(list_type, &list);
         }
+    }
+}
+
+impl Drop for Folder {
+    /// `~Folder()`: if `wipeForRemoval()` was called the vfs has already
+    /// shut down (stopping it again is a no-op).
+    fn drop(&mut self) {
+        self.vfs.stop();
     }
 }
 
