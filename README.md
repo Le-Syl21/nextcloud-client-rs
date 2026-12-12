@@ -157,7 +157,8 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
   is granted in a browser; with `--non-interactive` an app password is required instead
   (exit 255, nothing written). This differs from upstream, see
   [Divergences from upstream](#divergences-from-upstream);
-* `--isvfsenabled 1` is refused (exit 255): virtual files are not supported;
+* `--isvfsenabled 1` creates the folder in suffix virtual files mode, with an
+  "online only" root (files stay `name.nextcloud` placeholders until hydrated);
 * a rejected command line or setup (missing `--userid`/`--serverurl`, existing account,
   non-empty local folder) exits with 255, like `nextcloudcmd`'s `return -1`;
 * `--trust` and `--httpproxy` apply to the setup too (every request, the Login Flow v2
@@ -419,10 +420,15 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
-- **Virtual files: suffix mode only, no way to use it yet.** `ncsyncd` syncs suffix
-  folders (dehydrated files are `name.nextcloud` placeholders) but has no command yet to
-  create one, hydrate a file or change availability (`docs/vfs-plan.md`, V2). Windows
-  virtual files (`wincfapi`) are refused, so is `--isvfsenabled 1`.
+- **Virtual files: suffix mode only.** Dehydrated files are 1-byte `name.nextcloud`
+  placeholders, as in the official client's experimental suffix mode:
+  `ncsync folder add --virtual-files`, `ncsync folder vfs F on|off`,
+  `ncsync availability PATH [--always-local|--online-only]` and
+  `ncsync hydrate FILE.nextcloud [--open]`; in `nc-client` the folder menu entries
+  ("Availability", "Enable/Disable virtual file support") and the folder wizard checkbox
+  show with `showExperimentalOptions=true`, like upstream, and opening a `.nextcloud` file
+  downloads then opens it. Windows virtual files (`wincfapi`, the Explorer integration) are
+  refused (`docs/vfs-plan.md`, V3-V5).
 - **No file manager integration** (overlay icons, context menu), no sharing dialog, no
   Talk notifications, no updater. The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a
@@ -694,8 +700,8 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
   l'accès accordé dans un navigateur ; avec `--non-interactive`, un mot de passe
   d'application est exigé (sortie 255, rien n'est écrit). C'est un écart avec l'amont, voir
   [Écarts avec l'amont](#écarts-avec-lamont) ;
-* `--isvfsenabled 1` est refusé (sortie 255) : les fichiers virtuels ne sont pas pris en
-  charge ;
+* `--isvfsenabled 1` crée le dossier en fichiers virtuels (mode suffixe), avec une racine
+  « en ligne uniquement » ;
 * une ligne de commande ou une création refusée (`--userid`/`--serverurl` manquant, compte
   existant, dossier local non vide) sort avec 255, comme le `return -1` de `nextcloudcmd` ;
 * `--trust` et `--httpproxy` s'appliquent aussi à la création (chaque requête, y compris
@@ -719,7 +725,9 @@ bureau officiel sans son interface :
   journal (`ncsync takeover` / `ncsync handback`) ;
 * un dossier que la configuration du client officiel liste aussi n'est jamais synchronisé
   (ne faites jamais tourner les deux clients sur un même dossier) : reprenez-le d'abord ;
-* les dossiers en mode fichiers virtuels sont refusés ;
+* les dossiers en fichiers virtuels en mode suffixe (`virtualFilesMode=suffix`, une option
+  expérimentale du client officiel sous Linux et macOS) sont synchronisés comme le fait le
+  client officiel ; ceux du mode Windows (`wincfapi`) sont refusés ;
 * quand le serveur gère le verrouillage de fichiers (l'application `files_lock`), un
   document ouvert dans une suite bureautique (fichiers de verrou `.~lock.*#` et `~$*` de
   LibreOffice/Office, verrous d'AutoCAD, d'Adobe InDesign/InCopy/Premiere et d'Affinity) est
@@ -970,9 +978,16 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossiers (FSEvents) n'est exercé que par la CI.
 - **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
   le client officiel quand le chiffrement de bout en bout n'est pas configuré.
-- **Pas de fichiers virtuels** (fichiers téléchargés seulement à la première ouverture). Les
-  dossiers en mode fichiers virtuels sont refusés, par `ncsyncd` comme par
-  `--isvfsenabled 1`.
+- **Fichiers virtuels : mode suffixe seulement.** Un fichier non téléchargé est un fichier
+  `nom.nextcloud` d'un octet, comme dans le mode suffixe expérimental du client officiel :
+  `ncsync folder add --virtual-files`, `ncsync folder vfs D on|off`,
+  `ncsync availability CHEMIN [--always-local|--online-only]` et
+  `ncsync hydrate FICHIER.nextcloud [--open]` ; dans `nc-client`, les entrées du menu du
+  dossier (« Disponibilité », « Activer/Désactiver la prise en charge des fichiers
+  virtuels ») et la case de l'assistant apparaissent avec `showExperimentalOptions=true`,
+  comme en amont, et ouvrir un fichier `.nextcloud` le télécharge puis l'ouvre. Les
+  fichiers virtuels Windows (`wincfapi`, l'intégration à l'Explorateur) sont refusés
+  (`docs/vfs-plan.md`, V3-V5).
 - **Pas d'intégration au gestionnaire de fichiers** (icônes de statut, menu contextuel), pas
   de partage, pas de notifications Talk, pas de mise à jour automatique. Le client de bureau
   a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux

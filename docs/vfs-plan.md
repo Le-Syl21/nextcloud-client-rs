@@ -841,6 +841,78 @@ user action (V2).
 step 6 shows identical `metadata`/`flags` tables and `NONE` everywhere.
 `egui_kittest` tests for the new menu entries and dialogs.
 
+**Done (2026-12-12):** see `git log 788dbbc..` (this note is the last
+commit of the series).
+
+- Control requests `set-virtual-files`, `set-pin-state`, `availability`,
+  `hydrate`, and `add-folder` with `virtual_files`. Paths are absolute local
+  paths, resolved like `SocketApi`'s `FileData::get`
+  (`socketapi.cpp:1329-1350`); pin changes follow
+  `MAKE_AVAILABLE_LOCALLY` / `MAKE_ONLINE_ONLY` (`:1017-1060`), the
+  hydration follows `Application::openVirtualFile` (`application.cpp:1375-1395`).
+  `FolderSnapshot` carries `virtual_files`, `vfs_switch_pending` and the
+  root `availability`; the engine settings carry `showExperimentalOptions`,
+  `showVirtualFilesOption` and `bestAvailableVfsMode` for the GUI.
+- `ncsync folder add --virtual-files` (the root pin `OnlineOnly` goes
+  straight into the new journal, so it works with and without a daemon),
+  `ncsync folder vfs F on|off` (needs the running engine),
+  `ncsync availability PATH... [--always-local|--online-only] [--json]`,
+  `ncsync hydrate FILE... [--wait|--open]`. Without a daemon, availability
+  and pin changes write the journal and `hydrate` marks the record
+  `VirtualFileDownload` (§6). `--isvfsenabled 1` writes `isVfsEnabled` and
+  creates a suffix folder with an `OnlineOnly` root
+  (`accountsetupfromcommandlinejob.cpp:280-298`).
+- GUI, behind `showVirtualFilesOption` (so `showExperimentalOptions` off
+  Windows, D8): the folder menu "Availability" and "Enable/Disable virtual
+  file support" (`accountsettings.cpp:815-845`, slots `:1099-1260`, with
+  `askExperimentalVirtualFilesFeature`, `guiutility.cpp:87-146`); "Choose
+  what to sync" is hidden on virtual files folders; the availability
+  tooltip on the folder name; a "Subfolders" tree with the "Availability"
+  menu on each subfolder; the folder wizard checkbox (`folderwizard.cpp:589-684`).
+  Upstream texts and their French translations.
+- `nc-client FILE.nextcloud`: a second launch hands the file to the running
+  instance's engine (hydrate, wait for the sync, open with the default
+  application) without raising the window; a first launch does the same
+  with its own engine. `contrib/linux/io.github.le_syl21.nc_client.xml`
+  (`application/vnd.nc-client`, `*.nextcloud`, D11), `MimeType=` and
+  `Exec=nc-client %F` in the `.desktop` file, packaged in
+  `share/mime/packages`.
+- `tools/itest/run-vfs.sh`: §8.2 steps 1-5, and step 6 with the official
+  engine. The official GUI is not needed: `tools/itest/build-vfs-oracle.sh`
+  builds the official suffix plugin and `nextcloudcmd-vfs`, nextcloudcmd
+  34.0.5 plus the 25 lines of `Folder::startVfs` that hand its engine the
+  plugin and set pins (`tools/itest/nextcloudcmd-vfs.patch`). It creates a
+  suffix folder (67 placeholders, one hydrated `AlwaysLocal` directory),
+  `ncsync takeover`, `ncsyncd`'s first sync transfers nothing, `ncsync
+  handback`, and the official engine's next sync is
+  `CSYNC_INSTRUCTION_NONE` on every item; the `metadata` and `flags` tables
+  are identical at each step. This is the deferred V1 acceptance.
+- Tests: `rust_only_daemon_virtual_files_control_requests`,
+  `rust_only_provisioning_virtual_files_folder` (replaces the refusal
+  test), and the virtual files part of the `egui_kittest` window test.
+  `cargo test --workspace`: 680 passed, 1 ignored (679 before). Clippy is
+  clean on Linux and on `x86_64-pc-windows-gnu` (Docker, mingw-w64).
+  `tools/itest/run.sh`, `run-daemon.sh` and `run-vfs.sh` are green.
+  "Consistency check failed" did not show up again (`run-vfs.sh` fails if
+  it does).
+
+**Divergence:** upstream's folder wizard only honours its checkbox for
+cfapi (`folderwizard.cpp:644`, `useVirtualFiles = mode == WindowsCfApi &&
+checked`), so with suffix the checkbox does nothing there. Ours creates a
+suffix folder when it is checked; the experimental question is asked first.
+
+**Deferred:** the hydration start/finish/failure events (only cfapi emits
+them, V4); the GUI's `.nextcloud` launch has not been run from a real
+file manager (its `hydrate_and_wait` is the one `ncsync hydrate --wait`
+runs in `run-vfs.sh`);
+the subfolder tree shows remote folders, without upstream's per-subfolder
+availability text.
+
+**V3 needs first:** the `windows-sys` 0.101 bump (D13) with
+`Win32_Storage_CloudFilters`, and the Windows VM checks of §11 (standard
+user registration, the 4096-byte `FETCH_DATA` alignment) before any
+`VfsCfApi` code.
+
 ### V3. cfapi platform layer (`nc-platform`, Windows)
 
 - Bump `windows-sys` to 0.101.0 in the workspace and add

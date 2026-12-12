@@ -816,6 +816,15 @@ closed. `rust_only_daemon_removed_folder_journal_wiped_after_its_sync`: a
 folder removed by a reload while a download hangs: the answer waits for the
 aborted engine, then the journal is gone and stays gone.
 
+`rust_only_daemon_virtual_files_control_requests` (vfs-plan V2): the
+`hydrate`, `availability` and `set-pin-state` control requests on a suffix
+folder (`SocketApi` `MAKE_AVAILABLE_LOCALLY` / `MAKE_ONLINE_ONLY`,
+`Application::openVirtualFile`), and a path outside every folder.
+The GUI entries (folder menu, subfolder availability, folder wizard
+checkbox, experimental confirmation) are driven in
+`crates/nc-gui/tests/ui.rs`; the suffix mode end to end, with a round trip
+through the official engine, is `tools/itest/run-vfs.sh`.
+
 ## test/testaccountmanager.cpp → `crates/nc-daemon/src/account_config/tests.rs`
 
 | Upstream | Rust | Status |
@@ -961,7 +970,9 @@ rust_only (same file, against a local `TcpListener` server,
 `rust_only_provisioning_writes_account_folder_and_app_password` (the
 account, the folder `0` with the remote path, the password file without a
 keyring, the folder's journal, then "Account alice already exists!" with
-255), `rust_only_provisioning_refuses_virtual_files_and_writes_nothing`,
+255), `rust_only_provisioning_virtual_files_folder` (`--isvfsenabled 1`:
+a `FoldersWithPlaceholders` folder in suffix mode, `isVfsEnabled=true`, an
+`OnlineOnly` root pin in the journal),
 `rust_only_provisioning_wrong_app_password_writes_nothing` (no account,
 no local folder),
 `rust_only_provisioning_non_empty_local_folder_is_rejected`,
