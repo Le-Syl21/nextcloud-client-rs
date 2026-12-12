@@ -186,8 +186,9 @@ screens without a window.
 ## 3. Inventory of the official GUI
 
 Classification: **MUST** (v1), **LATER** (wanted after v1), **N/A** (outside
-our scope: VFS, E2EE, macOS File Provider and sandbox, shell extensions and
-socket API, Windows Explorer navigation pane).
+our scope: E2EE, macOS File Provider and sandbox, shell extensions and
+socket API). Virtual files were N/A at first; they are done since the VFS
+plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 
 ### 3.1 Summary table
 
@@ -197,12 +198,12 @@ socket API, Windows Explorer navigation pane).
 | 2 | Tray context menu | `src/gui/systray.cpp` `setupContextMenu` (l.575) | MUST |
 | 3 | Activities window (status bar + activity list) | `src/gui/activity/qml/*`, `activitylistmodel.cpp`, `syncstatussummary.cpp`, `notificationhandler.cpp`, `WindowAccountHeader.qml` | MUST (Talk reply, file-details menu: LATER) |
 | 4 | Settings dialog (container) | `settingsdialog.cpp`, `settingspanelstyle.cpp`, `settingsswitch.cpp` | MUST |
-| 4.1 | Account page (folders, selective sync inline, status, quota, SSL button, log in/out, remove) | `accountsettings.cpp/.ui`, `folderstatusmodel.cpp`, `folderstatusdelegate.cpp`, `folderstatusview.cpp`, `tooltipupdater.cpp`, `sslbutton.cpp` | MUST (VFS, E2EE, File Provider panels: N/A) |
+| 4.1 | Account page (folders, selective sync inline, status, quota, SSL button, log in/out, remove) | `accountsettings.cpp/.ui`, `folderstatusmodel.cpp`, `folderstatusdelegate.cpp`, `folderstatusview.cpp`, `tooltipupdater.cpp`, `sslbutton.cpp` | MUST (E2EE, File Provider panels: N/A; VFS: done, vfs-plan V2/V5) |
 | 4.2 | General page | `generalsettings.cpp/.ui` | MUST |
 | 4.3 | Advanced page | `advancedsettings.cpp/.ui` | MUST |
 | 4.4 | Info page (about, legal, updater) | `infosettings.cpp/.ui`, `updater/*`, `legalnotice.cpp` | MUST (updater: LATER) |
 | 4.5 | Connection settings (per-account proxy and bandwidth) | `networksettings.cpp/.ui`, `accountmanager.cpp` l.49-57 | MUST |
-| 5 | Account wizard (server, Login Flow v2, basic auth, sync options, advanced, proxy, client certificate) | `wizard/accountwizardcontroller.cpp`, `wizard/qml/*`, `owncloudsetupwizard.cpp` | MUST (virtual-files option: N/A) |
+| 5 | Account wizard (server, Login Flow v2, basic auth, sync options, advanced, proxy, client certificate) | `wizard/accountwizardcontroller.cpp`, `wizard/qml/*`, `owncloudsetupwizard.cpp` | MUST (virtual-files option: LATER, only in the folder wizard for now) |
 | 5b | Browser re-auth window | `wizard/browserreauthwindow.cpp`, `browserreauthcontroller.cpp`, `qml/BrowserReAuthWindow.qml` | MUST |
 | 5c | HTTP password prompt (basic-auth accounts) | `creds/httpcredentialsgui.cpp` | MUST |
 | 6 | Folder wizard ("Add Folder Sync Connection") | `folderwizard.cpp`, `folderwizardsourcepage.ui`, `folderwizardtargetpage.ui` | MUST |
@@ -369,10 +370,11 @@ file-details menu, and a Talk inline reply (both LATER).
 - **Remove folder sync connection**, with the confirmation "This will not
   delete any files".
 
-The VFS entries are N/A.
+The VFS entries ("Availability", "Enable/Disable virtual file support")
+are done (vfs-plan V2).
 
 *Subfolder context menu:* Open folder, Edit Ignored Files, Create new
-folder. Encrypt (E2EE) and Availability (VFS) are N/A.
+folder, Availability (VFS, vfs-plan V2). Encrypt (E2EE) is N/A.
 
 *Shortcuts:* **F6** schedules the selected folder. **Ctrl+F6** clears its
 blacklist, forces remote discovery, then schedules it.
@@ -487,7 +489,9 @@ link. Errors: invalid WebDAV response, redirect, forbidden.
 
 - Avatar, name and server.
 - "Synchronize everything" (with the size needed) or "Choose what to sync"
-  (opens the selective sync dialog). The "Virtual files" choice is N/A.
+  (opens the selective sync dialog). The "Virtual files" choice is LATER
+  here: it exists in the folder wizard (vfs-plan V2/V5) but not yet in the
+  account wizard.
 - The local folder with Choose and the free space. Errors: not enough
   space, folder not chosen, folder not empty.
 - Buttons Back, **Set up later** (account without a folder), **Advanced**

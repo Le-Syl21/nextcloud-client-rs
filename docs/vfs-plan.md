@@ -1,6 +1,7 @@
 # Virtual files (VFS) plan
 
-Status: study, 2026-12-11. V0 to V4 are done (2026-12-11 to 2026-12-12); V5 is next.
+Status: study, 2026-12-11. V0 to V5 are done (2026-12-11 to 2026-12-12); the
+next beta waits for Sylvain's go.
 
 Goal: virtual files, the way the official client does them, so that a user
 can switch between the official client and ours (`ncsync takeover` /
@@ -1036,6 +1037,82 @@ Left as known divergences:
 **Acceptance:** §8.3 passes in full. Then update README, CHANGELOG,
 gui-plan (remove the VFS N/A rows), and test-parity totals. Release as the
 next beta (with Sylvain's go).
+
+**Done (2026-12-12):**
+- Registration under our own provider name `nc-client` (D5 verified in the
+  VM: re-registering a root under another provider keeps the placeholders,
+  their identity and pins), `sidebarDisplayName`, and the official folder's
+  navigation CLSID when there is one (decoded from its `@Variant(QUuid)`),
+  else the null UUID (db8439e, 1b2c60c, 88ae67e).
+- Takeover moves the official `SyncRootManager` key into
+  `[ncsyncdTakeover]` (hex-encoded values) and removes it; handback removes
+  ours and writes the official key back byte for byte (0f88301).
+- Suffix → cfapi upgrade at start (`wipeVirtualFiles` with the suffix
+  plugin, then `wincfapi`), the journal root pin applied with
+  `setRootPinState` once (1b2c60c, fixed in 88ae67e: only a real row).
+- GUI: a drive root disables virtual files (upstream text), adding a VFS
+  folder turns autostart on (ebbbc4d).
+- v34.0.5 → v35.0.5 diff: see the note below.
+
+**§8.3 acceptance in `winvm-old` (official 35.0.5, account `win`, folder
+`C:\Users\pm\NcAccept` → `/Accept`):**
+1. Official wincfapi folder: dehydrated, pinned, hydrated, large (40 MB)
+   files, an opened subfolder, a never-opened one (type 7, `Never2`).
+2. `ncsync takeover`: accepted; the official key moves to the backup.
+3. `nc-client`: first sync with 0 GET/PUT on files (one PROPFIND), journal
+   and `attrib` identical, our key registered with the official CLSID.
+4. Open → hydrated by us; `attrib +U` → dehydrated; `+P` → downloaded;
+   the type-7 folder populates on listing; a new remote file arrives as a
+   placeholder. Pins and states survive a restart of `nc-client` and of
+   `ncsyncd` (after 88ae67e; before, the root files lost their pins).
+5. `nc-client` stopped: opening a placeholder fails with "The cloud file
+   provider exited unexpectedly."
+6. `ncsync handback`: the official key is back, identical; the official
+   client's first sync propagates nothing (0 transfers), journal and
+   `attrib` identical, and it keeps the pins across its own restart.
+7. Same round trip with `ncsyncd` alone: identical results.
+
+Not verified: cancelling a hydration. Windows sent no
+`CANCEL_FETCH_DATA` when the reading process was killed (throttled server,
+reader killed at 4 s of 20 s); the download finished and the file stayed
+hydrated. The callback table is upstream's, so the official client behaves
+the same; the cancel path is only covered by the ported tests.
+
+### V5 note: v34.0.5 → v35.0.5 (2026-12-12)
+
+Diffed (statements compared without the clang-format reflow that makes
+most of the raw diff): `src/libsync/vfs/`, `src/common/vfs.{h,cpp}`,
+`pinstate.h`, `csync.h`, `discovery.cpp`, `syncjournaldb.cpp`,
+`folder.cpp`, `folderman.cpp`, `syncengine.cpp`, `owncloudpropagator.cpp`,
+`propagatedownload.cpp`.
+
+What changes on disk or in a shared journal:
+- cfapi `statTypeVirtualFile`: a directory with the cloud tag is
+  `ItemTypeVirtualDirectory` only when `CfGetPlaceholderStateFromAttributeTag`
+  says `PARTIALLY_ON_DISK`, else `ItemTypeDirectory` (v34: always virtual).
+- cfapi `updatePlaceholderState`: `CF_UPDATE_FLAG_ENABLE_ON_DEMAND_POPULATION`
+  only for `ItemTypeVirtualDirectory` items (v34: every directory).
+- `discovery.cpp` `processFileAnalyzeRemoteInfo`: a remote change keeps
+  the virtual type of the local entry, else of the journal row (v34:
+  file/directory from the server only).
+- New `ItemTypeSkipError = 8` for local entries that cannot be stat'ed;
+  such items are ignored, so the value never reaches the journal.
+- `syncjournaldb.cpp`: drops a `metadata_unique_inode` index (never created
+  by v34 or by this port); `hasFileIds` matches notify_push file ids with
+  the instance id.
+
+Not about VFS: symlink hardening (no download, rename or folder metadata
+through a symlinked path), the macOS sandbox bookmark, the new `openvfs`
+plugin (`Vfs::hydrateFile`, `PluginFactory::prepare`, `socketPath`).
+
+Decision: this port stays on v34.0.5. The two cfapi changes only change
+how directories are classified; both versions read and write the same
+journal types (2/7), and v35's tests relax the same areas
+(`QEXPECT_FAIL`/`QSKIP` "folders on-demand breaks existing tests"), so
+porting them means porting v35's tests too. The acceptance round trip
+with the official 35.0.5 checks that a journal written by one is read by
+the other without any transfer. The symlink hardening is worth a port of
+its own later (all modes).
 
 ### LATER
 

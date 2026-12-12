@@ -4,6 +4,28 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- **Virtual files**, the official client's behaviour (`docs/vfs-plan.md`):
+  - Windows virtual files (`wincfapi`, Cloud Files API): placeholders in Explorer, hydration
+    when a file is opened, folders populated when first listed, Explorer's "Always keep on
+    this device" and "Free up space", the folder registered as `nc-client` under "This PC"
+    with the folder's name. Folders added with virtual files on Windows use this mode, as
+    upstream (`--isvfsenabled 1`, the folder wizard checkbox, shown by default and disabled
+    for a drive root); a suffix folder is upgraded to it at start.
+  - Takeover and handback of Windows virtual files folders: the official client's Explorer
+    registration is kept aside and put back; walked in a Windows 11 virtual machine against
+    the official client 35.0.5, with no transfer either way and every pin kept.
+  - Suffix virtual files (`name.nextcloud`, the official client's experimental mode on Linux
+    and macOS): `ncsync folder add --virtual-files`, `ncsync folder vfs F on|off`,
+    `ncsync availability`, `ncsync hydrate`, the folder menu entries and the wizard checkbox
+    with `showExperimentalOptions=true`; `nc-client` opens `.nextcloud` files.
+  - The upstream virtual files tests are ported (`testsyncvirtualfiles.cpp`,
+    `testsynccfapi.cpp`, the VFS rows of other tests).
+- `navigationPaneClsid` and `securityScopedBookmarkData` are kept when our client saves a
+  folder taken over from the official client.
+- `nc-client`: the folder menu button stays visible with long local paths.
+
 ## 0.1.0-beta.5 (2026-12-10)
 
 - **Windows, after a walk in a Windows 11 virtual machine:**
