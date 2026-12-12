@@ -987,24 +987,34 @@ impl App {
         }
     }
 
+    /// The state icon, local path and remote path of a folder's row.
+    fn folder_row_names(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot, icon: StateIcon) {
+        self.state_icon(ui, icon);
+        let local = nc_daemon::tray_status::short_gui_local_path(&f.local_path, &self.home);
+        let name = ui.add(egui::Label::new(egui::RichText::new(&local).strong()).truncate());
+        if let Some(a) = f.availability {
+            name.on_hover_text(Self::availability_text(a));
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&f.remote_path).weak()).truncate());
+    }
+
     fn folder_row(&mut self, ui: &mut egui::Ui, f: &FolderSnapshot, full: bool) {
         let icon = Self::folder_icon(f);
         ui.horizontal(|ui| {
-            self.state_icon(ui, icon);
-            let name = ui.strong(nc_daemon::tray_status::short_gui_local_path(
-                &f.local_path,
-                &self.home,
-            ));
-            if let Some(a) = f.availability {
-                name.on_hover_text(Self::availability_text(a));
-            }
-            ui.weak(&f.remote_path);
+            // The menu button is laid out first, at the right edge, so that
+            // a long local path is truncated instead of pushing it out of
+            // the window.
             if full {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button("…", |ui| self.folder_menu(ui, f))
                         .response
                         .on_hover_text(t!("folder_menu"));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.folder_row_names(ui, f, icon);
+                    });
                 });
+            } else {
+                self.folder_row_names(ui, f, icon);
             }
         });
         // the folder's line of the tray tooltip (upstream's wording)
