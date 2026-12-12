@@ -629,6 +629,16 @@ impl App {
                         self.wizard_out(out);
                     }
                     Some(Dialog::FolderWizard(w)) => {
+                        // vfs-plan D7: only a running client serves the
+                        // placeholders of a Windows virtual files folder
+                        if cfg!(windows)
+                            && v["ok"] == true
+                            && w.vfs_offer.is_some()
+                            && w.use_virtual_files
+                            && !self.autostart.enabled()
+                        {
+                            let _ = self.autostart.set_enabled(true);
+                        }
                         let out = w.on_added(&v);
                         self.folder_wizard_out(out);
                     }

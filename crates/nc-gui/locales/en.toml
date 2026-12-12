@@ -245,4 +245,5 @@ vfs_experimental_text = "When the \"virtual files\" mode is enabled no files wil
 vfs_experimental_button = "Enable experimental placeholder mode"
 vfs_stay_safe = "Stay safe"
 vfs_use_virtual_files = "Use virtual files instead of downloading content immediately %{experimental}"
+vfs_drive_root = "Virtual files are not supported for Windows partition roots as local folder. Please choose a valid subfolder under drive letter."
 vfs_subfolders = "Subfolders"

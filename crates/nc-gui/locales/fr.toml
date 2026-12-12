@@ -245,4 +245,5 @@ vfs_experimental_text = "Lorsque le mode « fichiers virtuels » est activé, au
 vfs_experimental_button = "Activer le mode expérimental de fichiers virtuels"
 vfs_stay_safe = "Restez prudent"
 vfs_use_virtual_files = "Utiliser les fichiers virtuels au lieu de télécharger le contenu immédiatement %{experimental}"
+vfs_drive_root = "Les fichiers virtuels ne sont pas pris en charge pour les racines de partition Windows comme dossier local. Veuillez choisir un sous-dossier valide sous la lettre de lecteur."
 vfs_subfolders = "Sous-dossiers"

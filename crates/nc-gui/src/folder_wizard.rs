@@ -238,7 +238,16 @@ impl FolderWizard {
                             });
                     });
                 });
-                if let Some(experimental) = self.vfs_offer {
+                // folderwizard.cpp:619-625: no virtual files for a drive root
+                let drive_root = cfg!(windows)
+                    && nc_platform::paths::is_path_windows_drive_partition_root(self.local.trim());
+                if self.vfs_offer.is_some() && drive_root {
+                    self.use_virtual_files = false;
+                    ui.add_enabled(
+                        false,
+                        egui::Checkbox::new(&mut false, t!("vfs_drive_root")),
+                    );
+                } else if let Some(experimental) = self.vfs_offer {
                     let text = t!(
                         "vfs_use_virtual_files",
                         experimental = if experimental {
