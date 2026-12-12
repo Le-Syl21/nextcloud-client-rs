@@ -17,8 +17,9 @@ a `_data` function is counted with its test function, whose data rows all
 run inside the one Rust test. Tests marked *derived* or *rust_only* are
 additions without an upstream counterpart.
 
-Not counted here: test files of later phases not ported yet, GUI tests, and the
-virtual files / end-to-end encryption test files (out of scope).
+Not counted here: test files of later phases not ported yet, GUI tests, the
+Windows virtual files test file (`testsynccfapi.cpp`, `docs/vfs-plan.md`
+V4) and the end-to-end encryption test files (out of scope).
 
 ## Summary
 
@@ -38,6 +39,7 @@ virtual files / end-to-end encryption test files (out of scope).
 | test/testnextcloudpropagator.cpp | 7 | 6 | 0 | 1 |
 | test/testsyncengine.cpp | 57 | 55 | 0 | 2 |
 | test/testsyncmove.cpp | 30 | 29 | 0 | 1 |
+| test/testsyncvirtualfiles.cpp | 33 | 32 | 0 | 1 |
 | test/testsyncconflict.cpp | 15 | 14 | 0 | 1 |
 | test/testremotediscovery.cpp | 7 | 6 | 0 | 1 |
 | test/testsyncdelete.cpp | 3 | 2 | 0 | 1 |
@@ -69,7 +71,7 @@ virtual files / end-to-end encryption test files (out of scope).
 | test/testcookies.cpp | 1 | 0 | 0 | 1 |
 | test/testconnectionvalidator.cpp | 2 | 0 | 0 | 2 |
 | test/testfolder.cpp | 2 | 0 | 0 | 2 |
-| **Total** | **472** | **384** | **0** | **88** |
+| **Total** | **505** | **416** | **0** | **89** |
 
 Phase 1 gate: every FakeFolder test file in the Phase 1 list
 (testsyncengine, testsyncmove, testsyncconflict, testchunkingng,
@@ -395,7 +397,7 @@ bulk upload tests run with the opt-in; `FakePutMultiFileReply` and
 | moveFileToDifferentFolderOnBothSides | move_file_to_different_folder_on_both_sides | ported (idem) |
 | testRenameParallelism | test_rename_parallelism | ported |
 | testRenameParallelismWithBlacklist | test_rename_parallelism_with_blacklist | ported |
-| testMovedWithError (+_data) | test_moved_with_error | adapted (row `Vfs::Off` only; the `WithSuffix` and `WindowsCfApi` rows need VFS: n/a) |
+| testMovedWithError (+_data) | test_moved_with_error | adapted (rows `Vfs::Off` and `Vfs::WithSuffix`; the Windows-only `WindowsCfApi` row comes with the cfapi plugin, `docs/vfs-plan.md` V4; skipped on macOS like upstream) |
 | testRenameDeepHierarchy | test_rename_deep_hierarchy | ported |
 | testRenameSameFileInMultiplePaths | test_rename_same_file_in_multiple_paths | ported |
 | testBlockRenameTopFolderFromGroupFolder | test_block_rename_top_folder_from_group_folder | ported |
@@ -409,6 +411,47 @@ bulk upload tests run with the opt-in; `FakePutMultiFileReply` and
 | testUpload412SchedulesRediscovery | test_upload412_schedules_rediscovery | ported |
 | testUpload423ClearsStaleLockState | test_upload423_clears_stale_lock_state | ported |
 | testDeletedDirPrefixDoesNotMatchSibling | test_deleted_dir_prefix_does_not_match_sibling | ported |
+
+## test/testsyncvirtualfiles.cpp → `crates/nc-testutils/tests/testsyncvirtualfiles.rs`
+
+Upstream does not build this file on Apple (`test/CMakeLists.txt`); the
+port runs on every OS.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | — | n/a (logger / QStandardPaths setup) |
+| testVirtualFileLifecycle (+_data: with and without local discovery) | test_virtual_file_lifecycle | ported |
+| testVirtualFileConflict | test_virtual_file_conflict | ported |
+| testWithNormalSync | test_with_normal_sync | ported |
+| testVirtualFileDownload | test_virtual_file_download | ported |
+| testVirtualFileDownloadResume | test_virtual_file_download_resume | ported |
+| testNewFilesNotVirtual | test_new_files_not_virtual | ported |
+| testDownloadRecursive | test_download_recursive | ported |
+| testRenameToVirtual | test_rename_to_virtual | ported |
+| testRenameVirtual | test_rename_virtual | ported |
+| testRenameVirtual2 | test_rename_virtual2 | ported |
+| testCreateFileWithTrailingSpaces_acceptAndRejectInvalidFileName | test_create_file_with_trailing_spaces_accept_and_reject_invalid_file_name | ported |
+| testCreateFileWithTrailingSpaces_acceptAndRejectInvalidFileName_enforceWindowsNamingRules | test_create_file_with_trailing_spaces_accept_and_reject_invalid_file_name_enforce_windows_naming_rules | ported |
+| testCreateFileWithTrailingSpaces_remoteDontGetRenamedAutomatically | test_create_file_with_trailing_spaces_remote_dont_get_renamed_automatically | ported |
+| testCreateFileWithTrailingSpaces_remoteGetRenamedManually | test_create_file_with_trailing_spaces_remote_get_renamed_manually | ported |
+| testSyncDehydration | test_sync_dehydration | ported |
+| testWipeVirtualSuffixFiles | test_wipe_virtual_suffix_files | ported |
+| testNewVirtuals | test_new_virtuals | ported |
+| testSuffixFilesWhileLocalHydrated | test_suffix_files_while_local_hydrated | ported |
+| testExtraFilesLocalDehydrated | test_extra_files_local_dehydrated | ported |
+| testAvailability | test_availability | ported |
+| testPinStateLocals | test_pin_state_locals | ported |
+| testIncompatiblePins | test_incompatible_pins | ported |
+| testPlaceHolderExist | test_place_holder_exist | ported |
+| testUpdateMetadataErrorManagement | test_update_metadata_error_management | ported |
+| testInvalidFutureMtimeRecovery | test_invalid_future_mtime_recovery | ported |
+| testInvalidMtimeLocalDiscovery | test_invalid_mtime_local_discovery | adapted (the `aboutToPropagate` check is an `about_to_propagate` callback) |
+| testServer_caseClash_createConflict | test_server_case_clash_create_conflict | ported |
+| testServer_subFolderCaseClash_createConflict | test_server_sub_folder_case_clash_create_conflict | ported |
+| testServer_caseClash_createConflictOnMove | test_server_case_clash_create_conflict_on_move | ported |
+| testServer_subFolderCaseClash_createConflictOnMove | test_server_sub_folder_case_clash_create_conflict_on_move | ported |
+| testDataFingerPrint | test_data_finger_print | ported |
+| testLockFile_lockedFileReadOnly_afterSync | test_lock_file_locked_file_read_only_after_sync | ported |
 
 ## test/testsyncconflict.cpp → `crates/nc-testutils/tests/testsyncconflict.rs`
 
