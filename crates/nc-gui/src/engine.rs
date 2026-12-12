@@ -212,11 +212,14 @@ fn build(
 }
 
 /// Connects to the engine of `location` (see the module documentation).
-/// `notices` receives [`Notice::Show`] from a second launch.
+/// `notices` receives [`Notice::Show`] from a second launch. With `show`
+/// false, a GUI already running is only checked, not raised (a launch to
+/// open a virtual file).
 pub fn connect(
     location: &ConfigLocation,
     notices: mpsc::Sender<Notice>,
     waker: Waker,
+    show: bool,
 ) -> Result<Engine, StartError> {
     let socket = nc_daemon::control::default_socket_path(location);
     match InstanceGuard::acquire(location, PROGRAM) {
@@ -239,10 +242,12 @@ pub fn connect(
             })
         }
         Err(GuardError::Held { holder, .. }) => {
+            // KDSingleApplication: the message goes to the running instance.
             let remote = Remote::new(&socket);
             let program = holder.map(|h| h.program).unwrap_or_default();
             if program == PROGRAM {
-                return match remote.request(Request::Show).blocking_recv() {
+                let request = if show { Request::Show } else { Request::Status };
+                return match remote.request(request).blocking_recv() {
                     Ok(r) if r["ok"] == true => Err(StartError::AlreadyRunning),
                     _ => Err(StartError::Failed(format!(
                         "another nc-client holds {} but does not answer on {}",

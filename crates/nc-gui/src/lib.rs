@@ -29,6 +29,10 @@ use std::process::ExitCode;
 
 use nc_daemon::config_file::ConfigLocation;
 
+/// The suffix of the virtual files `nc-client` opens
+/// (`APPLICATION_DOTVIRTUALFILE_SUFFIX`).
+pub const VIRTUAL_FILE_SUFFIX: &str = nc_daemon::ui_event::APPLICATION_DOTVIRTUALFILE_SUFFIX;
+
 /// How the GUI is started.
 #[derive(Clone, Debug, Default)]
 pub struct RunOptions {
@@ -36,6 +40,9 @@ pub struct RunOptions {
     pub background: bool,
     /// Another configuration file than the user's `ncsyncd.cfg`.
     pub config: Option<std::path::PathBuf>,
+    /// Virtual files to open (`name.nextcloud`, a double click in the file
+    /// manager): hydrated, then opened (`Application::openVirtualFile`).
+    pub virtual_files: Vec<std::path::PathBuf>,
 }
 
 /// Runs the GUI until the user quits.
@@ -52,8 +59,18 @@ pub fn run(options: RunOptions) -> ExitCode {
     }
     let waker = engine::Waker::default();
     let (notices_tx, notices_rx) = std::sync::mpsc::channel();
-    let engine = match engine::connect(&location, notices_tx.clone(), waker.clone()) {
+    let socket = nc_daemon::control::default_socket_path(&location);
+    let show = options.virtual_files.is_empty();
+    let engine = match engine::connect(&location, notices_tx.clone(), waker.clone(), show) {
         Ok(e) => e,
+        Err(engine::StartError::AlreadyRunning) if !show => {
+            // The running instance hydrates; this launch waits and opens.
+            return if open_virtual_files(&socket, &options.virtual_files) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Err(engine::StartError::AlreadyRunning) => {
             log::info!(target: "nextcloud.gui", "{}", engine::StartError::AlreadyRunning);
             return ExitCode::SUCCESS;
@@ -76,7 +93,7 @@ pub fn run(options: RunOptions) -> ExitCode {
         })
         .with_inner_size([560.0, 640.0])
         .with_min_inner_size([360.0, 320.0])
-        .with_visible(!options.background);
+        .with_visible(!options.background && show);
     let native = eframe::NativeOptions {
         viewport,
         persistence_path: dirs::config_dir().map(|d| d.join("nc-client/window.ron")),
@@ -86,7 +103,19 @@ pub fn run(options: RunOptions) -> ExitCode {
         ..Default::default()
     };
     let config_file = location.config_file.to_string_lossy().into_owned();
-    let background = options.background;
+    // Opening a virtual file does not show the window.
+    let background = options.background || !show;
+    if !show {
+        let files = options.virtual_files.clone();
+        let spawned = std::thread::Builder::new()
+            .name("nc-open-virtual-files".to_owned())
+            .spawn(move || {
+                open_virtual_files(&socket, &files);
+            });
+        if let Err(e) = spawned {
+            log::error!(target: "nextcloud.gui", "cannot open the virtual files: {e}");
+        }
+    }
     let result = eframe::run_native(
         autostart::APP_NAME,
         native,
@@ -110,4 +139,40 @@ pub fn run(options: RunOptions) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `Application::openVirtualFile(filename)` (`application.cpp:1375-1395`)
+/// through the engine's control endpoint (this process' engine or the
+/// running instance's): hydrate each file, wait for the folder's sync,
+/// then open the real file. False when one of them failed.
+pub fn open_virtual_files(socket: &std::path::Path, files: &[std::path::PathBuf]) -> bool {
+    let client = nc_daemon::client::Remote::new(socket);
+    let mut ok = true;
+    for f in files {
+        let path = std::path::absolute(f).unwrap_or_else(|_| f.clone());
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let path = nc_platform::paths::from_native(&path.to_string_lossy());
+        match nc_daemon::client::hydrate_and_wait(
+            &client,
+            &path,
+            nc_daemon::client::HYDRATION_TIMEOUT,
+        ) {
+            Ok(Some(file)) => {
+                if let Err(e) = opener::open(&file) {
+                    log::warn!(target: "nextcloud.gui", "cannot open {}: {e}", file.display());
+                    ok = false;
+                }
+            }
+            Ok(None) => {
+                log::warn!(target: "nextcloud.gui", "{path} was not downloaded by the sync");
+                ok = false;
+            }
+            Err(e) => {
+                // Upstream only logs ("TODO: show a QMessageBox for errors").
+                log::warn!(target: "nextcloud.gui", "Can't open {path}: {e}");
+                ok = false;
+            }
+        }
+    }
+    ok
 }

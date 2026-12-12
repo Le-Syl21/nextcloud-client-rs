@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+SPDX-License-Identifier: GPL-2.0-or-later
+
+The virtual files of suffix mode (upstream src/gui/owncloud.xml.in), with a
+MIME type of our own (docs/vfs-plan.md D11): install it in
+share/mime/packages/ and run update-mime-database.
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.nc-client">
+    <comment>nc-client virtual files</comment>
+    <glob pattern="*.nextcloud"/>
+  </mime-type>
+</mime-info>

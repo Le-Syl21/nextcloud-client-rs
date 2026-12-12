@@ -216,10 +216,11 @@ jobs:
       - name: Package
         run: |
           name=nextcloud-client-rs-${{ matrix.label }}
-          mkdir -p "$name/systemd" "$name/share/applications" "$name/share/icons/hicolor/256x256/apps"
+          mkdir -p "$name/systemd" "$name/share/applications" "$name/share/mime/packages" "$name/share/icons/hicolor/256x256/apps"
           cp target/release/ncsync target/release/ncsyncd target/release/nc-client README.md CHANGELOG.md LICENSE "$name/"
           cp contrib/systemd/ncsyncd.service contrib/systemd/ncsyncd@.service "$name/systemd/"
           cp contrib/linux/io.github.le_syl21.nc_client.desktop "$name/share/applications/"
+          cp contrib/linux/io.github.le_syl21.nc_client.xml "$name/share/mime/packages/"
           cargo run --locked --release -p nc-gui --example app_icon -- icons 256
           cp icons/256.png "$name/share/icons/hicolor/256x256/apps/io.github.le_syl21.nc_client.png"
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
