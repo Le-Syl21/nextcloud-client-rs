@@ -741,7 +741,7 @@ fn rust_only_daemon_suffix_virtual_files_folder() {
         );
 
         // Virtual files off: the placeholders become real files.
-        fm.set_virtual_files_enabled(&alias, false);
+        fm.set_virtual_files_enabled(&alias, false).unwrap();
         assert!(!fm.folder(&alias).unwrap().virtual_files_enabled());
         pump_until(&mut fm, &mut rx, "the hydrated files", || {
             dir.join("S/s2").exists() && !dir.join("A/a1.nextcloud").exists()
@@ -755,6 +755,145 @@ fn rust_only_daemon_suffix_virtual_files_folder() {
             fake_folder.current_local_state(),
             fake_folder.current_remote_state()
         );
+    });
+}
+
+/// rust_only: the virtual files control requests on a suffix folder
+/// (`docs/vfs-plan.md` V2): `hydrate` downloads one placeholder,
+/// `availability` reports it, `set-pin-state` frees the space again and
+/// pins a folder, and `set-virtual-files` is refused for a path outside the
+/// folders.
+// Pending on Windows: see above (second journal connection).
+#[cfg(not(windows))]
+#[test]
+fn rust_only_daemon_virtual_files_control_requests() {
+    use nc_daemon::control::{PinStateArg, Request, handle};
+    use nc_sync::vfs::{PinState, VfsMode};
+
+    let fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut fm = FolderMan::new(
+            &tx,
+            FolderManSettings::default(),
+            Box::new(NullSettingsStore),
+            nc_daemon::folder_man::no_watcher(),
+        );
+        fm.add_fake_connected_account("0", fake_folder.account().clone());
+        for d in ["A", "B", "C", "S"] {
+            std::fs::remove_dir_all(fake_folder.local_dir().join(d)).unwrap();
+        }
+        let alias = fm
+            .add_folder_from_settings(
+                "0",
+                Definition {
+                    alias: "0".to_owned(),
+                    local_path: fake_folder.local_path(),
+                    journal_path: ".sync_test.db".to_owned(),
+                    target_path: "/".to_owned(),
+                    virtual_files_mode: VfsMode::WithSuffix,
+                    ..Definition::default()
+                },
+                true,
+            )
+            .unwrap();
+        fm.set_root_pin_state(&alias, PinState::OnlineOnly);
+        let dir = fake_folder.local_dir().to_path_buf();
+        let path = |p: &str| dir.join(p).to_string_lossy().into_owned();
+        pump_until(&mut fm, &mut rx, "the placeholders", || {
+            dir.join("A/a1.nextcloud").exists() && dir.join("S/s2.nextcloud").exists()
+        })
+        .await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+        let snapshot = nc_daemon::ui_event::FolderSnapshot::of(&fm, fm.folder(&alias).unwrap());
+        assert!(snapshot.virtual_files);
+        assert_eq!(
+            snapshot.availability,
+            Some(nc_daemon::ui_event::Availability::OnlineOnly)
+        );
+
+        // hydrate: only the suffix file is accepted
+        let r = handle(&mut fm, Request::Hydrate { path: path("A/a1") });
+        assert_eq!(r["ok"], false, "{r}");
+        let r = handle(
+            &mut fm,
+            Request::Hydrate {
+                path: path("A/a1.nextcloud"),
+            },
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["folder"], alias.as_str());
+        assert_eq!(r["path"], "A/a1.nextcloud");
+        assert_eq!(r["file"], path("A/a1").as_str());
+        pump_until(&mut fm, &mut rx, "the hydrated file", || {
+            dir.join("A/a1").exists() && !dir.join("A/a1.nextcloud").exists()
+        })
+        .await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+        assert!(dir.join("A/a2.nextcloud").exists());
+        let r = handle(&mut fm, Request::Availability { path: path("A/a1") });
+        assert_eq!(r["availability"], "all-hydrated", "{r}");
+        let r = handle(&mut fm, Request::Availability { path: path("A") });
+        assert_eq!(r["availability"], "mixed", "{r}");
+        let r = handle(&mut fm, Request::Availability { path: path("") });
+        assert_eq!(r["path"], "");
+        assert_eq!(r["availability"], "mixed", "{r}");
+
+        // free up local space again
+        let r = handle(
+            &mut fm,
+            Request::SetPinState {
+                path: path("A/a1"),
+                state: PinStateArg::OnlineOnly,
+            },
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        pump_until(&mut fm, &mut rx, "the dehydrated file", || {
+            !dir.join("A/a1").exists() && dir.join("A/a1.nextcloud").exists()
+        })
+        .await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+
+        // make a folder always available locally
+        let r = handle(
+            &mut fm,
+            Request::SetPinState {
+                path: path("B"),
+                state: PinStateArg::AlwaysLocal,
+            },
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        pump_until(&mut fm, &mut rx, "the pinned folder", || {
+            dir.join("B/b1").exists() && dir.join("B/b2").exists()
+        })
+        .await;
+        while fm.is_any_sync_running() {
+            pump_until(&mut fm, &mut rx, "idle", || true).await;
+        }
+        let r = handle(&mut fm, Request::Availability { path: path("B") });
+        assert_eq!(r["availability"], "always-local", "{r}");
+
+        // outside the folders
+        let r = handle(
+            &mut fm,
+            Request::SetPinState {
+                path: "/nonexistent/x".into(),
+                state: PinStateArg::AlwaysLocal,
+            },
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        drop(fm);
     });
 }
 

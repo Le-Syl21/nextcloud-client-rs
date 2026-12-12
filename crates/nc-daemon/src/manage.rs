@@ -364,6 +364,33 @@ pub fn add_folder(
     remote_path: &str,
     account_id: Option<&str>,
 ) -> Result<FolderDefinition, ManageError> {
+    add_folder_with(ctx, local_dir, remote_path, account_id, false)
+}
+
+/// [`add_folder`], with virtual files when `virtual_files`
+/// (`AccountSettings::slotFolderWizardAccepted` with "useVirtualFiles":
+/// the best available mode, saved in `FoldersWithPlaceholders`, and the
+/// root pin state `OnlineOnly`, written in the new journal before a daemon
+/// loads the folder).
+pub fn add_folder_with(
+    ctx: &Context,
+    local_dir: &str,
+    remote_path: &str,
+    account_id: Option<&str>,
+    virtual_files: bool,
+) -> Result<FolderDefinition, ManageError> {
+    let vfs_mode = if virtual_files {
+        match nc_sync::vfs::best_available_vfs_mode() {
+            nc_sync::vfs::VfsMode::Off => {
+                return Err(ManageError::Usage(
+                    "virtual files are not available on this system".to_owned(),
+                ));
+            }
+            m => m,
+        }
+    } else {
+        nc_sync::vfs::VfsMode::Off
+    };
     let path = ctx.location.config_file.clone();
     let settings = ctx.load()?;
     let accounts = load_accounts(&settings).accounts;
@@ -395,6 +422,7 @@ pub fn add_folder(
             ignore_hidden_files: folders
                 .first()
                 .is_some_and(|f| f.definition.ignore_hidden_files),
+            virtual_files_mode: vfs_mode,
             ..Default::default()
         };
         def.alias = allocate_alias("", &all_aliases(s), &[]);
@@ -403,11 +431,26 @@ pub fn add_folder(
         let one_account_only = !folders
             .iter()
             .any(|f| clean_path(&folder_canonical_path(&f.definition.local_path)) == clean);
-        let group = choose_group(false, one_account_only, one_account_only);
+        let group = choose_group(
+            vfs_mode != nc_sync::vfs::VfsMode::Off,
+            one_account_only,
+            one_account_only,
+        );
         save_folder(s, &account.id, group, &def);
         (def, group)
     })?;
+    if vfs_mode != nc_sync::vfs::VfsMode::Off {
+        set_root_pin_state_in_journal(&def, nc_sync::vfs::PinState::OnlineOnly);
+    }
     Ok(def)
+}
+
+/// `folder->setRootPinState(state)` for a folder no engine has loaded
+/// yet: suffix and off keep pin states in the journal, which the engine
+/// reads when it loads the folder.
+pub fn set_root_pin_state_in_journal(def: &FolderDefinition, state: nc_sync::vfs::PinState) {
+    let journal = nc_journal::journal::SyncJournalDb::new(def.absolute_journal_path());
+    nc_sync::vfs::set_pin_state_in_db(&journal, "", state);
 }
 
 /// A folder removed from the configuration.
@@ -690,6 +733,137 @@ pub fn apply_selective_sync(
     let journal = nc_journal::journal::SyncJournalDb::new(def.absolute_journal_path());
     let result = crate::selective_sync::apply(&journal, exclude, include)
         .map_err(|e| ManageError::Usage(e.to_string()));
+    journal.close();
+    result
+}
+
+/// The folder of a local path and the path inside it (empty for the
+/// folder itself), like `FolderMan::folderForPath` and
+/// `SocketApi::FileData::get`, for the virtual files actions without a
+/// running daemon.
+pub fn folder_for_path(
+    settings: &Settings,
+    path: &str,
+) -> Result<(FolderSummary, String), ManageError> {
+    let wanted = std::path::absolute(path)
+        .map(|p| clean_path(&p.to_string_lossy()))
+        .unwrap_or_else(|_| clean_path(path));
+    for f in list_folders(settings) {
+        let root = clean_path(&f.local_path);
+        if wanted == root {
+            return Ok((f, String::new()));
+        }
+        if let Some(rel) = wanted.strip_prefix(&root).and_then(|r| r.strip_prefix('/')) {
+            let rel = rel.to_owned();
+            return Ok((f, rel));
+        }
+    }
+    Err(ManageError::Usage(format!(
+        "{path} is not inside a configured folder"
+    )))
+}
+
+/// The journal of a suffix virtual files folder that no engine has
+/// loaded: the pin states live there (`Vfs::setPinStateInDb`). Only suffix
+/// mode keeps them in the journal; a folder without virtual files is
+/// refused.
+fn suffix_journal(
+    folder: &FolderSummary,
+) -> Result<nc_journal::journal::SyncJournalDb, ManageError> {
+    match folder.virtual_files_mode {
+        "suffix" => {}
+        "off" => {
+            return Err(ManageError::Usage(format!(
+                "folder {} does not use virtual files",
+                folder.alias
+            )));
+        }
+        m => {
+            return Err(ManageError::Usage(format!(
+                "folder {} uses virtual files mode {m}, which needs a running engine",
+                folder.alias
+            )));
+        }
+    }
+    let def = FolderDefinition {
+        local_path: folder.local_path.clone(),
+        journal_path: folder.journal_path.clone(),
+        ..FolderDefinition::default()
+    };
+    let path = def.absolute_journal_path();
+    if !Path::new(&path).exists() {
+        return Err(ManageError::Usage(format!(
+            "folder {} has no sync journal yet: start ncsyncd first",
+            folder.alias
+        )));
+    }
+    Ok(nc_journal::journal::SyncJournalDb::new(path))
+}
+
+/// `Vfs::setPinState` without a running engine (suffix mode: in the
+/// journal; the engine's next start runs a full local discovery, which
+/// applies it).
+pub fn set_pin_state_offline(
+    folder: &FolderSummary,
+    relative_path: &str,
+    state: nc_sync::vfs::PinState,
+) -> Result<(), ManageError> {
+    let journal = suffix_journal(folder)?;
+    nc_sync::vfs::set_pin_state_in_db(&journal, relative_path, state);
+    journal.close();
+    Ok(())
+}
+
+/// `Vfs::availability` without a running engine (suffix mode).
+pub fn availability_offline(
+    folder: &FolderSummary,
+    relative_path: &str,
+) -> Result<nc_journal::pinstate::VfsItemAvailability, ManageError> {
+    use nc_sync::vfs::AvailabilityError;
+    let journal = suffix_journal(folder)?;
+    let result = nc_sync::vfs::availability_in_db(&journal, relative_path);
+    journal.close();
+    match result {
+        Ok(a) => Ok(a),
+        Err(AvailabilityError::DbError) => Ok(nc_journal::pinstate::VfsItemAvailability::Mixed),
+        Err(AvailabilityError::NoSuchItem) => Err(ManageError::Usage(format!(
+            "{relative_path:?} is not known to the sync journal of folder {}",
+            folder.alias
+        ))),
+    }
+}
+
+/// `Folder::implicitlyHydrateFile(relativepath)` (`folder.cpp:845-883`)
+/// without a running engine: the journal marks the file for download
+/// (`ItemTypeVirtualFileDownload`), and the engine's next sync downloads
+/// it. `relative_path` is the journal path (with the suffix).
+pub fn hydrate_offline(folder: &FolderSummary, relative_path: &str) -> Result<(), ManageError> {
+    use nc_sync::vfs::PinState;
+    let journal = suffix_journal(folder)?;
+    let result = (|| {
+        let mut record = journal
+            .get_file_record(relative_path.as_bytes())
+            .map_err(|e| ManageError::Io(format!("could not get file from local DB: {e}")))?
+            .filter(|r| r.is_valid())
+            .ok_or_else(|| {
+                ManageError::Usage(format!("{relative_path} is not in the sync journal"))
+            })?;
+        if !record.is_virtual_file() {
+            return Err(ManageError::Usage(format!(
+                "{relative_path} is not a virtual file"
+            )));
+        }
+        record.item_type = nc_journal::csync::ItemType::VirtualFileDownload;
+        journal
+            .set_file_record(&record)
+            .map_err(|e| ManageError::Io(format!("could not write the sync journal: {e}")))?;
+        // Change the file's pin state if it's contradictory to being hydrated
+        // (suffix-virtual file's pin state is stored at the hydrated path)
+        if nc_sync::vfs::pin_state_in_db(&journal, relative_path) == Some(PinState::OnlineOnly) {
+            nc_sync::vfs::set_pin_state_in_db(&journal, relative_path, PinState::Unspecified);
+        }
+        Ok(())
+    })();
     journal.close();
     result
 }

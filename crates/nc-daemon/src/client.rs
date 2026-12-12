@@ -369,3 +369,71 @@ impl Remote {
         Ok(Subscription { rx })
     }
 }
+
+/// How long [`hydrate_and_wait`] waits for the folder's sync by default.
+pub const HYDRATION_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// `Application::openVirtualFile(filename)` (`application.cpp:1375-1395`)
+/// for a requester outside the engine (`ncsync hydrate --open`, `nc-client`
+/// launched on a `.nextcloud` file): asks the engine to hydrate `path`,
+/// then waits for the end of the folder's sync. Answers the hydrated file,
+/// or `None` when it does not exist after the sync (upstream then opens
+/// nothing). Upstream waits for the next `syncFinished`; a sync that ends
+/// with the folder scheduled again (the hydration came during that sync)
+/// is not the one that hydrates, so the wait goes on to the next one.
+pub fn hydrate_and_wait(
+    client: &dyn EngineClient,
+    path: &str,
+    timeout: Duration,
+) -> Result<Option<PathBuf>, String> {
+    let mut events = client.subscribe();
+    let answer = client
+        .request(Request::Hydrate {
+            path: path.to_owned(),
+        })
+        .blocking_recv()
+        .map_err(|_| "the engine did not answer".to_owned())?;
+    if answer["ok"] != true {
+        return Err(answer["error"].as_str().unwrap_or("error").to_owned());
+    }
+    let folder = answer["folder"].as_str().unwrap_or_default().to_owned();
+    let file = PathBuf::from(answer["file"].as_str().unwrap_or_default());
+    // A sync already running counts (its end is the next syncFinished).
+    let mut running = client
+        .request(Request::Status)
+        .blocking_recv()
+        .ok()
+        .and_then(|s| crate::ui_event::Snapshot::from_response(&s))
+        .is_some_and(|s| s.folders.iter().any(|f| f.alias == folder && f.syncing));
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match events.try_recv() {
+            Ok(UiEvent::FolderStateChanged { folder: f }) if f.alias == folder => {
+                if f.syncing {
+                    running = true;
+                } else if running {
+                    if file.exists() || !f.scheduled {
+                        break;
+                    }
+                    running = false;
+                }
+            }
+            Ok(UiEvent::Progress { folder: f, .. }) if f == folder => running = true,
+            Ok(UiEvent::FolderRemoved { folder: f }) if f == folder => {
+                return Err(format!("folder {folder} was removed"));
+            }
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "folder {folder} did not finish its sync within {} s",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryRecvError::Closed) => return Err("the engine stopped".to_owned()),
+        }
+    }
+    Ok(file.exists().then_some(file))
+}

@@ -100,7 +100,10 @@ fn file_key(name: &str) -> String {
     }
 }
 
-/// The current values, defaults included (`ConfigFile`'s getters).
+/// The current values, defaults included (`ConfigFile`'s getters). Also
+/// read-only values a GUI needs for its virtual files entries:
+/// `showExperimentalOptions`, `showVirtualFilesOption`
+/// (`Theme::showVirtualFilesOption`) and `bestAvailableVfsMode`.
 pub fn read(settings: &Settings) -> Value {
     let cfg = ConfigFile::new(settings);
     let (use_limit, limit) = cfg.new_big_folder_size_limit();
@@ -120,6 +123,9 @@ pub fn read(settings: &Settings) -> Value {
         "confirmExternalStorage": cfg.confirm_external_storage(),
         "moveToTrash": cfg.move_to_trash(),
         "remotePollInterval": cfg.remote_poll_interval().as_millis() as i64,
+        "showExperimentalOptions": cfg.show_experimental_options(),
+        "showVirtualFilesOption": cfg.show_virtual_files_option(),
+        "bestAvailableVfsMode": nc_sync::vfs::best_available_vfs_mode().as_str(),
     })
 }
 
@@ -182,6 +188,7 @@ mod tests {
             json!({"moveToTrash": 1}),
             json!({"remotePollInterval": 100}),
             json!({"moveToTrash": true, "nope": true}),
+            json!({"showExperimentalOptions": true}),
         ] {
             assert!(write(&mut s, bad.as_object().unwrap()).is_err(), "{bad}");
         }

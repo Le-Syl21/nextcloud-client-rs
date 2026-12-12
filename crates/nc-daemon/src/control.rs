@@ -26,6 +26,16 @@
 //! (`FolderStatusModel::slotApplySelectiveSync`) and answers with its
 //! blacklist (no change when both lists are empty).
 //!
+//! The virtual files requests replace the file manager extension
+//! (`docs/vfs-plan.md` §6): `set-virtual-files` is "Enable / Disable
+//! virtual file support" (`AccountSettings::slotEnableVfsCurrentFolder`,
+//! `slotDisableVfsCurrentFolder`), `set-pin-state` is the socket API's
+//! `MAKE_AVAILABLE_LOCALLY` / `MAKE_ONLINE_ONLY` (and "Availability" of
+//! the folder menu for a folder's root), `availability` is the current
+//! availability the socket API shows in its menu, and `hydrate` is
+//! `Application::openVirtualFile` without the opening (the requester opens
+//! the file once the folder's sync is done).
+//!
 //! The GUI's operations change the configuration file and reload it, the
 //! way the official client's dialogs change `AccountManager` and
 //! `FolderMan` (handled by the event loop's
@@ -143,6 +153,35 @@ pub enum Request {
         /// The account id (may be left out when there is one account).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+        /// "Use virtual files instead of downloading content immediately":
+        /// the folder uses the best available virtual files mode and its
+        /// root starts online only.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        virtual_files: bool,
+    },
+    /// Enable or disable the virtual files of a folder (deferred until its
+    /// running sync is terminated).
+    SetVirtualFiles {
+        /// The folder's alias or local path.
+        folder: String,
+        enabled: bool,
+    },
+    /// Set the pin state of a file or folder inside a synced folder (its
+    /// local path; the folder's own path sets the root pin state), then
+    /// sync.
+    SetPinState {
+        path: String,
+        state: PinStateArg,
+    },
+    /// The availability of a file or folder inside a synced folder (its
+    /// local path).
+    Availability {
+        path: String,
+    },
+    /// Hydrate a virtual file (its local path, `name.nextcloud` in suffix
+    /// mode): it is downloaded by the folder's next sync.
+    Hydrate {
+        path: String,
     },
     /// "Remove folder sync connection" (`FolderMan::removeFolder`): the
     /// files are kept, the journal deleted. A folder taken over from the
@@ -199,6 +238,31 @@ pub enum Request {
     },
 }
 
+/// The pin states a user can set (`PinState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PinStateArg {
+    /// "Make always available locally".
+    AlwaysLocal,
+    /// "Free up local space".
+    OnlineOnly,
+    /// No decision: keep what is there.
+    Unspecified,
+    /// Like the parent folder.
+    Inherited,
+}
+
+impl From<PinStateArg> for nc_sync::vfs::PinState {
+    fn from(s: PinStateArg) -> Self {
+        match s {
+            PinStateArg::AlwaysLocal => Self::AlwaysLocal,
+            PinStateArg::OnlineOnly => Self::OnlineOnly,
+            PinStateArg::Unspecified => Self::Unspecified,
+            PinStateArg::Inherited => Self::Inherited,
+        }
+    }
+}
+
 fn root_path() -> String {
     "/".to_owned()
 }
@@ -247,6 +311,10 @@ impl Request {
                 | Self::Resume { .. }
                 | Self::SyncNow { .. }
                 | Self::SelectiveSync { .. }
+                | Self::SetVirtualFiles { .. }
+                | Self::SetPinState { .. }
+                | Self::Availability { .. }
+                | Self::Hydrate { .. }
         )
     }
 }
@@ -277,6 +345,31 @@ pub fn handle(fm: &mut FolderMan, request: Request) -> Response {
             exclude,
             include,
         } => selective_sync(fm, &folder, &exclude, &include),
+        Request::SetVirtualFiles { folder, enabled } => set_virtual_files(fm, &folder, enabled),
+        Request::SetPinState { path, state } => {
+            match fm.set_pin_state_for_path(&path, state.into()) {
+                Ok(d) => json!({"ok": true, "folder": d.alias, "path": d.relative_path}),
+                Err(e) => error(e),
+            }
+        }
+        Request::Availability { path } => match fm.availability_for_path(&path) {
+            Ok((d, availability)) => json!({
+                "ok": true,
+                "folder": d.alias,
+                "path": d.relative_path,
+                "availability": crate::ui_event::Availability::from(availability),
+            }),
+            Err(e) => error(e),
+        },
+        Request::Hydrate { path } => match fm.hydrate_path(&path) {
+            Ok((d, file)) => json!({
+                "ok": true,
+                "folder": d.alias,
+                "path": d.relative_path,
+                "file": file,
+            }),
+            Err(e) => error(e),
+        },
         // The event loop's hooks answer the others (they need the
         // configuration); a subscription is a connection of its own.
         r => error(format!("{} is not available here", r.command())),
@@ -303,6 +396,17 @@ fn selective_sync(
         }),
         Some(Err(e)) => error(e.to_string()),
         None => error(format!("no such folder: {folder}")),
+    }
+}
+
+fn set_virtual_files(fm: &mut FolderMan, folder: &str, enabled: bool) -> Response {
+    let alias = match aliases(fm, Some(folder)) {
+        Ok(a) => a[0].clone(),
+        Err(e) => return e,
+    };
+    match fm.set_virtual_files_enabled(&alias, enabled) {
+        Ok(pending) => json!({"ok": true, "folder": alias, "pending": pending}),
+        Err(e) => error(e),
     }
 }
 
@@ -500,8 +604,33 @@ mod tests {
             Request::AddFolder {
                 local_path: "/home/a/Nextcloud".into(),
                 remote_path: "/".into(),
-                account: None
+                account: None,
+                virtual_files: false
             }
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::SetPinState {
+                path: "/home/a/Nextcloud/Photos".into(),
+                state: PinStateArg::OnlineOnly
+            })
+            .unwrap(),
+            r#"{"command":"set-pin-state","path":"/home/a/Nextcloud/Photos","state":"online-only"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(
+                r#"{"command":"set-virtual-files","folder":"1","enabled":true}"#
+            )
+            .unwrap(),
+            Request::SetVirtualFiles {
+                folder: "1".into(),
+                enabled: true
+            }
+        );
+        assert!(
+            Request::Hydrate {
+                path: "/a.nextcloud".into()
+            }
+            .is_folder_man_request()
         );
         assert_eq!(
             serde_json::to_string(&Request::RemoveAccount {

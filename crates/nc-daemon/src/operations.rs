@@ -117,7 +117,14 @@ pub fn handle(
             local_path,
             remote_path,
             account,
-        } => match manage::add_folder(&ctx, &local_path, &remote_path, account.as_deref()) {
+            virtual_files,
+        } => match manage::add_folder_with(
+            &ctx,
+            &local_path,
+            &remote_path,
+            account.as_deref(),
+            virtual_files,
+        ) {
             Ok(def) => {
                 let reload = hooks.reload_now(fm, &[]);
                 answer(
@@ -127,6 +134,7 @@ pub fn handle(
                         "folder": def.alias,
                         "local_path": def.local_path,
                         "remote_path": def.target_path,
+                        "virtual_files_mode": def.virtual_files_mode.as_str(),
                         "reload": reload,
                     }),
                 );
@@ -724,6 +732,7 @@ mod tests {
                             local_path: local.clone(),
                             remote_path: "/".into(),
                             account: None,
+                            virtual_files: false,
                         },
                     )
                     .await;

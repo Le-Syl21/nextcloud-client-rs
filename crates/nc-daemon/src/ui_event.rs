@@ -24,6 +24,9 @@ use crate::folder::Folder;
 use crate::folder_man::FolderMan;
 use crate::sync_result::SyncStatus;
 
+/// The suffix of a suffix-mode virtual file, for a GUI's texts.
+pub use nc_sync::vfs::APPLICATION_DOTVIRTUALFILE_SUFFIX;
+
 /// How many events a subscriber may fall behind before it misses some.
 pub const UI_EVENT_CAPACITY: usize = 1024;
 
@@ -79,6 +82,49 @@ impl ProgressSummary {
             total_size: p.total_size(),
             current_file: p.current_file(),
             eta_msecs: None,
+        }
+    }
+}
+
+/// `VfsItemAvailability`: the availability of an item of a virtual files
+/// folder, as the user sees it (`Utility::vfsCurrentAvailabilityText`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Availability {
+    /// The item and all its subitems are hydrated and pinned `AlwaysLocal`.
+    AlwaysLocal,
+    /// The item and all its subitems are hydrated.
+    AllHydrated,
+    /// There are dehydrated and hydrated items.
+    Mixed,
+    /// There are only dehydrated items but the pin state isn't all `OnlineOnly`.
+    AllDehydrated,
+    /// The item and all its subitems are dehydrated and `OnlineOnly`.
+    OnlineOnly,
+}
+
+impl From<nc_journal::pinstate::VfsItemAvailability> for Availability {
+    fn from(a: nc_journal::pinstate::VfsItemAvailability) -> Self {
+        use nc_journal::pinstate::VfsItemAvailability as A;
+        match a {
+            A::AlwaysLocal => Self::AlwaysLocal,
+            A::AllHydrated => Self::AllHydrated,
+            A::Mixed => Self::Mixed,
+            A::AllDehydrated => Self::AllDehydrated,
+            A::OnlineOnly => Self::OnlineOnly,
+        }
+    }
+}
+
+impl Availability {
+    /// `Utility::vfsCurrentAvailabilityText(availability)`
+    /// (`guiutility.cpp:87-101`).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::AlwaysLocal => "Always available locally",
+            Self::AllHydrated => "Currently available locally",
+            Self::Mixed => "Some available online only",
+            Self::AllDehydrated | Self::OnlineOnly => "Available online only",
         }
     }
 }
@@ -167,6 +213,16 @@ pub struct FolderSnapshot {
     pub watcher: bool,
     /// The progress of the running (or last) sync.
     pub progress: Option<ProgressSummary>,
+    /// `virtualFilesEnabled()`.
+    #[serde(default)]
+    pub virtual_files: bool,
+    /// `isVfsOnOffSwitchPending()`: a virtual files switch waits for the
+    /// running sync to end.
+    #[serde(default)]
+    pub vfs_switch_pending: bool,
+    /// The availability of the folder's root, with virtual files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<Availability>,
 }
 
 impl FolderSnapshot {
@@ -194,6 +250,9 @@ impl FolderSnapshot {
             unresolved_conflicts: r.has_unresolved_conflicts(),
             watcher: f.has_folder_watcher(),
             progress: f.progress().map(ProgressSummary::of),
+            virtual_files: f.virtual_files_enabled(),
+            vfs_switch_pending: f.is_vfs_on_off_switch_pending(),
+            availability: f.root_availability().map(Availability::from),
         }
     }
 }

@@ -26,9 +26,8 @@
 //! before anything is sent. This is a documented divergence.
 //!
 //! Not ported: the File Provider mode (macOS), `Utility::setupFavLink` (the
-//! GTK bookmark of the folder: desktop integration), virtual files (the
-//! caller refuses `--isvfsenabled 1`), the keychain wait (our credential
-//! stores are synchronous).
+//! GTK bookmark of the folder: desktop integration), the keychain wait (our
+//! credential stores are synchronous).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -64,6 +63,9 @@ pub struct SetupParams {
     pub server_url: String,
     pub local_dir_path: String,
     pub remote_dir_path: String,
+    /// `--isvfsenabled 1`: the folder uses the best available virtual files
+    /// mode, with the root pin state `OnlineOnly`.
+    pub is_vfs_enabled: bool,
 }
 
 /// The end of the setup: the message of
@@ -615,6 +617,11 @@ impl<'a> AccountSetupFromCommandLineJob<'a> {
             &self.params.remote_dir_path
         };
         let account_id = account.id.clone();
+        let vfs_mode = if self.params.is_vfs_enabled {
+            nc_sync::vfs::best_available_vfs_mode()
+        } else {
+            nc_sync::vfs::VfsMode::Off
+        };
         let saved = Settings::modify(&self.ctx.location.config_file, |s| {
             let accounts = load_accounts(s);
             let folders = load_folders(s, &accounts.accounts);
@@ -627,6 +634,7 @@ impl<'a> AccountSetupFromCommandLineJob<'a> {
                     .folders
                     .first()
                     .is_some_and(|f| f.definition.ignore_hidden_files),
+                virtual_files_mode: vfs_mode,
                 ..FolderDefinition::default()
             };
             // folderMan->map().size(), made unique by addFolderInternal.
@@ -642,13 +650,24 @@ impl<'a> AccountSetupFromCommandLineJob<'a> {
             if !crate::folder_man::ensure_journal_gone(&journal) {
                 return None;
             }
-            let group = choose_group(false, one_account_only, one_account_only);
+            let group = choose_group(
+                vfs_mode != nc_sync::vfs::VfsMode::Off,
+                one_account_only,
+                one_account_only,
+            );
             save_folder(s, &account_id, group, &def);
             Some(def)
         });
         match saved {
             Ok((Some(def), _)) => {
                 let journal = SyncJournalDb::new(def.absolute_journal_path());
+                if def.virtual_files_mode != nc_sync::vfs::VfsMode::Off {
+                    nc_sync::vfs::set_pin_state_in_db(
+                        &journal,
+                        "",
+                        nc_sync::vfs::PinState::OnlineOnly,
+                    );
+                }
                 journal
                     .set_selective_sync_list(SelectiveSyncListType::WhiteList, &["/".to_owned()]);
                 log::info!(target: LOG, "Folder {} setup from command line success.", def.local_path);

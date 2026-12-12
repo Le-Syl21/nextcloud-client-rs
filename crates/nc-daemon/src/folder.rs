@@ -411,6 +411,26 @@ impl Folder {
         !self.virtual_files_enabled() && !self.is_vfs_on_off_switch_pending()
     }
 
+    /// The availability of the folder's root with virtual files on (what
+    /// the socket API shows for the folder, `socketapi.cpp:1515-1530`: a
+    /// db error counts as `Mixed`).
+    pub fn root_availability(&self) -> Option<nc_journal::pinstate::VfsItemAvailability> {
+        use nc_sync::vfs::{AvailabilityError, AvailabilityRecursivity};
+        if !self.virtual_files_enabled() {
+            return None;
+        }
+        match self
+            .vfs
+            .availability("", AvailabilityRecursivity::NotRecursiveAvailability)
+        {
+            Ok(a) => Some(a),
+            Err(AvailabilityError::DbError) => {
+                Some(nc_journal::pinstate::VfsItemAvailability::Mixed)
+            }
+            Err(AvailabilityError::NoSuchItem) => None,
+        }
+    }
+
     /// `setSaveInFoldersWithPlaceholders()`.
     pub fn set_save_in_folders_with_placeholders(&mut self) {
         self.save_in_folders_with_placeholders = true;

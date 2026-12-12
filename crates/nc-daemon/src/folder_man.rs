@@ -1020,20 +1020,158 @@ impl FolderMan {
     /// `slotDisableVfsCurrentFolder` (`accountsettings.cpp:1099-1231`),
     /// without the dialogs: it is unsafe to switch while a sync is
     /// running, so a running sync is terminated and the switch happens
-    /// when it finished.
-    pub fn set_virtual_files_enabled(&mut self, alias: &str, enabled: bool) {
+    /// when it finished. Answers whether the switch waits for the sync;
+    /// a folder already in the wanted state is left alone (the menu only
+    /// offers the other switch).
+    pub fn set_virtual_files_enabled(
+        &mut self,
+        alias: &str,
+        enabled: bool,
+    ) -> Result<bool, String> {
         let Some(f) = self.folder_map.get_mut(alias) else {
-            return;
+            return Err(format!("no such folder: {alias}"));
         };
+        if f.is_vfs_on_off_switch_pending() {
+            return Err(format!(
+                "a virtual files switch of folder {alias} already waits for its sync to end"
+            ));
+        }
+        if f.virtual_files_enabled() == enabled {
+            return Ok(false);
+        }
+        if enabled {
+            // The menu entry's conditions: a mode is available
+            // (Vfs::checkAvailability only refuses cfapi locations).
+            if nc_sync::vfs::best_available_vfs_mode() == nc_sync::vfs::VfsMode::Off {
+                return Err("virtual files are not available on this system".to_owned());
+            }
+        }
         let id = f.id();
         if f.is_sync_running() {
             f.set_vfs_on_off_switch_pending(true);
             f.slot_terminate_sync();
             self.pending_vfs_switches.insert(id, enabled);
             self.emit_folder(id);
+            Ok(true)
         } else {
             self.switch_vfs(id, enabled);
+            Ok(false)
         }
+    }
+
+    /// `SocketApi::FileData::get(localFile)` (`socketapi.cpp:1329-1350`):
+    /// the folder of a local path and the path relative to it (empty for
+    /// the folder itself).
+    pub fn file_data(&self, local_file: &str) -> Option<FileData> {
+        let mut local_path = nc_sync::touched_files::clean_path(local_file);
+        if local_path.ends_with('/') && local_path.len() > 1 {
+            local_path.pop();
+        }
+        let folder = self.folder_for_path(&local_path)?;
+        let folder_relative_path = local_path
+            .get(folder.clean_path().len() + 1..)
+            .unwrap_or("")
+            .to_owned();
+        Some(FileData {
+            alias: folder.alias().to_owned(),
+            relative_path: folder_relative_path,
+        })
+    }
+
+    /// The folder of a path for a virtual files action: it must have
+    /// virtual files enabled.
+    fn vfs_file_data(&self, local_file: &str) -> Result<FileData, String> {
+        let data = self
+            .file_data(local_file)
+            .ok_or_else(|| format!("{local_file} is not inside a synced folder"))?;
+        let folder = &self.folder_map[&data.alias];
+        if !folder.virtual_files_enabled() {
+            return Err(format!(
+                "folder {} ({}) does not use virtual files",
+                data.alias,
+                folder.path()
+            ));
+        }
+        Ok(data)
+    }
+
+    /// `SocketApi::command_MAKE_AVAILABLE_LOCALLY` / `command_MAKE_ONLINE_ONLY`
+    /// (`socketapi.cpp:1017-1060`) for one path; for the folder itself,
+    /// `AccountSettings::slotSetCurrentFolderAvailability`
+    /// (`accountsettings.cpp:1235-1250`, `setRootPinState`).
+    pub fn set_pin_state_for_path(
+        &mut self,
+        local_file: &str,
+        state: PinState,
+    ) -> Result<FileData, String> {
+        let data = self.vfs_file_data(local_file)?;
+        let Some(folder) = self.folder_map.get_mut(&data.alias) else {
+            return Err(format!("no such folder: {}", data.alias));
+        };
+        if data.relative_path.is_empty() {
+            // similar to socket api: sets pin state recursively and sync
+            folder.set_root_pin_state(state);
+        } else {
+            // Update the pin state on all items
+            if !folder.vfs().set_pin_state(&data.relative_path, state) {
+                log::warn!(target: LOG, "Could not set pin state of {} to {state:?}", data.relative_path);
+            }
+            // Trigger sync
+            folder.schedule_path_for_local_discovery(&data.relative_path);
+        }
+        folder.schedule_this_folder_soon();
+        Ok(data)
+    }
+
+    /// The availability of a path (`socketapi.cpp:1515-1530`, not
+    /// recursive; a db error counts as `Mixed`).
+    pub fn availability_for_path(
+        &self,
+        local_file: &str,
+    ) -> Result<(FileData, nc_journal::pinstate::VfsItemAvailability), String> {
+        use nc_sync::vfs::{AvailabilityError, AvailabilityRecursivity};
+        let data = self.vfs_file_data(local_file)?;
+        let folder = &self.folder_map[&data.alias];
+        match folder.vfs().availability(
+            &data.relative_path,
+            AvailabilityRecursivity::NotRecursiveAvailability,
+        ) {
+            Ok(a) => Ok((data, a)),
+            Err(AvailabilityError::DbError) => {
+                Ok((data, nc_journal::pinstate::VfsItemAvailability::Mixed))
+            }
+            Err(AvailabilityError::NoSuchItem) => {
+                Err(format!("{local_file} is not known to the sync journal yet"))
+            }
+        }
+    }
+
+    /// `Application::openVirtualFile(filename)` (`application.cpp:1375-1395`)
+    /// up to the hydration request: the file is downloaded by the folder's
+    /// next sync, the requester opens it afterwards. Answers the path of
+    /// the hydrated file.
+    pub fn hydrate_path(&mut self, filename: &str) -> Result<(FileData, String), String> {
+        let data = self.vfs_file_data(filename)?;
+        let Some(folder) = self.folder_map.get_mut(&data.alias) else {
+            return Err(format!("no such folder: {}", data.alias));
+        };
+        let virtual_file_ext = folder.vfs().file_suffix().to_owned();
+        if virtual_file_ext.is_empty() || !filename.ends_with(&virtual_file_ext) {
+            return Err(format!(
+                "Can only handle file ending in {virtual_file_ext}. Unable to open {filename}"
+            ));
+        }
+        let id = folder.id();
+        let actions = folder.implicitly_hydrate_file(&data.relative_path);
+        if actions.is_empty() {
+            return Err(format!(
+                "{filename} is not a virtual file of the sync journal"
+            ));
+        }
+        self.run_actions(id, actions);
+        let clean = nc_sync::touched_files::clean_path(filename);
+        let normal_name = clean[..clean.len() - virtual_file_ext.len()].to_owned();
+        Ok((data, normal_name))
     }
 
     /// The `switchVfsOn` / `switchVfsOff` lambdas.
@@ -1896,6 +2034,16 @@ fn forward_push_events(id: &str, account: &Arc<Account>, tx: &UnboundedSender<Ev
             }
         }
     });
+}
+
+/// What [`FolderMan::file_data`] finds for a local path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileData {
+    /// The folder's alias.
+    pub alias: String,
+    /// `folderRelativePath`: the path inside the folder, empty for the
+    /// folder itself.
+    pub relative_path: String,
 }
 
 /// `ensureJournalGone(journalDbFile)`: removes the old journal file (upstream
