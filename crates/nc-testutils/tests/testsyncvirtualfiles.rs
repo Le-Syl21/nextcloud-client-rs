@@ -2085,8 +2085,7 @@ fn test_invalid_mtime_local_discovery() {
         }));
         ff.sync_once();
         ff.sync_engine().callbacks().about_to_propagate = None;
-        let seen = *seen.borrow();
-        seen
+        seen.take()
     };
 
     {
