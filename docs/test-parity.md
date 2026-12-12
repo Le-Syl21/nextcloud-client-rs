@@ -39,7 +39,7 @@ the end-to-end encryption test files (out of scope).
 | test/testsyncengine.cpp | 57 | 55 | 0 | 2 |
 | test/testsyncmove.cpp | 30 | 29 | 0 | 1 |
 | test/testsyncvirtualfiles.cpp | 33 | 32 | 0 | 1 |
-| test/testsynccfapi.cpp (Windows) | 34 | 13 | 19 | 2 |
+| test/testsynccfapi.cpp (Windows) | 35 | 33 | 0 | 2 |
 | test/testsyncconflict.cpp | 15 | 14 | 0 | 1 |
 | test/testremotediscovery.cpp | 7 | 6 | 0 | 1 |
 | test/testsyncdelete.cpp | 3 | 2 | 0 | 1 |
@@ -430,6 +430,7 @@ port runs on every OS.
 | testRenameToVirtual | test_rename_to_virtual | ported |
 | testRenameVirtual | test_rename_virtual | ported |
 | testRenameVirtual2 | test_rename_virtual2 | ported |
+| testRenameVirtual2 | test_rename_virtual2 | ported |
 | testCreateFileWithTrailingSpaces_acceptAndRejectInvalidFileName | test_create_file_with_trailing_spaces_accept_and_reject_invalid_file_name | ported |
 | testCreateFileWithTrailingSpaces_acceptAndRejectInvalidFileName_enforceWindowsNamingRules | test_create_file_with_trailing_spaces_accept_and_reject_invalid_file_name_enforce_windows_naming_rules | ported |
 | testCreateFileWithTrailingSpaces_remoteDontGetRenamedAutomatically | test_create_file_with_trailing_spaces_remote_dont_get_renamed_automatically | ported |
@@ -467,35 +468,36 @@ then stop like upstream.
 | testReplaceFileByIdenticalFile | test_replace_file_by_identical_file | ported |
 | testReplaceOnlineOnlyFile | test_replace_online_only_file | ported |
 | testVirtualFileConflict | test_virtual_file_conflict | ported (up to the expected failure) |
-| testStaleVirtualDirectoryWithoutDatabaseEntry | — | pending |
-| testOnlineOnlyVirtualDirectoryRename | — | pending |
+| testStaleVirtualDirectoryWithoutDatabaseEntry | test_stale_virtual_directory_without_database_entry | ported |
+| testOnlineOnlyVirtualDirectoryRename | test_online_only_virtual_directory_rename | ported |
 | testWithNormalSync | test_with_normal_sync | ported |
 | testVirtualFileDownload | test_virtual_file_download | ported (up to the expected failure) |
 | testVirtualFileDownloadResume | test_virtual_file_download_resume | ported (up to the expected failure) |
 | testNewFilesNotVirtual | test_new_files_not_virtual | ported (up to the expected failure) |
 | testDownloadRecursive | test_download_recursive | ported (up to the expected failure) |
-| testRenameVirtual | — | pending |
-| testSyncDehydration | — | pending |
-| testNewVirtuals | — | pending |
+| testRenameVirtual | test_rename_virtual | ported |
+| testRenameVirtual2 | test_rename_virtual2 | ported |
+| testSyncDehydration | test_sync_dehydration | ported |
+| testNewVirtuals | test_new_virtuals | ported |
 | testAvailability | test_availability | ported (up to the expected failure) |
-| testPinStateLocals | — | pending |
-| testEmptyFolderInOnlineOnlyRoot | — | pending |
-| testIncompatiblePins | — | pending |
+| testPinStateLocals | test_pin_state_locals | ported |
+| testEmptyFolderInOnlineOnlyRoot | test_empty_folder_in_online_only_root | ported |
+| testIncompatiblePins | test_incompatible_pins | ported |
 | testOpeningOnlineFileTriggersDownload (+_data) | test_opening_online_file_triggers_download | ported (the rows only differ after the expected failure) |
-| testDataFingerPrint | — | pending |
+| testDataFingerPrint | test_data_finger_print | ported |
 | testLockFile_lockedFileReadOnly_afterSync | test_lock_file_locked_file_read_only_after_sync | ported (up to the expected failure) |
-| testLinkFileDownload | — | pending |
-| testFolderDoesNotUpdatePlaceholderMetadata | — | pending |
-| testRemoteTypeChangeExistingLocalMustGetRemoved | — | pending |
-| testDetectSpuriousNotification | — | pending |
-| renameOnBothSides | — | pending |
+| testLinkFileDownload | test_link_file_download | ported |
+| testFolderDoesNotUpdatePlaceholderMetadata | test_folder_does_not_update_placeholder_metadata | ported |
+| testRemoteTypeChangeExistingLocalMustGetRemoved | test_remote_type_change_existing_local_must_get_removed | ported |
+| testDetectSpuriousNotification | test_detect_spurious_notification | ported |
+| renameOnBothSides | rename_on_both_sides | ported |
 | createFolderAndFiles | create_folder_and_files | ported (up to the expected failure; `FakeFolder::current_local_state` now skips a file it cannot read, like upstream's `fromDisk`) |
 | testSyncFolderNewDeleteConflictExpectDeletion | — | n/a (`QSKIP` upstream) |
-| syncFoldersOnDemand | — | pending |
-| syncFoldersOnDemandFromSubFolder | — | pending |
-| switchVfsOffWithOnDemandFolder | — | pending |
-| moveItemsFromClientShouldBeMoveOnServer | — | pending |
-| testServer_caseClash_createConflict | — | pending |
+| syncFoldersOnDemand | sync_folders_on_demand | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
+| syncFoldersOnDemandFromSubFolder | sync_folders_on_demand_from_sub_folder | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
+| switchVfsOffWithOnDemandFolder | switch_vfs_off_with_on_demand_folder | ported (the root pin call after unregistering ignores its result: the folder is no sync root any more, upstream's `Q_ASSERT` is compiled out of release builds) |
+| moveItemsFromClientShouldBeMoveOnServer | move_items_from_client_should_be_move_on_server | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
+| testServer_caseClash_createConflict | test_server_case_clash_create_conflict | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
 | — | rust_only_hydration_on_open | rust_only: another process opens a virtual file; the hydration goes through `FETCH_DATA`, the GET of the hydration thread and `finalizeHydrationJob`, the journal then has a plain file and the next sync is empty |
 
 ## test/testsyncconflict.cpp → `crates/nc-testutils/tests/testsyncconflict.rs`

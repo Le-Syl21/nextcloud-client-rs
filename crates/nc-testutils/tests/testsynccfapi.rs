@@ -447,3 +447,1231 @@ fn create_folder_and_files() {
         fake_folder.current_local_state()
     );
 }
+
+/// `CFVERIFY_GONE(folder, path)` as a boolean.
+fn is_gone(folder: &FakeFolder, path: &str) -> bool {
+    !exists(folder, path) && !db_record(folder, path).is_valid()
+}
+
+/// `triggerDownload(folder, path)`.
+fn trigger_download(folder: &FakeFolder, path: &str) {
+    let journal = folder.sync_journal();
+    let Some(mut record) = journal
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid())
+    else {
+        return;
+    };
+    record.item_type = ItemType::VirtualFileDownload;
+    assert!(journal.set_file_record(&record).is_ok());
+    journal.schedule_path_for_remote_discovery(&record.path);
+}
+
+/// `markForDehydration(folder, path)`.
+fn mark_for_dehydration(folder: &FakeFolder, path: &str) {
+    let journal = folder.sync_journal();
+    let Some(mut record) = journal
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid())
+    else {
+        return;
+    };
+    record.item_type = ItemType::VirtualFileDehydration;
+    assert!(journal.set_file_record(&record).is_ok());
+    journal.schedule_path_for_remote_discovery(&record.path);
+}
+
+fn pin(folder: &FakeFolder, path: &str, state: PinState, mode: SetPinRecurseMode) {
+    set_pin_state(&local(folder, path), state, mode);
+}
+
+fn assert_local_eq_remote(folder: &FakeFolder) {
+    assert_eq!(folder.current_local_state(), folder.current_remote_state());
+}
+
+const MB: i64 = 1024 * 1024;
+
+#[test]
+fn test_stale_virtual_directory_without_database_entry() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    fake_folder.remote_modifier().mkdir("stale");
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(
+        db_record(&fake_folder, "stale").item_type,
+        ItemType::VirtualDirectory
+    );
+    assert!(cfapi::find_placeholder_info(&local(&fake_folder, "stale")).is_some());
+
+    assert!(
+        fake_folder
+            .sync_journal()
+            .delete_file_record("stale", false)
+            .is_ok()
+    );
+    fake_folder.remote_modifier().remove("stale");
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::FilesystemOnly, []);
+    complete_spy.clear();
+
+    assert!(fake_folder.sync_once());
+
+    assert!(fake_folder.remote_modifier().find("stale").is_none());
+    assert!(!exists(&fake_folder, "stale"));
+    assert_eq!(
+        complete_spy.find_item("stale").instruction,
+        Instruction::Remove
+    );
+    assert!(!db_record(&fake_folder, "stale").is_valid());
+
+    fake_folder.local_modifier().mkdir("new");
+    assert!(fake_folder.sync_once());
+    assert!(fake_folder.remote_modifier().find("new").is_some());
+    assert_eq!(complete_spy.find_item("new").instruction, Instruction::New);
+}
+
+#[test]
+fn test_online_only_virtual_directory_rename() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let vfs = setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    fake_folder.remote_modifier().mkdir("source");
+    assert!(fake_folder.sync_once());
+    assert!(db_record(&fake_folder, "source").is_directory());
+
+    pin(
+        &fake_folder,
+        "source",
+        PinState::OnlineOnly,
+        SetPinRecurseMode::NoRecurse,
+    );
+    fake_folder.local_modifier().rename("source", "destination");
+    complete_spy.clear();
+
+    assert!(fake_folder.sync_once());
+
+    assert!(fake_folder.remote_modifier().find("source").is_none());
+    assert!(fake_folder.remote_modifier().find("destination").is_some());
+    assert_eq!(
+        complete_spy.find_item("destination").instruction,
+        Instruction::Rename
+    );
+    assert_eq!(vfs.pin_state("destination"), Some(PinState::OnlineOnly));
+}
+
+#[test]
+fn test_rename_virtual() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    assert_local_eq_remote(&fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    fake_folder.remote_modifier().insert("file1", 128, b'C');
+    fake_folder.remote_modifier().insert("file2", 256, b'C');
+    fake_folder.remote_modifier().insert("file3", 256, b'C');
+    assert!(fake_folder.sync_once());
+
+    assert!(is_virtual(&fake_folder, "file1"));
+    assert!(is_virtual(&fake_folder, "file2"));
+    assert!(is_virtual(&fake_folder, "file3"));
+    complete_spy.clear();
+
+    fake_folder.local_modifier().rename("file1", "renamed1");
+    fake_folder.local_modifier().rename("file2", "renamed2");
+    trigger_download(&fake_folder, "file2");
+    trigger_download(&fake_folder, "file3");
+    assert!(fake_folder.sync_once());
+
+    assert!(is_gone(&fake_folder, "file1"));
+    assert!(is_virtual(&fake_folder, "renamed1"));
+    assert!(
+        fake_folder
+            .current_remote_state()
+            .find("renamed1")
+            .is_some()
+    );
+    assert!(item_instruction(
+        &complete_spy,
+        "renamed1",
+        Instruction::Rename
+    ));
+
+    // file2 has a conflict between the download request and the rename:
+    // the rename wins, the download is ignored
+    assert!(is_gone(&fake_folder, "file2"));
+    assert!(is_virtual(&fake_folder, "renamed2"));
+    assert!(
+        fake_folder
+            .current_remote_state()
+            .find("renamed2")
+            .is_some()
+    );
+    assert!(item_instruction(
+        &complete_spy,
+        "renamed2",
+        Instruction::Rename
+    ));
+
+    assert!(item_instruction(&complete_spy, "file3", Instruction::Sync));
+    assert!(is_non_virtual(&fake_folder, "file3"));
+}
+
+#[test]
+fn test_rename_virtual2() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    fake_folder.remote_modifier().insert("case3", 128, b'C');
+    fake_folder.remote_modifier().insert("case4", 256, b'C');
+    assert!(fake_folder.sync_once());
+
+    trigger_download(&fake_folder, "case4");
+    assert!(fake_folder.sync_once());
+
+    assert!(is_virtual(&fake_folder, "case3"));
+    assert!(is_non_virtual(&fake_folder, "case4"));
+    complete_spy.clear();
+
+    // Case 3: virtual, foo.oc -> bar.oc (db hydrate)
+    fake_folder.local_modifier().rename("case3", "case3-rename");
+    trigger_download(&fake_folder, "case3");
+
+    // Case 4: non-virtual foo -> bar (db dehydrate)
+    fake_folder.local_modifier().rename("case4", "case4-rename");
+    mark_for_dehydration(&fake_folder, "case4");
+
+    assert!(fake_folder.sync_once());
+
+    // Case 3: the rename went though, hydration is forgotten
+    assert!(is_gone(&fake_folder, "case3"));
+    assert!(is_virtual(&fake_folder, "case3-rename"));
+    assert!(fake_folder.current_remote_state().find("case3").is_none());
+    assert!(
+        fake_folder
+            .current_remote_state()
+            .find("case3-rename")
+            .is_some()
+    );
+    assert!(item_instruction(
+        &complete_spy,
+        "case3-rename",
+        Instruction::Rename
+    ));
+
+    // Case 4: the rename went though, dehydration is forgotten
+    assert!(is_gone(&fake_folder, "case4"));
+    assert!(is_non_virtual(&fake_folder, "case4-rename"));
+    assert!(fake_folder.current_remote_state().find("case4").is_none());
+    assert!(
+        fake_folder
+            .current_remote_state()
+            .find("case4-rename")
+            .is_some()
+    );
+    assert!(item_instruction(
+        &complete_spy,
+        "case4-rename",
+        Instruction::Rename
+    ));
+}
+
+/// Dehydration via sync works
+#[test]
+fn test_sync_dehydration() {
+    let mut fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    // empty files would not work, so, we're gonna remove and re-insert them with 1MB data
+    fake_folder.remote_modifier().remove("A/a1");
+    fake_folder.remote_modifier().remove("A/a2");
+    fake_folder.remote_modifier().insert("A/a1", MB, b'W');
+    fake_folder.remote_modifier().insert("A/a2", MB, b'W');
+    setup_vfs(&mut fake_folder);
+
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    complete_spy.clear();
+
+    // Mark for dehydration and check
+    assert!(fake_folder.current_local_state().find("A/a1").is_some());
+
+    mark_for_dehydration(&fake_folder, "A/a1");
+
+    mark_for_dehydration(&fake_folder, "A/a2");
+    fake_folder.remote_modifier().append_byte("A/a2");
+    // expect: normal dehydration
+
+    mark_for_dehydration(&fake_folder, "B/b1");
+    fake_folder.remote_modifier().remove("B/b1");
+    // expect: local removal
+
+    mark_for_dehydration(&fake_folder, "B/b2");
+    fake_folder.remote_modifier().rename("B/b2", "B/b3");
+    // expect: B/b2 is gone, B/b3 is NEW placeholder
+
+    mark_for_dehydration(&fake_folder, "C/c1");
+    fake_folder.local_modifier().append_byte("C/c1");
+    // expect: no dehydration, upload of c1
+
+    mark_for_dehydration(&fake_folder, "C/c2");
+    fake_folder.local_modifier().append_byte("C/c2");
+    fake_folder.remote_modifier().append_byte("C/c2");
+    fake_folder.remote_modifier().append_byte("C/c2");
+    // expect: no dehydration, conflict
+
+    assert!(fake_folder.sync_once());
+
+    let is_dehydrated =
+        |f: &FakeFolder, path: &str| cfapi::is_sparse_file(&local(f, path)) && exists(f, path);
+    let has_dehydrated_db_entries = |f: &FakeFolder, path: &str| {
+        let rec = db_record(f, path);
+        rec.is_valid() && rec.item_type == ItemType::VirtualFile
+    };
+
+    assert!(is_dehydrated(&fake_folder, "A/a1"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "A/a1"));
+    assert!(item_instruction(&complete_spy, "A/a1", Instruction::Sync));
+    assert_eq!(
+        complete_spy.find_item("A/a1").item_type,
+        ItemType::VirtualFileDehydration
+    );
+    assert_eq!(complete_spy.find_item("A/a1").file, "A/a1");
+    assert!(is_dehydrated(&fake_folder, "A/a2"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "A/a2"));
+    assert!(item_instruction(&complete_spy, "A/a2", Instruction::Sync));
+    assert_eq!(
+        complete_spy.find_item("A/a2").item_type,
+        ItemType::VirtualFileDehydration
+    );
+
+    assert!(!exists(&fake_folder, "B/b1"));
+    assert!(fake_folder.current_remote_state().find("B/b1").is_none());
+    assert!(item_instruction(&complete_spy, "B/b1", Instruction::Remove));
+
+    assert!(!exists(&fake_folder, "B/b2"));
+    assert!(fake_folder.current_remote_state().find("B/b2").is_none());
+    assert!(is_dehydrated(&fake_folder, "B/b3"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "B/b3"));
+    assert!(item_instruction(&complete_spy, "B/b2", Instruction::Remove));
+    assert!(item_instruction(&complete_spy, "B/b3", Instruction::New));
+
+    assert_eq!(
+        fake_folder
+            .current_remote_state()
+            .find("C/c1")
+            .unwrap()
+            .size,
+        25
+    );
+    assert!(item_instruction(&complete_spy, "C/c1", Instruction::Sync));
+
+    assert_eq!(
+        fake_folder
+            .current_remote_state()
+            .find("C/c2")
+            .unwrap()
+            .size,
+        26
+    );
+    assert!(item_instruction(
+        &complete_spy,
+        "C/c2",
+        Instruction::Conflict
+    ));
+    complete_spy.clear();
+
+    let expected_remote_state = fake_folder.current_remote_state();
+    assert!(fake_folder.sync_once());
+    assert_eq!(fake_folder.current_remote_state(), expected_remote_state);
+
+    assert!(is_dehydrated(&fake_folder, "A/a1"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "A/a1"));
+    assert!(is_dehydrated(&fake_folder, "A/a2"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "A/a2"));
+
+    assert!(!exists(&fake_folder, "B/b1"));
+    assert!(!exists(&fake_folder, "B/b2"));
+    assert!(is_dehydrated(&fake_folder, "B/b3"));
+    assert!(has_dehydrated_db_entries(&fake_folder, "B/b3"));
+
+    assert!(exists(&fake_folder, "C/c1"));
+    assert!(db_record(&fake_folder, "C/c1").is_valid());
+    assert!(!is_dehydrated(&fake_folder, "C/c1"));
+    assert!(!has_dehydrated_db_entries(&fake_folder, "C/c1"));
+
+    assert!(exists(&fake_folder, "C/c2"));
+    assert!(db_record(&fake_folder, "C/c2").is_valid());
+    assert!(!is_dehydrated(&fake_folder, "C/c2"));
+    assert!(!has_dehydrated_db_entries(&fake_folder, "C/c2"));
+}
+
+/// The three pinned subfolders of `testNewVirtuals`, pinned again.
+fn pin_local_online_unspec(f: &FakeFolder, mode: SetPinRecurseMode) {
+    pin(f, "local", PinState::AlwaysLocal, mode);
+    pin(f, "online", PinState::OnlineOnly, mode);
+    pin(f, "unspec", PinState::Unspecified, mode);
+}
+
+#[test]
+fn test_new_virtuals() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    assert_local_eq_remote(&fake_folder);
+
+    fake_folder.remote_modifier().mkdir("local");
+    fake_folder.remote_modifier().mkdir("online");
+    fake_folder.remote_modifier().mkdir("unspec");
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    pin_local_online_unspec(&fake_folder, SetPinRecurseMode::Recurse);
+
+    // Test 1: root is Unspecified
+    for f in ["file1", "online/file1", "local/file1", "unspec/file1"] {
+        fake_folder.remote_modifier().insert(f, MB, b'W');
+    }
+    assert!(fake_folder.sync_once());
+
+    assert!(is_virtual(&fake_folder, "file1"));
+    assert!(is_virtual(&fake_folder, "online/file1"));
+    assert!(is_non_virtual(&fake_folder, "local/file1"));
+    assert!(is_virtual(&fake_folder, "unspec/file1"));
+
+    // Test 2: change root to AlwaysLocal
+    pin(
+        &fake_folder,
+        "",
+        PinState::AlwaysLocal,
+        SetPinRecurseMode::Recurse,
+    );
+    // Need to force pin state for the subfolders again
+    pin_local_online_unspec(&fake_folder, SetPinRecurseMode::Recurse);
+
+    for f in ["file2", "online/file2", "local/file2", "unspec/file2"] {
+        fake_folder.remote_modifier().insert(f, MB, b'W');
+    }
+    assert!(fake_folder.sync_once());
+
+    assert!(is_non_virtual(&fake_folder, "file2"));
+    assert!(is_virtual(&fake_folder, "online/file2"));
+    assert!(is_non_virtual(&fake_folder, "local/file2"));
+    assert!(is_virtual(&fake_folder, "unspec/file2"));
+
+    // root file1 was hydrated due to its new pin state
+    assert!(is_non_virtual(&fake_folder, "file1"));
+
+    // file1 is unchanged in the explicitly pinned subfolders
+    assert!(is_virtual(&fake_folder, "online/file1"));
+    assert!(is_non_virtual(&fake_folder, "local/file1"));
+    assert!(is_virtual(&fake_folder, "unspec/file1"));
+
+    // Test 3: change root to OnlineOnly
+    pin(
+        &fake_folder,
+        "",
+        PinState::OnlineOnly,
+        SetPinRecurseMode::Recurse,
+    );
+    // Need to force pin state for the subfolders again
+    pin_local_online_unspec(&fake_folder, SetPinRecurseMode::Recurse);
+
+    for f in ["file3", "online/file3", "local/file3", "unspec/file3"] {
+        fake_folder.remote_modifier().insert(f, MB, b'W');
+    }
+    assert!(fake_folder.sync_once());
+
+    assert!(is_virtual(&fake_folder, "file3"));
+    assert!(is_virtual(&fake_folder, "online/file3"));
+    assert!(is_non_virtual(&fake_folder, "local/file3"));
+    assert!(is_virtual(&fake_folder, "unspec/file3"));
+
+    // root file1 was dehydrated due to its new pin state
+    assert!(is_virtual(&fake_folder, "file1"));
+
+    // file1 is unchanged in the explicitly pinned subfolders
+    assert!(is_virtual(&fake_folder, "online/file1"));
+    assert!(is_non_virtual(&fake_folder, "local/file1"));
+    assert!(is_virtual(&fake_folder, "unspec/file1"));
+}
+
+#[test]
+fn test_pin_state_locals() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let vfs = setup_vfs(&mut fake_folder);
+    assert_local_eq_remote(&fake_folder);
+
+    fake_folder.remote_modifier().mkdir("local");
+    fake_folder.remote_modifier().mkdir("online");
+    fake_folder.remote_modifier().mkdir("unspec");
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    pin_local_online_unspec(&fake_folder, SetPinRecurseMode::NoRecurse);
+
+    for f in [
+        "file1",
+        "online/file1",
+        "online/file2",
+        "local/file1",
+        "unspec/file1",
+    ] {
+        fake_folder.local_modifier().insert(f, MB, b'W');
+    }
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    // root is unspecified
+    assert_eq!(vfs.pin_state("file1"), Some(PinState::Unspecified));
+    assert_eq!(vfs.pin_state("local/file1"), Some(PinState::AlwaysLocal));
+    assert_eq!(vfs.pin_state("online/file1"), Some(PinState::Unspecified));
+    assert_eq!(vfs.pin_state("unspec/file1"), Some(PinState::Unspecified));
+
+    // Sync again: bad pin states of new local files usually take effect on second sync
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    // When a file in an online-only folder is renamed, it retains its pin
+    fake_folder
+        .local_modifier()
+        .rename("online/file1", "online/file1rename");
+    fake_folder
+        .remote_modifier()
+        .rename("online/file2", "online/file2rename");
+    assert!(fake_folder.sync_once());
+    assert_eq!(
+        vfs.pin_state("online/file1rename"),
+        Some(PinState::Unspecified)
+    );
+    assert_eq!(
+        vfs.pin_state("online/file2rename"),
+        Some(PinState::Unspecified)
+    );
+
+    // When a folder is renamed, the pin states inside should be retained
+    fake_folder
+        .local_modifier()
+        .rename("online", "onlinerenamed1");
+    assert!(fake_folder.sync_once());
+    assert_eq!(vfs.pin_state("onlinerenamed1"), Some(PinState::OnlineOnly));
+    assert_eq!(
+        vfs.pin_state("onlinerenamed1/file1rename"),
+        Some(PinState::Unspecified)
+    );
+
+    fake_folder
+        .remote_modifier()
+        .rename("onlinerenamed1", "onlinerenamed2");
+    assert!(fake_folder.sync_once());
+    assert_eq!(vfs.pin_state("onlinerenamed2"), Some(PinState::OnlineOnly));
+    assert_eq!(
+        vfs.pin_state("onlinerenamed2/file1rename"),
+        Some(PinState::Unspecified)
+    );
+
+    assert_local_eq_remote(&fake_folder);
+
+    // When a file is deleted and later a new file has the same name, the old pin
+    // state isn't preserved.
+    assert_eq!(
+        vfs.pin_state("onlinerenamed2/file1rename"),
+        Some(PinState::Unspecified)
+    );
+    fake_folder
+        .remote_modifier()
+        .remove("onlinerenamed2/file1rename");
+    assert!(fake_folder.sync_once());
+    assert!(vfs.pin_state("onlinerenamed2/file1rename").is_none());
+    fake_folder
+        .remote_modifier()
+        .insert("onlinerenamed2/file1rename", MB, b'W');
+    assert!(fake_folder.sync_once());
+    assert_eq!(
+        vfs.pin_state("onlinerenamed2/file1rename"),
+        Some(PinState::OnlineOnly)
+    );
+
+    // When a file is hydrated or dehydrated due to pin state it retains its pin state
+    assert!(vfs.set_pin_state("onlinerenamed2/file1rename", PinState::AlwaysLocal));
+    assert!(fake_folder.sync_once());
+    assert!(
+        fake_folder
+            .current_local_state()
+            .find("onlinerenamed2/file1rename")
+            .is_some()
+    );
+    assert_eq!(
+        vfs.pin_state("onlinerenamed2/file1rename"),
+        Some(PinState::AlwaysLocal)
+    );
+
+    assert!(vfs.set_pin_state("onlinerenamed2", PinState::Unspecified));
+    assert!(vfs.set_pin_state("onlinerenamed2/file1rename", PinState::OnlineOnly));
+    assert!(fake_folder.sync_once());
+
+    assert!(is_virtual(&fake_folder, "onlinerenamed2/file1rename"));
+    assert_eq!(
+        vfs.pin_state("onlinerenamed2/file1rename"),
+        Some(PinState::OnlineOnly)
+    );
+}
+
+#[test]
+fn test_empty_folder_in_online_only_root() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    assert_local_eq_remote(&fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    complete_spy.clear();
+
+    // OnlineOnly forced on the root
+    pin(
+        &fake_folder,
+        "",
+        PinState::OnlineOnly,
+        SetPinRecurseMode::NoRecurse,
+    );
+
+    // No effect sync
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+    complete_spy.clear();
+
+    // Add an empty folder which should propagate
+    fake_folder.local_modifier().mkdir("A");
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+}
+
+#[test]
+fn test_incompatible_pins() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let vfs = setup_vfs(&mut fake_folder);
+    assert_local_eq_remote(&fake_folder);
+
+    fake_folder.remote_modifier().mkdir("local");
+    fake_folder.remote_modifier().mkdir("online");
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    pin(
+        &fake_folder,
+        "local",
+        PinState::AlwaysLocal,
+        SetPinRecurseMode::NoRecurse,
+    );
+    pin(
+        &fake_folder,
+        "online",
+        PinState::OnlineOnly,
+        SetPinRecurseMode::NoRecurse,
+    );
+
+    fake_folder.local_modifier().insert("local/file1", MB, b'W');
+    fake_folder
+        .local_modifier()
+        .insert("online/file1", MB, b'W');
+    assert!(fake_folder.sync_once());
+
+    pin(
+        &fake_folder,
+        "local/file1",
+        PinState::Unspecified,
+        SetPinRecurseMode::Recurse,
+    );
+    mark_for_dehydration(&fake_folder, "local/file1");
+    trigger_download(&fake_folder, "online/file1");
+
+    // the sync sets the changed files pin states to unspecified
+    assert!(fake_folder.sync_once());
+
+    assert!(is_non_virtual(&fake_folder, "online/file1"));
+    assert!(is_virtual(&fake_folder, "local/file1"));
+
+    assert_eq!(vfs.pin_state("online/file1"), Some(PinState::Unspecified));
+    assert_eq!(vfs.pin_state("local/file1"), Some(PinState::OnlineOnly));
+
+    // no change on another sync
+    assert!(fake_folder.sync_once());
+
+    assert!(is_non_virtual(&fake_folder, "online/file1"));
+    assert!(is_virtual(&fake_folder, "local/file1"));
+}
+
+/// `OCC::showInFileManager(path)` + `QTest::qWait(5000)`: upstream opens
+/// Explorer on the folder, which lists it and so populates it on demand.
+/// Explorer cannot run in the test session; a listing from another process
+/// makes the same `FETCH_PLACEHOLDERS` request, and it returns once the
+/// placeholders are there.
+fn show_in_file_manager(path: &str) {
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "dir", "/b", &path.replace('/', "\\")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn test_data_finger_print() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+
+    fake_folder.remote_modifier().mkdir("a");
+    fake_folder.remote_modifier().mkdir("a/b");
+    fake_folder.remote_modifier().mkdir("a/b/d");
+    fake_folder
+        .remote_modifier()
+        .insert("a/b/otherFile.txt", 64, b'W');
+
+    //Server support finger print, but none is set.
+    fake_folder.remote_modifier().extra_dav_properties =
+        "<oc:data-fingerprint></oc:data-fingerprint>".to_owned();
+
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::DatabaseAndFilesystem, []);
+    assert!(fake_folder.sync_once());
+
+    fake_folder.remote_modifier().remove("a/b/otherFile.txt");
+    fake_folder.remote_modifier().remove("a/b/d");
+    fake_folder.remote_modifier().extra_dav_properties =
+        "<oc:data-fingerprint>initial_finger_print</oc:data-fingerprint>".to_owned();
+
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::DatabaseAndFilesystem, []);
+    assert!(fake_folder.sync_once());
+
+    assert_local_eq_remote(&fake_folder);
+}
+
+#[test]
+fn test_link_file_download() {
+    use base64::Engine as _;
+
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let vfs = setup_vfs(&mut fake_folder);
+
+    // Create a Windows shortcut (.lnk) file
+    fake_folder
+        .remote_modifier()
+        .insert("linkfile.lnk", 64, b'W');
+
+    assert!(fake_folder.sync_once());
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    assert!(fake_folder.sync_once());
+    assert!(vfs.pin_state("linkfile.lnk").is_some());
+    assert!(item_instruction(
+        &complete_spy,
+        "linkfile.lnk",
+        Instruction::None
+    ));
+    trigger_download(&fake_folder, "linkfile.lnk");
+    assert!(fake_folder.sync_once());
+    assert!(item_instruction(
+        &complete_spy,
+        "linkfile.lnk",
+        Instruction::Sync
+    ));
+
+    // a real .lnk file contents stored as base64 for tests
+    let base64_text: String = include_str!("data/fakeshortcut.base64")
+        .split_whitespace()
+        .collect();
+    let fake_shortcut_binary = base64::engine::general_purpose::STANDARD
+        .decode(base64_text)
+        .unwrap();
+
+    // fill the .lnk file with binary data from real shortcut and turn it into OnlineOnly file
+    let shortcut_file_path_on_disk = local(&fake_folder, "linkfile.lnk");
+    std::fs::write(&shortcut_file_path_on_disk, &fake_shortcut_binary).unwrap();
+
+    // run tests on it
+    set_pin_state(
+        &shortcut_file_path_on_disk,
+        PinState::OnlineOnly,
+        SetPinRecurseMode::NoRecurse,
+    );
+    assert!(fake_folder.sync_once());
+    assert!(vfs.pin_state("linkfile.lnk").is_some());
+    assert!(item_instruction(
+        &complete_spy,
+        "linkfile.lnk",
+        Instruction::Sync
+    ));
+
+    // trigget download of online only .lnk file
+    trigger_download(&fake_folder, "linkfile.lnk");
+    assert!(fake_folder.sync_once());
+    assert!(vfs.pin_state("linkfile.lnk").is_some());
+    assert!(item_instruction(
+        &complete_spy,
+        "linkfile.lnk",
+        Instruction::Sync
+    ));
+}
+
+#[test]
+fn test_folder_does_not_update_placeholder_metadata() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+
+    fake_folder.remote_modifier().mkdir("A");
+    fake_folder.remote_modifier().insert("A/file", 64, b'W');
+
+    assert!(fake_folder.sync_once());
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    assert!(fake_folder.sync_once());
+    assert!(item_instruction(&complete_spy, "A", Instruction::None));
+}
+
+#[test]
+fn test_remote_type_change_existing_local_must_get_removed() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+
+    // test file change to directory on remote
+    fake_folder.remote_modifier().mkdir("a");
+    fake_folder.remote_modifier().insert("a/TESTFILE", 64, b'W');
+    assert!(fake_folder.sync_once());
+
+    fake_folder.remote_modifier().remove("a/TESTFILE");
+    fake_folder.remote_modifier().mkdir("a/TESTFILE");
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    // test directory change to file on remote
+    fake_folder.remote_modifier().mkdir("a/TESTDIR");
+    assert!(fake_folder.sync_once());
+
+    fake_folder.remote_modifier().remove("a/TESTDIR");
+    fake_folder.remote_modifier().insert("a/TESTDIR", 64, b'W');
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+}
+
+#[test]
+fn test_detect_spurious_notification() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let vfs = setup_vfs(&mut fake_folder);
+
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+
+    let odp_file = "odp/presentation.odp";
+    let odt_file = "odt/document.odt";
+    fake_folder.local_modifier().mkdir("odp");
+    fake_folder.local_modifier().insert(odp_file, 64, b'W');
+    fake_folder.local_modifier().mkdir("odt");
+    fake_folder.local_modifier().insert(odt_file, 64, b'W');
+
+    assert!(fake_folder.sync_once());
+    assert_local_eq_remote(&fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    {
+        use std::io::Write as _;
+        let mut odp = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(local(&fake_folder, odp_file))
+            .unwrap();
+        odp.write_all(odp_file.as_bytes()).unwrap();
+    }
+    assert!(fake_folder.sync_once());
+    assert!(item_instruction(&complete_spy, odp_file, Instruction::Sync));
+    assert_eq!(vfs.pin_state(odp_file), Some(PinState::Unspecified));
+
+    drop(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(local(&fake_folder, odt_file))
+            .unwrap(),
+    );
+    assert!(fake_folder.sync_once());
+    assert!(item_instruction(
+        &complete_spy,
+        odt_file,
+        Instruction::UpdateMetadata
+    ));
+    assert_eq!(vfs.pin_state(odt_file), Some(PinState::Unspecified));
+}
+
+#[test]
+fn rename_on_both_sides() {
+    let mut fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    setup_vfs(&mut fake_folder);
+
+    // Test that renaming a file within a directory that was renamed on the other side actually do a rename.
+
+    // 1) move the folder alphabetically before
+    fake_folder.remote_modifier().rename("A/a1", "A/a1m");
+    fake_folder.local_modifier().rename("A", "_A");
+    fake_folder.local_modifier().rename("B/b1", "B/b1m");
+    fake_folder.remote_modifier().rename("B", "_B");
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(
+        fake_folder.current_remote_state(),
+        fake_folder.current_local_state()
+    );
+    assert!(fake_folder.current_remote_state().find("_A/a1m").is_some());
+    assert!(fake_folder.current_remote_state().find("_B/b1m").is_some());
+
+    // 2) move alphabetically after
+    fake_folder.remote_modifier().rename("_A/a2", "_A/a2m");
+    fake_folder.local_modifier().rename("_B/b2", "_B/b2m");
+    fake_folder.local_modifier().rename("_A", "S/A");
+    fake_folder.remote_modifier().rename("_B", "S/B");
+    assert!(fake_folder.sync_once());
+    assert_eq!(
+        fake_folder.current_remote_state(),
+        fake_folder.current_local_state()
+    );
+    assert!(fake_folder.current_remote_state().find("S/A/a2m").is_some());
+    assert!(fake_folder.current_remote_state().find("S/B/b2m").is_some());
+}
+
+#[test]
+fn sync_folders_on_demand() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    complete_spy.clear();
+
+    fake_folder.remote_modifier().insert("rootfile1", 64, b'W');
+    fake_folder.remote_modifier().mkdir("first folder");
+    for f in ["file1", "file2", "file3"] {
+        fake_folder
+            .remote_modifier()
+            .insert(&format!("first folder/{f}"), 64, b'W');
+    }
+    fake_folder
+        .remote_modifier()
+        .mkdir("first folder/second folder");
+    for f in ["second file1", "second file2", "second file3"] {
+        fake_folder
+            .remote_modifier()
+            .insert(&format!("first folder/second folder/{f}"), 64, b'W');
+    }
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 2);
+    assert!(item_instruction(
+        &complete_spy,
+        "rootfile1",
+        Instruction::New
+    ));
+    assert!(item_instruction(
+        &complete_spy,
+        "first folder",
+        Instruction::New
+    ));
+    complete_spy.clear();
+
+    show_in_file_manager(&local(&fake_folder, "first folder"));
+    assert!(fake_folder.sync_once());
+    show_in_file_manager(&local(&fake_folder, "first folder"));
+
+    assert!(exists(&fake_folder, "first folder/file3"));
+    assert!(exists(&fake_folder, "first folder/second folder"));
+    assert!(!exists(&fake_folder, "first folder/first folder"));
+
+    assert!(fake_folder.sync_once());
+
+    show_in_file_manager(&local(&fake_folder, "first folder/second folder"));
+
+    assert!(exists(
+        &fake_folder,
+        "first folder/second folder/second file3"
+    ));
+    assert!(!exists(
+        &fake_folder,
+        "first folder/second folder/second folder"
+    ));
+
+    assert!(fake_folder.sync_once());
+}
+
+#[test]
+fn sync_folders_on_demand_from_sub_folder() {
+    let local_root = FileInfo::named("first folder");
+    let remote_root = FileInfo::dir("", [local_root.clone()]);
+    let mut fake_folder =
+        FakeFolder::with_options(remote_root, Some(&local_root), "/first folder", true);
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    complete_spy.clear();
+
+    fake_folder.remote_modifier().insert("rootfile1", 64, b'W');
+    for f in ["file1", "file2", "file3"] {
+        fake_folder
+            .remote_modifier()
+            .insert(&format!("first folder/{f}"), 64, b'W');
+    }
+    fake_folder
+        .remote_modifier()
+        .mkdir("first folder/second folder");
+    for f in ["second file1", "second file2", "second file3"] {
+        fake_folder
+            .remote_modifier()
+            .insert(&format!("first folder/second folder/{f}"), 64, b'W');
+    }
+    fake_folder
+        .remote_modifier()
+        .mkdir("first folder/second folder/third folder");
+    for f in ["third file1", "third file2", "third file3"] {
+        fake_folder.remote_modifier().insert(
+            &format!("first folder/second folder/third folder/{f}"),
+            64,
+            b'W',
+        );
+    }
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 4);
+    assert!(item_instruction(&complete_spy, "file1", Instruction::New));
+    assert!(item_instruction(&complete_spy, "file2", Instruction::New));
+    assert!(item_instruction(&complete_spy, "file3", Instruction::New));
+    assert!(item_instruction(
+        &complete_spy,
+        "second folder",
+        Instruction::New
+    ));
+    complete_spy.clear();
+
+    show_in_file_manager(&local(&fake_folder, "second folder"));
+    assert!(fake_folder.sync_once());
+    show_in_file_manager(&local(&fake_folder, "second folder"));
+
+    assert!(exists(&fake_folder, "second folder/second file3"));
+    assert!(exists(&fake_folder, "second folder/third folder"));
+    assert!(!exists(&fake_folder, "second folder/second folder"));
+
+    assert!(fake_folder.sync_once());
+
+    show_in_file_manager(&local(&fake_folder, "second folder/third folder"));
+
+    assert!(exists(
+        &fake_folder,
+        "second folder/third folder/third file3"
+    ));
+    assert!(!exists(
+        &fake_folder,
+        "second folder/third folder/third folder"
+    ));
+
+    assert!(fake_folder.sync_once());
+}
+
+#[test]
+fn switch_vfs_off_with_on_demand_folder() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    for f in ["firstFile1.txt", "firstFile2.txt", "firstFile3.txt"] {
+        fake_folder.remote_modifier().insert(f, 64, b'W');
+    }
+    fake_folder.remote_modifier().mkdir("directory");
+    fake_folder.remote_modifier().mkdir("directory/subdir");
+    for f in [
+        "directory/file1",
+        "directory/file2",
+        "directory/file3",
+        "directory/subdir/fileTxt1.txt",
+        "directory/subdir/fileTxt2.txt",
+        "directory/subdir/fileTxt3.txt",
+    ] {
+        fake_folder.remote_modifier().insert(f, 64, b'W');
+    }
+
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(complete_spy.len(), 4);
+    for f in [
+        "directory",
+        "firstFile1.txt",
+        "firstFile2.txt",
+        "firstFile3.txt",
+    ] {
+        assert!(item_instruction(&complete_spy, f, Instruction::New), "{f}");
+    }
+    complete_spy.clear();
+
+    let vfs = fake_folder.sync_engine().sync_options().vfs.clone();
+    nc_sync::SyncEngine::wipe_virtual_files(
+        &fake_folder.local_path(),
+        fake_folder.sync_journal(),
+        &*vfs,
+    );
+
+    vfs.stop();
+    vfs.unregister_folder();
+
+    let no_vfs_plugin = create_vfs_from_plugin(VfsMode::Off).expect("the off plugin");
+    fake_folder.switch_to_vfs(no_vfs_plugin);
+
+    // Upstream's `::setPinState` asserts its results; the folder is no
+    // sync root any more, so only the call is kept.
+    let _ = cfapi::set_pin_state(
+        &fake_folder.local_path(),
+        cfapi::PinState::Unspecified,
+        SetPinRecurseMode::NoRecurse,
+    );
+
+    fake_folder
+        .sync_journal()
+        .set_selective_sync_list(nc_journal::journal::SelectiveSyncListType::BlackList, &[]);
+
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::FilesystemOnly, []);
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(complete_spy.len(), 11);
+    for f in [
+        "directory",
+        "firstFile1.txt",
+        "firstFile2.txt",
+        "firstFile3.txt",
+        "directory/subdir",
+        "directory/file1",
+        "directory/file2",
+        "directory/file3",
+        "directory/subdir/fileTxt1.txt",
+        "directory/subdir/fileTxt2.txt",
+        "directory/subdir/fileTxt3.txt",
+    ] {
+        assert!(item_instruction(&complete_spy, f, Instruction::New), "{f}");
+    }
+    complete_spy.clear();
+
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::FilesystemOnly, []);
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 0);
+}
+
+#[test]
+fn move_items_from_client_should_be_move_on_server() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+    fake_folder.remote_modifier().mkdir("zdirectory");
+    fake_folder.remote_modifier().mkdir("zdirectory/zsubdir");
+    fake_folder
+        .remote_modifier()
+        .insert("fileFromRoot.txt", 64, b'W');
+    fake_folder
+        .remote_modifier()
+        .insert("zdirectory/afileFromDirectory.txt", 64, b'W');
+    fake_folder
+        .remote_modifier()
+        .insert("zdirectory/zsubdir/afileFromSubdir.txt", 64, b'W');
+
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(complete_spy.len(), 2);
+    assert!(item_instruction(
+        &complete_spy,
+        "zdirectory",
+        Instruction::New
+    ));
+    assert!(item_instruction(
+        &complete_spy,
+        "fileFromRoot.txt",
+        Instruction::New
+    ));
+    complete_spy.clear();
+
+    show_in_file_manager(&local(&fake_folder, "zdirectory"));
+    show_in_file_manager(&local(&fake_folder, "zdirectory"));
+    show_in_file_manager(&local(&fake_folder, "zdirectory/zsubdir"));
+
+    assert!(exists(&fake_folder, "zdirectory/afileFromDirectory.txt"));
+    assert!(exists(&fake_folder, "zdirectory/zsubdir"));
+    assert!(exists(
+        &fake_folder,
+        "zdirectory/zsubdir/afileFromSubdir.txt"
+    ));
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 0);
+    complete_spy.clear();
+
+    fake_folder
+        .local_modifier()
+        .rename("fileFromRoot.txt", "zdirectory/zsubdir/fileFromRoot.txt");
+    fake_folder.local_modifier().rename(
+        "zdirectory/afileFromDirectory.txt",
+        "afileFromDirectory.txt",
+    );
+    fake_folder.local_modifier().rename(
+        "zdirectory/zsubdir/afileFromSubdir.txt",
+        "afileFromSubdir.txt",
+    );
+
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(complete_spy.len(), 3);
+    assert!(item_instruction(
+        &complete_spy,
+        "zdirectory/zsubdir/fileFromRoot.txt",
+        Instruction::Rename
+    ));
+    assert!(item_instruction(
+        &complete_spy,
+        "afileFromDirectory.txt",
+        Instruction::Rename
+    ));
+    assert!(item_instruction(
+        &complete_spy,
+        "afileFromSubdir.txt",
+        Instruction::Rename
+    ));
+}
+
+#[test]
+fn test_server_case_clash_create_conflict() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    setup_vfs(&mut fake_folder);
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    complete_spy.clear();
+
+    fake_folder.remote_modifier().mkdir("perso");
+    fake_folder.remote_modifier().mkdir("perso/hello");
+    fake_folder.remote_modifier().mkdir("perso/Hello");
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 1);
+    assert!(item_instruction(&complete_spy, "perso", Instruction::New));
+    complete_spy.clear();
+
+    show_in_file_manager(&local(&fake_folder, "perso"));
+
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 0);
+
+    show_in_file_manager(&local(&fake_folder, "perso"));
+
+    complete_spy.clear();
+    fake_folder.sync_once();
+    assert_eq!(complete_spy.len(), 0);
+
+    complete_spy.clear();
+    assert!(fake_folder.sync_once());
+    assert_eq!(complete_spy.len(), 0);
+}

@@ -3113,6 +3113,7 @@ dependencies = [
 name = "nc-testutils"
 version = "0.1.0-beta.5"
 dependencies = [
+ "base64",
  "bytes",
  "env_logger",
  "fastrand",
