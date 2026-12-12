@@ -94,6 +94,9 @@ pub struct TakeoverOutcome {
     /// The official account (with its own id), to look its app password up.
     pub official_account: AccountDefinition,
     pub folder: FolderDefinition,
+    /// Windows, wincfapi folder: what was done with the official client's
+    /// sync root key (set by `manage::take_over`).
+    pub sync_root: Option<String>,
 }
 
 /// What the hand-back did.
@@ -106,6 +109,95 @@ pub struct HandbackOutcome {
     /// Our account, removed because the takeover created it and it has no
     /// folder left (the caller forgets its credentials).
     pub removed_account: Option<AccountDefinition>,
+    /// Windows, wincfapi folder: what was done with the sync root keys (set
+    /// by `manage::hand_back`).
+    pub sync_root: Option<String>,
+}
+
+/// One value of the official client's `SyncRootManager\<id>` key, saved
+/// in the takeover backup (Windows, wincfapi folders; docs/vfs-plan.md
+/// §4.6): `subkey` is relative to the key (empty, or `UserSyncRoots`),
+/// `ty` the registry type, `data` the raw bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRegistryValue {
+    pub subkey: String,
+    pub name: String,
+    pub ty: u32,
+    pub data: Vec<u8>,
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+impl SavedRegistryValue {
+    /// `subkey:name:type:data`, every text in hex, so that no character
+    /// needs escaping in the configuration file.
+    fn encode(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            to_hex(self.subkey.as_bytes()),
+            to_hex(self.name.as_bytes()),
+            self.ty,
+            to_hex(&self.data)
+        )
+    }
+
+    fn decode(s: &str) -> Option<Self> {
+        let mut parts = s.split(':');
+        let text = |p: Option<&str>| String::from_utf8(from_hex(p?)?).ok();
+        let subkey = text(parts.next())?;
+        let name = text(parts.next())?;
+        let ty = parts.next()?.parse().ok()?;
+        let data = from_hex(parts.next()?)?;
+        parts.next().is_none().then_some(Self {
+            subkey,
+            name,
+            ty,
+            data,
+        })
+    }
+}
+
+/// Saves the official client's sync root key `id` in the takeover backup
+/// of our folder `alias`.
+pub fn save_sync_root_backup(
+    ours: &mut Settings,
+    alias: &str,
+    id: &str,
+    values: &[SavedRegistryValue],
+) {
+    let group = join_key(&join_key(TAKEOVER_GROUP, &escape_alias(alias)), "syncRoot");
+    ours.remove(&group);
+    ours.set_value(&join_key(&group, "id"), id);
+    ours.set_value(&join_key(&group, "count"), values.len() as i64);
+    for (i, v) in values.iter().enumerate() {
+        ours.set_value(&join_key(&group, &format!("v{}", i + 1)), v.encode());
+    }
+}
+
+/// The sync root key saved by [`save_sync_root_backup`], if any.
+pub fn sync_root_backup(ours: &Settings, alias: &str) -> Option<(String, Vec<SavedRegistryValue>)> {
+    let group = join_key(&join_key(TAKEOVER_GROUP, &escape_alias(alias)), "syncRoot");
+    let id = ours.string(&join_key(&group, "id"));
+    if id.is_empty() {
+        return None;
+    }
+    let count = ours.string(&join_key(&group, "count")).parse::<usize>().ok()?;
+    let values = (1..=count)
+        .map(|i| SavedRegistryValue::decode(&ours.string(&join_key(&group, &format!("v{i}")))))
+        .collect::<Option<Vec<_>>>()?;
+    Some((id, values))
 }
 
 /// A folder found in a configuration.
@@ -266,6 +358,7 @@ pub fn take_over(
         created_account,
         official_account,
         folder,
+        sync_root: None,
     })
 }
 
@@ -351,6 +444,7 @@ pub fn hand_back(
         official_account_id: official_id,
         folder,
         removed_account,
+        sync_root: None,
     })
 }
 

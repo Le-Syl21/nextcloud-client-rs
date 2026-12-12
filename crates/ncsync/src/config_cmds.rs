@@ -805,6 +805,9 @@ pub fn run_takeover(args: TakeoverArgs, config: ConfigArgs) -> ExitCode {
         from.display(),
         out.account_id
     );
+    if let Some(note) = &out.sync_root {
+        println!("Sync root: {note}.");
+    }
     match creds {
         TakeoverCredentials::Existing => {}
         TakeoverCredentials::FromOfficialClient(src) => {
@@ -854,6 +857,9 @@ pub fn run_handback(args: HandbackArgs, config: ConfigArgs) -> ExitCode {
                 "Handed folder {} ({}) back to the official client as {} (account {}).",
                 args.alias, out.folder.local_path, out.official_alias, out.official_account_id
             );
+            if let Some(note) = &out.sync_root {
+                println!("Sync root: {note}.");
+            }
             if let Some(acc) = out.removed_account {
                 println!("Removed account {} (it had no other folder).", acc.id);
             }

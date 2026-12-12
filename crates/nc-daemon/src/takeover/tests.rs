@@ -308,3 +308,46 @@ fn derived_official_client_process_matching() {
     // The scan itself works (whatever runs on this machine).
     let _ = official_client_processes(Some(0));
 }
+
+#[test]
+fn rust_only_sync_root_backup_round_trip() {
+    let mut off = official();
+    let mut ours = Settings::new();
+    let out = take_over(&mut off, &mut ours, "Docs/Work", Path::new("/x/nextcloud.cfg")).unwrap();
+    let values = vec![
+        SavedRegistryValue {
+            subkey: String::new(),
+            name: "DisplayNameResource".into(),
+            ty: 2,
+            data: "N\0e\0x\0t\0:\0;\0,\0=\0\0\0".as_bytes().to_vec(),
+        },
+        SavedRegistryValue {
+            subkey: String::new(),
+            name: "Flags".into(),
+            ty: 4,
+            data: 34u32.to_le_bytes().to_vec(),
+        },
+        SavedRegistryValue {
+            subkey: "UserSyncRoots".into(),
+            name: "S-1-5-21-1-2-3-1001".into(),
+            ty: 1,
+            data: Vec::new(),
+        },
+    ];
+    let id = "Nextcloud!S-1-5-21-1-2-3-1001!user@host!1";
+    save_sync_root_backup(&mut ours, &out.alias, id, &values);
+    // through the file format
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ncsyncd.cfg");
+    ours.write_locked(&file).unwrap();
+    let ours = Settings::load(&file).unwrap();
+    assert_eq!(
+        sync_root_backup(&ours, &out.alias),
+        Some((id.to_owned(), values))
+    );
+    assert_eq!(sync_root_backup(&ours, "other"), None);
+    // the hand-back removes it with the rest of the backup
+    let mut ours = ours;
+    hand_back(&mut ours, &mut off, &out.alias).unwrap();
+    assert_eq!(sync_root_backup(&ours, &out.alias), None);
+}

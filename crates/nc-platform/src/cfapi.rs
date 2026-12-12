@@ -1095,6 +1095,116 @@ pub fn delete_sync_root_registry_key(
     result
 }
 
+/// One value of a saved `SyncRootManager\<id>` key: `subkey` is relative
+/// to the key (empty for the key itself, `UserSyncRoots` for the users),
+/// `ty` the registry type (`REG_SZ`, `REG_DWORD`...), `data` the raw bytes.
+/// Not in upstream: the takeover keeps the official client's key and puts
+/// it back at the hand-back (docs/vfs-plan.md §4.6, D5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRegistryValue {
+    pub subkey: String,
+    pub name: String,
+    pub ty: u32,
+    pub data: Vec<u8>,
+}
+
+fn registry_type_code(ty: windows_registry::Type) -> u32 {
+    use windows_registry::Type;
+    match ty {
+        Type::U32 => 4,          // REG_DWORD
+        Type::U64 => 11,         // REG_QWORD
+        Type::String => 1,       // REG_SZ
+        Type::ExpandString => 2, // REG_EXPAND_SZ
+        Type::MultiString => 7,  // REG_MULTI_SZ
+        Type::Bytes => 3,        // REG_BINARY
+        Type::Other(n) => n,
+    }
+}
+
+/// Whether two native folder paths name the same folder (case and trailing
+/// separator ignored, as NTFS paths compare).
+fn same_native_folder(a: &str, b: &str) -> bool {
+    let norm = |p: &str| p.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    norm(a) == norm(b)
+}
+
+/// The `SyncRootManager` sync root ids (of any provider) whose
+/// `UserSyncRoots` value for the current user is `sync_root_path`.
+pub fn sync_root_ids_for_path(sync_root_path: &str) -> Vec<String> {
+    let Some(windows_sid) = retrieve_windows_sid().filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    sync_root_ids_with_prefix("")
+        .into_iter()
+        .filter(|id| {
+            hklm()
+                .open(format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}\UserSyncRoots"))
+                .and_then(|k| k.get_string(&windows_sid))
+                .is_ok_and(|p| same_native_folder(&p, sync_root_path))
+        })
+        .collect()
+}
+
+/// The values of `SyncRootManager\<id>` and of its `UserSyncRoots`
+/// subkey, or `None` when the key does not exist.
+pub fn save_sync_root_key(id: &str) -> Option<Vec<SavedRegistryValue>> {
+    let base = format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}");
+    let key = hklm().open(&base).ok()?;
+    let mut out = Vec::new();
+    let mut read = |subkey: &str, key: &windows_registry::Key| {
+        if let Ok(values) = key.values() {
+            for (name, value) in values {
+                out.push(SavedRegistryValue {
+                    subkey: subkey.to_owned(),
+                    name,
+                    ty: registry_type_code(value.ty()),
+                    data: value.to_vec(),
+                });
+            }
+        }
+    };
+    read("", &key);
+    if let Ok(users) = hklm().open(format!(r"{base}\UserSyncRoots")) {
+        read("UserSyncRoots", &users);
+    }
+    Some(out)
+}
+
+/// Writes back a key saved by [`save_sync_root_key`] (the key is replaced).
+pub fn restore_sync_root_key(id: &str, values: &[SavedRegistryValue]) -> Result<(), String> {
+    let base = format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}");
+    let _ = hklm().remove_tree(&base);
+    let write = || -> windows_registry::Result<()> {
+        hklm().create(&base)?;
+        for v in values {
+            let path = if v.subkey.is_empty() {
+                base.clone()
+            } else {
+                format!(r"{base}\{}", v.subkey)
+            };
+            hklm().create(&path)?.set_bytes(
+                &v.name,
+                windows_registry::Type::from(v.ty),
+                &v.data,
+            )?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| {
+        let _ = hklm().remove_tree(&base);
+        e.to_string()
+    })
+}
+
+/// Removes `SyncRootManager\<id>` (no error when it does not exist).
+pub fn remove_sync_root_key(id: &str) -> Result<(), String> {
+    let base = format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}");
+    if hklm().open(&base).is_err() {
+        return Ok(());
+    }
+    hklm().remove_tree(&base).map_err(|e| e.to_string())
+}
+
 /// `unregisterSyncRootShellExtensions`: removes the `ThumbnailProvider`
 /// and `CustomStateHandler` values of a sync root key.
 pub fn unregister_sync_root_shell_extensions(

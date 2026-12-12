@@ -908,7 +908,10 @@ pub fn take_over(
     selector: &str,
     store: Option<&dyn SecretStore>,
 ) -> Result<(TakeoverOutcome, TakeoverCredentials), ManageError> {
-    let out = takeover::take_over_files(official_file, &ctx.location.config_file, selector)?;
+    let mut out = takeover::take_over_files(official_file, &ctx.location.config_file, selector)?;
+    if out.folder.virtual_files_mode == nc_sync::vfs::VfsMode::WindowsCfApi {
+        out.sync_root = Some(take_over_sync_root(ctx, &out)?);
+    }
     if !out.created_account {
         return Ok((out, TakeoverCredentials::Existing));
     }
@@ -929,6 +932,123 @@ pub fn take_over(
     };
     let source = store_account_password(ctx, &mut ours, &secret, store)?;
     Ok((out, TakeoverCredentials::FromOfficialClient(source)))
+}
+
+/// The takeover of a wincfapi folder's sync root (docs/vfs-plan.md §4.6,
+/// D5): the official client's `SyncRootManager` key is saved in the
+/// takeover backup and removed, so that Explorer shows one entry; our
+/// daemon registers the root under our provider when it starts the folder
+/// (`CfRegisterSyncRoot` with `CF_REGISTER_FLAG_UPDATE`, which keeps the
+/// placeholders). The shell extension values of the official key (D6) go
+/// with it.
+#[cfg(windows)]
+fn take_over_sync_root(ctx: &Context, out: &TakeoverOutcome) -> Result<String, ManageError> {
+    use nc_platform::cfapi;
+    let ours = format!("{}!", crate::config_file::APP_NAME_GUI);
+    let ids: Vec<String> = cfapi::sync_root_ids_for_path(&native_path(&out.folder.local_path))
+        .into_iter()
+        .filter(|id| !id.starts_with(&ours))
+        .collect();
+    let Some(id) = ids.first() else {
+        return Ok("no sync root key of the official client was found".to_owned());
+    };
+    let Some(values) = cfapi::save_sync_root_key(id) else {
+        return Ok(format!("the sync root key {id} vanished"));
+    };
+    let values: Vec<takeover::SavedRegistryValue> = values
+        .into_iter()
+        .map(|v| takeover::SavedRegistryValue {
+            subkey: v.subkey,
+            name: v.name,
+            ty: v.ty,
+            data: v.data,
+        })
+        .collect();
+    let alias = out.alias.clone();
+    let saved_id = id.clone();
+    Settings::modify(&ctx.location.config_file, move |s| {
+        takeover::save_sync_root_backup(s, &alias, &saved_id, &values);
+    })?;
+    if let Err(e) = cfapi::remove_sync_root_key(id) {
+        return Ok(format!(
+            "saved the official sync root key {id}, but could not remove it: {e}"
+        ));
+    }
+    let more = if ids.len() > 1 {
+        format!(" ({} other keys for this folder were left)", ids.len() - 1)
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "moved the official sync root key {id} into the takeover backup{more}; the folder's sync root is registered as {} when it starts",
+        crate::config_file::APP_NAME_GUI
+    ))
+}
+
+#[cfg(not(windows))]
+fn take_over_sync_root(_: &Context, _: &TakeoverOutcome) -> Result<String, ManageError> {
+    Ok("virtual files of the Windows Cloud Files API: nothing to do on this system".to_owned())
+}
+
+/// The hand-back of a wincfapi folder's sync root: our `SyncRootManager`
+/// keys for the folder are removed and the official one is written back.
+/// The root is never unregistered (`CfUnregisterSyncRoot`): the official
+/// client registers it again under its provider when it starts, keeping
+/// the placeholders.
+#[cfg(windows)]
+fn hand_back_sync_root(
+    local_path: &str,
+    saved: Option<(String, Vec<takeover::SavedRegistryValue>)>,
+) -> String {
+    use nc_platform::cfapi;
+    let ours = format!("{}!", crate::config_file::APP_NAME_GUI);
+    let mut notes = Vec::new();
+    for id in cfapi::sync_root_ids_for_path(&native_path(local_path)) {
+        if id.starts_with(&ours) {
+            match cfapi::remove_sync_root_key(&id) {
+                Ok(()) => notes.push(format!("removed our sync root key {id}")),
+                Err(e) => notes.push(format!("could not remove our sync root key {id}: {e}")),
+            }
+        }
+    }
+    match saved {
+        Some((id, values)) => {
+            let values: Vec<cfapi::SavedRegistryValue> = values
+                .into_iter()
+                .map(|v| cfapi::SavedRegistryValue {
+                    subkey: v.subkey,
+                    name: v.name,
+                    ty: v.ty,
+                    data: v.data,
+                })
+                .collect();
+            match cfapi::restore_sync_root_key(&id, &values) {
+                Ok(()) => notes.push(format!("restored the official sync root key {id}")),
+                Err(e) => notes.push(format!(
+                    "could not restore the official sync root key {id}: {e} (the official client writes it again when it starts)"
+                )),
+            }
+        }
+        None => notes.push(
+            "no official sync root key was saved (the official client writes it when it starts)"
+                .to_owned(),
+        ),
+    }
+    notes.join("; ")
+}
+
+#[cfg(not(windows))]
+fn hand_back_sync_root(
+    _: &str,
+    _: Option<(String, Vec<takeover::SavedRegistryValue>)>,
+) -> String {
+    "virtual files of the Windows Cloud Files API: nothing to do on this system".to_owned()
+}
+
+/// A configuration path (`C:/x/`) in Windows form (`C:\x\`).
+#[cfg(windows)]
+fn native_path(p: &str) -> String {
+    p.replace('/', "\\")
 }
 
 /// Stores the app password of a configured account (and saves its
@@ -960,7 +1080,12 @@ pub fn hand_back(
         None => handback_source(&settings, alias)
             .ok_or_else(|| ManageError::Takeover(TakeoverError::NoBackup(alias.to_owned())))?,
     };
-    let out = takeover::hand_back_files(&ctx.location.config_file, &source, alias)?;
+    // read before the hand-back removes the backup
+    let saved_sync_root = takeover::sync_root_backup(&settings, alias);
+    let mut out = takeover::hand_back_files(&ctx.location.config_file, &source, alias)?;
+    if out.folder.virtual_files_mode == nc_sync::vfs::VfsMode::WindowsCfApi {
+        out.sync_root = Some(hand_back_sync_root(&out.folder.local_path, saved_sync_root));
+    }
     if let Some(acc) = &out.removed_account {
         let resolver = CredentialResolver::new(ctx.location.mode.clone(), store);
         if let Err(e) = resolver.forget(acc) {
