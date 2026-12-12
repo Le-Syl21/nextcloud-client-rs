@@ -1,0 +1,34 @@
+--- a/cmd.cpp
++++ b/cmd.cpp
+@@ -667,6 +667,31 @@
+     syncOptions.fillFromEnvironmentVariables();
+     syncOptions.verifyChunkSizes();
+     syncOptions.setIsCmd(true);
++    // nextcloud-client-rs bench: suffix virtual files like a desktop client
++    // folder (Folder::startVfs, folder.cpp:571-617), pin states first
++    // (NCRS_VFS_PINS="path=state;...", 1 AlwaysLocal, 2 OnlineOnly,
++    // 3 Unspecified, "" is the root).
++    if (qEnvironmentVariableIsSet("NCRS_VFS_SUFFIX")) {
++        auto vfs = createVfsFromPlugin(Vfs::WithSuffix);
++        if (!vfs) {
++            qFatal("Could not load the suffix vfs plugin");
++        }
++        syncOptions._vfs.reset(vfs.release());
++        VfsSetupParams vfsParams;
++        vfsParams.filesystemPath = options.source_dir;
++        vfsParams.alias = QStringLiteral("0");
++        vfsParams.remotePath = folder.endsWith(QLatin1Char('/')) ? folder : folder + QLatin1Char('/');
++        vfsParams.account = account;
++        vfsParams.journal = &db;
++        vfsParams.providerName = Theme::instance()->appNameGUI();
++        vfsParams.providerVersion = Theme::instance()->version();
++        syncOptions._vfs->start(vfsParams);
++        const auto pins = qEnvironmentVariable("NCRS_VFS_PINS").split(QLatin1Char(';'), Qt::SkipEmptyParts);
++        for (const auto &pin : pins) {
++            const auto kv = pin.split(QLatin1Char('='));
++            syncOptions._vfs->setPinState(kv.value(0), static_cast<PinState>(kv.value(1).toInt()));
++        }
++    }
+     SyncEngine engine(account, options.source_dir, syncOptions, folder, &db);
+     engine.setIgnoreHiddenFiles(options.ignoreHiddenFiles);
+     engine.setNetworkLimits(options.uplimit, options.downlimit);
