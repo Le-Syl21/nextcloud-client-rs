@@ -14,92 +14,17 @@ import os
 import subprocess
 import sys
 import time
-import base64
+
+from mcp import Mcp, until
 
 work = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
 home = os.path.join(work, "home")
 cfg_path = os.path.join(home, ".config/ncsyncd/ncsyncd.cfg")
 local = os.path.join(home, "Nextcloud")
-
-
-class Mcp:
-    def __init__(self):
-        self.p = subprocess.Popen(
-            ["egui-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
-        self.n = 0
-        self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                "clientInfo": {"name": "walk", "version": "0"}})
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        self.shots = 0
-
-    def send(self, msg):
-        self.p.stdin.write(json.dumps(msg) + "\n")
-        self.p.stdin.flush()
-
-    def rpc(self, method, params):
-        self.n += 1
-        self.send({"jsonrpc": "2.0", "method": method, "params": params, "id": self.n})
-        while True:
-            r = json.loads(self.p.stdout.readline())
-            if r.get("id") == self.n:
-                return r
-
-    def tool(self, name, **args):
-        r = self.rpc("tools/call", {"name": name, "arguments": args})
-        if "error" in r:
-            raise RuntimeError(f"{name}: {r['error']}")
-        res = r["result"]
-        text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
-        if res.get("isError"):
-            raise RuntimeError(f"{name} {args}: {text}")
-        return res, text
-
-    def wait(self, content, timeout=15):
-        self.tool("ui_wait_for", content_contains=content, timeout_secs=timeout)
-
-    def widgets(self, **flt):
-        _, text = self.tool("ui_widget_tree", **flt)
-        out = []
-
-        def walk(nodes):
-            for w in nodes:
-                out.append(w)
-                walk(w.get("children", []))
-        data = json.loads(text)
-        walk(data.get("nodes", []))
-        return out
-
-    def click(self, label, role=None):
-        """Clicks the widget whose label is exactly `label`."""
-        flt = {"label_contains": label}
-        if role:
-            flt["role"] = role
-        for w in self.widgets(**flt):
-            if w.get("label") == label:
-                self.tool("ui_click", id=w["id"])
-                return
-        raise RuntimeError(f"no widget labelled {label!r}")
-
-    def label_with(self, part):
-        """The full label of the widget showing `part` (the tree cuts long
-        labels; ui_get_widget does not)."""
-        for w in self.widgets(content_contains=part):
-            _, text = self.tool("ui_get_widget", id=w["id"])
-            full = json.loads(text)
-            full = full.get("node", full)
-            for k in ("label", "value"):
-                if part in (full.get(k) or ""):
-                    return full[k]
-        raise RuntimeError(f"no widget showing {part!r}")
-
-    def shot(self, name):
-        res, _ = self.tool("ui_screenshot")
-        for c in res.get("content", []):
-            if c.get("type") == "image":
-                with open(os.path.join(work, f"walk-{name}.png"), "wb") as f:
-                    f.write(base64.b64decode(c["data"]))
+server = os.environ.get("NCRS_URL", "http://127.0.0.1:18080")
+nc_container = os.environ.get("NCRS_NC", "ncrs-itest-nc")
+host = server.split("://", 1)[1]
 
 
 def config():
@@ -109,29 +34,19 @@ def config():
         return ""
 
 
-def until(check, what, timeout=60):
-    end = time.time() + timeout
-    while time.time() < end:
-        if check():
-            return
-        time.sleep(1)
-    raise RuntimeError(f"timed out: {what}")
-
-
 def step(msg):
     print("  " + msg, flush=True)
 
 
-ui = Mcp()
+ui = Mcp(work)
 
 
 def main():
-    until(lambda: ui.rpc("tools/call", {"name": "ui_attach", "arguments": {}})
-          .get("result", {}).get("isError") is False, "attach", 60)
+    ui.attach()
 
     step("wizard: server page")
     ui.wait("Log in to your Nextcloud")
-    ui.tool("ui_type_text", role="TextInput", text="http://127.0.0.1:18080")
+    ui.tool("ui_type_text", role="TextInput", text=server)
     ui.shot("1-server")
     ui.click("Log in", "Button")
     ui.wait("login/v2/flow", 20)
@@ -150,7 +65,7 @@ def main():
     ui.click("Done", "Button")
 
     step("account page, first sync without Photos")
-    ui.wait("Connected to http://127.0.0.1:18080 as admin.", 30)
+    ui.wait(f"Connected to {server} as admin.", 30)
     ui.wait("Last sync was successful.", 180)
     ui.shot("4-account")
     assert os.path.isdir(os.path.join(local, "Documents")), os.listdir(local)
@@ -174,7 +89,7 @@ def main():
     ui.shot("6-advanced")
 
     step("activity: a server notification, then dismiss it")
-    subprocess.run(["docker", "exec", "-u", "www-data", "ncrs-itest-nc", "php", "occ",
+    subprocess.run(["docker", "exec", "-u", "www-data", nc_container, "php", "occ",
                     "notification:generate", "admin", "Walk notification",
                     "-l", "Sent by walk.py"], check=True, capture_output=True)
     ui.click("Activity")
@@ -200,14 +115,14 @@ def main():
         r = subprocess.run(
             ["curl", "-s", "-u", "admin:ncrs-itest-admin-pw", "-H", "OCS-APIRequest: true",
              "-H", "Accept: application/json",
-             "http://127.0.0.1:18080/ocs/v2.php/apps/notifications/api/v2/notifications"],
+             f"{server}/ocs/v2.php/apps/notifications/api/v2/notifications"],
             check=True, capture_output=True, text=True)
         return [n["subject"] for n in json.loads(r.stdout)["ocs"]["data"]]
     until(lambda: "Walk notification" not in server_notifications(),
           "notification dismissed on the server", 15)
 
     step("remove the folder, then the account")
-    ui.click("admin@127.0.0.1:18080")
+    ui.click(f"admin@{host}")
     ui.wait("Add Folder Sync Connection")
     ui.click("…", "Button")
     ui.click("Remove folder sync connection", "Button")

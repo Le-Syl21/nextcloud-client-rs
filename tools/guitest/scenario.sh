@@ -20,7 +20,7 @@ cfg=$XDG_CONFIG_HOME/ncsyncd/ncsyncd.cfg
 mkdir -p "$(dirname "$cfg")"
 if [ "$scenario" != wizard ]; then
     # no Secret Service in the container: the app password comes from a file
-    printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=admin\n0\\url=http://127.0.0.1:18080\n0\\webflow_user=admin\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' > "$cfg"
+    printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=admin\n0\\url=%s\n0\\webflow_user=admin\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' "${NCRS_URL:-http://127.0.0.1:18080}" > "$cfg"
     ncsync folder add "$HOME/Nextcloud" >/dev/null
 fi
 case "$scenario" in
@@ -35,6 +35,16 @@ wizard)
     for _ in $(seq 1 600); do [ -e /w/stop ] && break; wait_s 1; done
     kill $gui $recorder
     ;;
+hold)
+    # an account and its folder, the window shown, for checks driven from
+    # the host (egui-mcp); /w/stop ends it
+    rm -f /w/notify.jsonl /w/stop
+    python3 /w/notify_recorder.py /w/notify.jsonl & recorder=$!
+    wait_s 1
+    EGUI_INSPECTION=1 RUST_LOG=info nc-client > /w/gui.log 2>&1 & gui=$!
+    for _ in $(seq 1 3600); do [ -e /w/stop ] && break; wait_s 1; done
+    kill $gui $recorder
+    ;;
 tray)
     rm -f /w/tray.jsonl
     python3 /w/sni_watcher.py /w/tray.jsonl 3 & watcher=$!
@@ -42,6 +52,10 @@ tray)
     nc-client --background > /w/gui.log 2>&1 & gui=$!
     wait_s 10
     import -window root /w/shot-background.png
+    # --background: no window on the screen (only the tray)
+    xwininfo -root -tree | grep -q '"nc-client".*' && for w in $(xwininfo -root -tree | awk '/"nc-client"/ {print $1}'); do
+        xwininfo -id "$w" | grep -q IsViewable && echo "background-window-shown"
+    done
     ncsync pause >/dev/null; wait_s 4
     ncsync resume >/dev/null; wait_s 4
     timeout 10 nc-client > /w/gui2.log 2>&1; echo "second-launch-exit=$?"
