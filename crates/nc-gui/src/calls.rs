@@ -48,6 +48,10 @@ pub enum Call {
     Share(u64, crate::share::Tag),
     /// The share dialog's sharee search.
     Sharees(u64),
+    /// The status of an account (the account page).
+    UserStatus(String),
+    /// A request of the user status window: (account, op id).
+    UserStatusOp(String, u64),
     /// A request of the search page: (page generation, op id).
     Search(u64, u64),
     /// A people request of the search page's person filter.

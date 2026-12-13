@@ -26,6 +26,7 @@ pub mod share;
 pub mod theme;
 pub mod tray;
 pub mod uri_scheme;
+pub mod userstatus;
 pub mod wizard;
 
 use std::process::ExitCode;

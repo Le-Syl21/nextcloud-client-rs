@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- User status, as upstream's status window: the account page shows the status (online,
+  away, busy, do not disturb, invisible, with its message) and "Set status…" sets it,
+  with the server's predefined messages and a time to clear it.
 - Unified search, as upstream: a "Search" page asks every search provider of the server
   (files, apps, comments, Talk, Deck, calendar, mail…), shows three results per provider
   with "Show more" and paging, and filters by type, date and person; a synced file result

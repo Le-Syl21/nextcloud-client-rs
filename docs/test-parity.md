@@ -1245,3 +1245,47 @@ a virtual clock (`Harness::advance`), so "wait for the signal" becomes
 | capsNonConformingResponses | caps_non_conforming_responses | ported |
 | — | search_waits_for_provider_discovery, date_presets_and_custom_range, file_result_opens_its_local_folder, partial_matches_header_shows_distinct_results, reveal_window_holds_back_fast_providers, icons_of_results | ours |
 | — | `nc-gui` tests/search_e2e.rs | ours (the models against a real server) |
+
+## test/testsetuserstatusdialog.cpp (v35.0.5) → `crates/nc-gui/src/userstatus/tests.rs`
+
+`FakeUserStatusConnector` is ported as `Fake`: it queues the signals it
+emits, and the model takes them after each call (`SelectorModel::process`),
+which is when Qt's direct connections deliver them. `FakeDateTimeProvider`
+becomes the `now` given to `clear_at_display_string`. Signal spies on
+`userStatusChanged`/`clearAtDisplayStringChanged` have no counterpart (no
+signals): the values are checked instead.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testCtor_fetchStatusAndPredefinedStatuses | ctor_fetch_status_and_predefined_statuses | ported |
+| testCtor_noStatusSet_showSensibleDefaults | ctor_no_status_set_show_sensible_defaults | ported |
+| testCtor_fetchStatusButNoStatusSet_showSensibleDefaults | ctor_fetch_status_but_no_status_set_show_sensible_defaults | ported |
+| testSetOnlineStatus_emiUserStatusChanged | set_online_status_changes_the_status | adapted (the status and the call instead of the signal) |
+| testSetOnlineStatus_defaultEmitsFinished | set_online_status_default_emits_finished | ported |
+| testSetOnlineStatus_finishOnOnlineStatusSetFalseDoesNotEmitFinished | set_online_status_finish_on_online_status_set_false_does_not_emit_finished | ported |
+| testSetOnlineStatus_finishOnOnlineStatusSetFalseIgnoresExtraFinishedSignal | set_online_status_finish_on_online_status_set_false_ignores_extra_finished_signal | ported |
+| testSetUserStatus_rejectedSaveAfterOnlineStatusDoesNotFinishOnOnlineStatusCompletion | set_user_status_rejected_save_after_online_status_does_not_finish_on_online_status_completion | ported |
+| testSetUserStatus_finishOnOnlineStatusSetFalseStillEmitsFinished | set_user_status_finish_on_online_status_set_false_still_emits_finished | ported |
+| testClearUserStatus_finishOnOnlineStatusSetFalseStillEmitsFinished | clear_user_status_finish_on_online_status_set_false_still_emits_finished | ported |
+| testSetOnlineStatus_errorDoesNotEmitFinished | set_online_status_error_does_not_emit_finished | ported |
+| testSetUserStatus_setCustomMessage_userStatusSetCorrect | set_user_status_set_custom_message_user_status_set_correct | ported |
+| testSetUserStatusMessage_predefinedStatusWasSet_userStatusSetCorrect | set_user_status_message_predefined_status_was_set_user_status_set_correct | ported |
+| testSetUserStatusEmoji_predefinedStatusWasSet_userStatusSetCorrect | set_user_status_emoji_predefined_status_was_set_user_status_set_correct | ported |
+| testSetPredefinedStatus_emitUserStatusChangedAndSetUserStatus | set_predefined_status_sets_the_user_status | adapted (no signal spies) |
+| testSetClear_setClearAtStage0..5 (6 tests) | set_clear_at_stages | ported (one table) |
+| testClearAtStages | clear_at_stages | adapted (the stage list; its labels are the GUI's translations) |
+| testClearAt_clearAtTimestamp | clear_at_timestamp | ported |
+| testClearAt_clearAtEndOf | clear_at_end_of | ported |
+| testClearAt_clearAtAfterPeriod | clear_at_after_period | ported |
+| testClearUserStatus | clear_user_status | ported |
+| testError_couldNotFetchPredefinedStatuses_emitError | error_could_not_fetch_predefined_statuses | ported (the error as an enum, translated by the GUI) |
+| testError_couldNotFetchUserStatus_emitError | error_could_not_fetch_user_status | ported |
+| testError_couldNotFetchUserStatus_clearStatusAndDisableWrites | error_could_not_fetch_user_status_clears_status_and_disables_writes | ported |
+| testError_userStatusNotSupported_emitError | error_user_status_not_supported | ported |
+| testError_couldSetUserStatus_emitError | error_could_set_user_status | ported |
+| testError_emojisNotSupported_emitError | error_emojis_not_supported | ported |
+| testError_couldNotClearMessage_emitError | error_could_not_clear_message | ported |
+| testError_setUserStatus_clearErrorMessage | error_set_user_status_clears_error_message | ported |
+| testError_clearUserStatus_clearErrorMessage | error_clear_user_status_clears_error_message | ported |
+| — | ocs_connector_fetches_and_sets_the_status, ocs_connector_custom_message_and_clear, ocs_connector_without_the_capability, online_status_strings | ours (`OcsUserStatusConnector` has no upstream test) |
+| — | `nc-gui` tests/userstatus_e2e.rs | ours (the models against a real server) |

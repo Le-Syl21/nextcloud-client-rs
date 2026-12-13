@@ -446,7 +446,8 @@ Deliberate behavioural differences with the official client v34.0.5:
 - **No file manager integration** (overlay icons, context menu), no Talk notifications, no
   updater. The sharing dialog opens from a file activity only (no "Share" in the file
   manager yet). The server search is a "Search" page of the window (the tray is a menu,
-  without the official tray window's search field). The desktop client has the official client's window,
+  without the official tray window's search field); the user status is set from the account
+  page, and emoji show as boxes (no emoji font). The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a
   test tray and notification server) far more than on Windows and macOS.
 - **Bulk upload is off**, as in v34.0.5, which disables it: it is ported (one
@@ -1024,7 +1025,8 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   seulement depuis une activité de fichier (pas encore de « Partager » dans le gestionnaire
   de fichiers). La recherche sur le serveur est une page « Recherche » de la fenêtre
   (l'icône de notification est un menu, sans le champ de recherche de la fenêtre de
-  l'icône du client officiel). Le client de bureau
+  l'icône du client officiel) ; le statut se règle depuis la page du compte, et les émojis
+  s'affichent en carrés (pas de police d'émojis). Le client de bureau
   a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux
   (session de bureau, conteneurs avec une zone de notification et un serveur de
   notifications de test) bien plus que sous Windows et macOS.

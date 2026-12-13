@@ -217,7 +217,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 13 | Legal notice | `legalnotice.cpp/.ui` | MUST |
 | 14 | Small dialogs: create folder, proxy auth, "Remove all files?", config downgrade, config access error, unsupported server / terms of service, logger messages | `foldercreationdialog.*`, `proxyauthdialog.*`, `proxyauthhandler.cpp`, `folder.cpp` l.1786, `application.cpp` l.202/l.840, `owncloudgui.cpp` l.301-324 | MUST |
 | 14b | Legacy import / account selection | `accountmanager.cpp` l.257, `legacyaccountselectiondialog.cpp` | LATER (overlaps with our takeover) |
-| 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | LATER |
+| 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | Done 2026-12-13 (§10 "User status"): from the account page; no emoji picker |
 | 16 | Unified search window | `src/gui/search/*` | Done 2026-12-13 (§10 "Unified search"): a "Search" page in the window; no result thumbnails |
 | 17 | Assistant window | `AssistantWindow.qml` | LATER |
 | 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | Done 2026-12-13 (§10 "Sharing"): the share dialog from a file activity; no file details header, no E2EE |
@@ -256,7 +256,8 @@ tooltip.
 - "Resolve: <alert>" when there is an account alert: sync conflicts,
   reauthorization required, terms of service. It opens Activities.
 - "User status" heading plus the current status. Only with the
-  `user_status` capability (LATER for us: show it read-only, or hide it).
+  `user_status` capability (here on the account page, with "Set
+  status…", §10 "User status").
 - "**Local folder**" ("Reveal in Finder" on macOS).
 - "Assistant" if the server has it (LATER), "Search" (the window's
   "Search" page here, §10 "Unified search").
@@ -1775,9 +1776,43 @@ The search, ported from v35.0.5 (`unifiedsearchresultslistmodel.cpp`,
   drawn; no skeleton animation (a spinner); the accessibility status is
   shown as a line under the results.
 
+### User status (2026-12-13)
+
+The status window, ported from v35.0.5 (`userstatusconnector.cpp`,
+`ocsuserstatusconnector.cpp`, `userstatusselectormodel.cpp`; the QML of
+`UserStatusWindow.qml` redrawn in egui):
+
+- `nc_gui::userstatus` has no I/O: `OcsConnector` returns the OCS
+  requests (`apps/user_status/api/v1/user_status`, `…/status`,
+  `…/message/custom`, `…/message/predefined`, `DELETE …/message`,
+  `predefined_statuses`) and turns their answers into the connector's
+  signals, which `SelectorModel` takes after each call as Qt's direct
+  connections would deliver them. Kept: a second save refused while one
+  runs, the online status sent at once with the whole status, the
+  message fetched again after a predefined one, the clear times ("end of
+  day" and "end of week" as local midnight, sent as timestamps), the
+  `finished` rules of the window (`finishOnOnlineStatusSet: false`), the
+  error messages, writes disabled until a status is loaded.
+- The engine now puts the `user_status` capabilities in each account's
+  snapshot (`UserStatusCaps`); the account page shows the status (a
+  coloured dot, the emoji and message) and "Set status…" when the server
+  has the app. The status is polled with the notifications (every minute)
+  and fetched again when the window closes.
+- Tests: `testsetuserstatusdialog.cpp` ported over
+  `FakeUserStatusConnector`, plus the connector's requests and answers; a
+  kittest walk in `tests/ui.rs`; `tests/userstatus_e2e.rs` against the
+  itest server (away, a custom message cleared in 30 minutes, a
+  predefined message, do not disturb, cleared, online again).
+- Differences: no emoji picker (`EmojiPicker.qml`, `emojimodel.cpp`): the
+  emoji is a text field, and the egui fonts have no emoji, so they draw
+  as boxes; no status dot on the tray icon (a native menu). As upstream,
+  an account that never had a status (the server answers 404 until the
+  web interface sets one) shows "Could not fetch status" and cannot set
+  one.
+
 ### LATER (after v1)
 
-User status, Assistant, the file details header, Talk
+Assistant, the file details header, Talk
 (chat reply, calls), the updater, the Explorer
 navigation pane, libcloudproviders, Windows policies, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.

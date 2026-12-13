@@ -38,6 +38,7 @@ use crate::wizard::{self, Wizard};
 mod activity_ui;
 mod search_ui;
 mod share_ui;
+mod userstatus_ui;
 
 /// The key of [`Prefs`] in eframe's storage.
 const PREFS_KEY: &str = "nc-client-prefs";
@@ -104,6 +105,7 @@ pub enum Dialog {
     Conflicts(Box<activity_ui::ConflictsDialog>),
     Rename(Box<activity_ui::RenameDialog>),
     Share(Box<share_ui::ShareDialog>),
+    UserStatus(Box<userstatus_ui::UserStatusDialog>),
 }
 
 /// A big folder waiting for the user's decision
@@ -714,6 +716,7 @@ impl App {
             Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
             Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
+            Call::UserStatus(_) | Call::UserStatusOp(..) => self.user_status_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -1361,6 +1364,7 @@ impl App {
                 version = account.server_version
             ));
         }
+        self.user_status_line(ui, &account);
         ui.add_space(8.0);
 
         // big folders waiting for a decision
@@ -1934,6 +1938,7 @@ impl App {
             Some(Dialog::Conflicts(_)) => self.conflicts_ui(ui),
             Some(Dialog::Rename(_)) => self.rename_ui(ui),
             Some(Dialog::Share(_)) => self.share_ui(ui),
+            Some(Dialog::UserStatus(_)) => self.user_status_ui(ui),
         }
     }
 

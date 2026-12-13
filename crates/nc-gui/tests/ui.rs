@@ -29,6 +29,11 @@ fn snapshot(local: &str) -> Snapshot {
             errors: vec![],
             server_version: "34.0.5".into(),
             forbidden_names: Default::default(),
+            user_status: nc_daemon::ui_event::UserStatusCaps {
+                enabled: true,
+                emoji: true,
+                busy: true,
+            },
         }],
         folders: vec![FolderSnapshot {
             alias: "1".into(),
@@ -244,6 +249,7 @@ fn window_pages_dialogs_theme_and_language() {
 
     share_dialog(&mut h, root);
     search_page(&mut h);
+    user_status(&mut h);
 
     // general page, dark theme
     h.get_by_label("General").click();
@@ -662,4 +668,99 @@ fn search_page(h: &mut Harness<'_, App>) {
         row.is_empty(),
         "the results are cleared until the new search"
     );
+}
+
+/// The account page's status and the user status window: the online
+/// status is sent at once, a custom message with its clear time on
+/// "Set status message", which closes the window.
+fn user_status(h: &mut Harness<'_, App>) {
+    use nc_gui::app::Dialog;
+    use serde_json::json;
+    std::mem::take(&mut h.state_mut().sent);
+    h.state_mut().page = Page::Account("0".into());
+    h.run();
+    h.get_by_label("Online");
+    h.get_by_label("Set status…").click();
+    h.run_steps(3);
+    let ocs = |h: &mut Harness<'_, App>| -> Vec<(String, String, Option<serde_json::Value>)> {
+        std::mem::take(&mut h.state_mut().sent)
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Ocs {
+                    method, path, body, ..
+                } => Some((method, path, body)),
+                _ => None,
+            })
+            .collect()
+    };
+    let base = "ocs/v2.php/apps/user_status/api/v1";
+    assert_eq!(
+        ocs(h),
+        [
+            ("GET".into(), format!("{base}/user_status"), None),
+            ("GET".into(), format!("{base}/predefined_statuses"), None),
+        ]
+    );
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 1),
+        json!({"ok": true, "data": {"ocs": {"data": {"status": "online", "message": null}}}}),
+    );
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 2),
+        json!({"ok": true, "data": {"ocs": {"data": [
+            {"id": "meeting", "icon": "", "message": "In a meeting", "clearAt": {"type": "period", "time": 3600}}
+        ]}}}),
+    );
+    h.run();
+    h.get_by_label("In a meeting — 1 hour(s)");
+    h.get_by_label("Away").click();
+    h.run();
+    // As upstream, the whole status goes: the online status and the
+    // (empty) message.
+    let sent = ocs(h);
+    assert_eq!(sent[0].1, format!("{base}/user_status/status"));
+    assert_eq!(sent[0].2, Some(json!({"statusType": "away"})));
+    assert_eq!(sent[1].1, format!("{base}/user_status/message/custom"));
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 3),
+        json!({"ok": true, "data": {"ocs": {"data": {"status": "away"}}}}),
+    );
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 4),
+        json!({"ok": true, "data": {"ocs": {"data": {}}}}),
+    );
+    h.run();
+    // The message is fetched again.
+    assert_eq!(ocs(h)[0].1, format!("{base}/user_status"));
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 5),
+        json!({"ok": true, "data": {"ocs": {"data": {"status": "away"}}}}),
+    );
+    h.run();
+    assert!(matches!(h.state().dialog, Some(Dialog::UserStatus(_))));
+    h.get_by_label("Message").click();
+    h.run();
+    h.get_by_label("Message").type_text("Writing docs");
+    h.run();
+    h.get_by_label("Clear status after").click();
+    h.run();
+    h.get_by_label("30 minutes").click();
+    h.run();
+    h.get_by_label("Set status message").click();
+    h.run();
+    let sent = ocs(h);
+    // The custom message (the PUT of the online status ran before).
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].1, format!("{base}/user_status/message/custom"));
+    let body = sent[0].2.clone().unwrap();
+    assert_eq!(body["message"], "Writing docs");
+    assert_eq!(body["statusIcon"], serde_json::Value::Null);
+    assert!(body["clearAt"].as_i64().unwrap() > 1_700_000_000);
+    h.state_mut().answer_for_test(
+        Call::UserStatusOp("0".into(), 6),
+        json!({"ok": true, "data": {"ocs": {"data": {}}}}),
+    );
+    h.run();
+    assert!(h.state().dialog.is_none());
+    h.get_by_label("Away — Writing docs");
 }

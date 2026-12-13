@@ -280,6 +280,14 @@ impl App {
                     );
                 }
                 self.ocs(Call::User(a.clone()), a, "GET", activity::USER);
+                if self
+                    .model
+                    .account(a)
+                    .is_some_and(|acc| acc.user_status.enabled)
+                {
+                    let path = format!("{}/user_status", crate::userstatus::BASE);
+                    self.ocs(Call::UserStatus(a.clone()), a, "GET", &path);
+                }
             }
             let every = if visible {
                 ACTIVITY_VISIBLE

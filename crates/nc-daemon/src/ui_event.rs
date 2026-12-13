@@ -159,6 +159,17 @@ pub struct AccountSnapshot {
     /// `InvalidFilenameDialog` lists for a name the server refuses.
     #[serde(default)]
     pub forbidden_names: ForbiddenNames,
+    /// The server's `user_status` capabilities.
+    #[serde(default)]
+    pub user_status: UserStatusCaps,
+}
+
+/// `Capabilities::userStatus{,SupportsEmoji,SupportsBusy}()`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserStatusCaps {
+    pub enabled: bool,
+    pub emoji: bool,
+    pub busy: bool,
 }
 
 /// `Capabilities::forbiddenFilename{Characters,Basenames,s,Extensions}()`.
@@ -195,6 +206,14 @@ impl AccountSnapshot {
                     basenames: caps.forbidden_filename_basenames(),
                     filenames: caps.forbidden_filenames(),
                     extensions: caps.forbidden_filename_extensions(),
+                }
+            },
+            user_status: {
+                let caps = account.capabilities();
+                UserStatusCaps {
+                    enabled: caps.user_status(),
+                    emoji: caps.user_status_supports_emoji(),
+                    busy: caps.user_status_supports_busy(),
                 }
             },
         }

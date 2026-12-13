@@ -303,6 +303,8 @@ pub struct Activities {
     pub apps: HashMap<String, Vec<(String, String)>>,
     /// The navigation apps with their id and icon (unified search).
     pub nav_apps: HashMap<String, Vec<crate::search::NavApp>>,
+    /// The user status of each account (`user_status` capability).
+    pub user_status: HashMap<String, crate::userstatus::UserStatus>,
     pub quota: HashMap<String, (i64, i64)>,
     /// Notification ids already shown on the desktop, per account.
     shown: HashMap<String, BTreeSet<i64>>,
@@ -401,6 +403,7 @@ impl Activities {
         self.activities.remove(account);
         self.apps.remove(account);
         self.nav_apps.remove(account);
+        self.user_status.remove(account);
         self.quota.remove(account);
         self.shown.remove(account);
         self.warned.remove(account);
