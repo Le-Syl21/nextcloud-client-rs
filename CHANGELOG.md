@@ -4,7 +4,7 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 0.1.0-beta.7 (2026-12-13)
 
 - Fixes from a Windows desktop test pass: the `User-Agent` names the real system (it always said
   "Linux"; the server shows it in the device list and on the Login Flow page);
@@ -87,6 +87,15 @@ official Nextcloud desktop client v34.0.5.
   work: the clipboard support of the GUI toolkit was not built in.
 - Fixed: on the Activity page, "There are unresolved conflicts in <long path>" widened the
   page, which cut the rows and the "Resolve conflicts" button at the window's edge.
+- Fixed (Windows): the client told the server it ran on Linux (user agent of the Login
+  Flow page and of every request).
+- Fixed (Windows): status emoji were drawn as empty boxes; folder paths were shown as
+  `C:/Users/…` (now relative to the home folder with native separators, as upstream) and
+  the share dialog mixed `/` and `\`.
+- Fixed: items that are not synced (ignored with a reason, soft errors, locked files,
+  restorations) are listed as "Not synced" in the Activity page, as upstream, instead of
+  only turning the account to a warning.
+- Fixed: the Talk reply row and long banners no longer spill out of their card.
 
 ## 0.1.0-beta.6 (2026-12-13)
 
