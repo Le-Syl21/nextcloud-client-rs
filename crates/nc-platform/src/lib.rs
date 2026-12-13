@@ -34,6 +34,8 @@ pub mod cfapi;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_notifications;
 
 /// What a directory watcher backend reports (upstream's `WatcherThread`
 /// signals on Windows and the FSEvents callback on macOS).

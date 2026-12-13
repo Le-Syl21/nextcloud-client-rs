@@ -2,11 +2,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Desktop notifications (`Systray::showMessage`, plan §5.2): the
-//! freedesktop notification service on Linux and macOS's user
-//! notifications through `notify-rust`, toasts on Windows. Each one is sent
-//! from a thread of its own: the D-Bus round trip must not hold the window.
+//! freedesktop notification service on Linux, toasts on Windows, and on
+//! macOS `UNUserNotificationCenter` in `nc-client.app`
+//! (`nc_platform::macos_notifications`; `notify-rust` outside a bundle).
+//! Each one is sent from a thread of its own: the D-Bus round trip must not
+//! hold the window.
 
 use crate::autostart::{APP_ID, APP_NAME};
+
+/// What `Systray`'s constructor does on macOS: the notification center's
+/// delegate and the authorization (asked the first time only).
+pub fn init() {
+    #[cfg(target_os = "macos")]
+    if nc_platform::macos_notifications::available() {
+        nc_platform::macos_notifications::set_delegate();
+        nc_platform::macos_notifications::check_auth();
+    }
+}
 
 /// Shows a notification; failures are only logged (no notification
 /// service on a bare X11 session, toasts without a registered app id).
@@ -21,6 +33,11 @@ pub fn show(title: &str, body: &str) {
 
 #[cfg(not(windows))]
 fn send(title: &str, body: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if nc_platform::macos_notifications::available() {
+        nc_platform::macos_notifications::send(title, body);
+        return Ok(());
+    }
     let mut n = notify_rust::Notification::new();
     n.appname(APP_NAME).summary(title).body(body);
     #[cfg(all(unix, not(target_vendor = "apple")))]

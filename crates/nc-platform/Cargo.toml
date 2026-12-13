@@ -36,6 +36,11 @@ objc2-core-services = { version = "0.3.2", default-features = false, features = 
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFString", "CFBase"] }
 unicode-normalization.workspace = true
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "objc2"] }
+# UNUserNotificationCenter (`systray_mac_usernotifications.mm`)
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString", "NSObject", "NSDate"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
 tempfile.workspace = true

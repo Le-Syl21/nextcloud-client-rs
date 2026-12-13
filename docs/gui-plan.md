@@ -759,7 +759,7 @@ in `nc-dav` (new jobs) and `nc-gui` (models).
 |---|---|---|
 | Linux | D-Bus `org.freedesktop.Notifications.Notify`, app name, icon, hint `desktop-entry`, timeout -1, no actions (`USE_FDO_NOTIFICATIONS`) | `notify-rust` 4.18.2 (zbus, pure Rust), same hints |
 | Windows | `QSystemTrayIcon::showMessage` (a toast on Windows 10+), no actions | `tauri-winrt-notification` 0.8.1. A toast needs an **AppUserModelID** registered by a Start-menu shortcut. The installer, or the first run, must create it, otherwise toasts are attributed to PowerShell or dropped. Fallback: the tray balloon. |
-| macOS | `UNUserNotificationCenter` (`systray_mac_usernotifications.mm`): categories GENERAL, UPDATE (download action), TALK_MESSAGE (reply); authorization asked at startup | v1: `notify-rust` (macOS backend `mac-notification-sys`, `NSUserNotification`, deprecated but working). LATER: `objc2-user-notifications` 0.3.2 in `nc-platform`, which needs a signed `.app` bundle with a bundle id. |
+| macOS | `UNUserNotificationCenter` (`systray_mac_usernotifications.mm`): categories GENERAL, UPDATE (download action), TALK_MESSAGE (reply); authorization asked at startup | v1: `notify-rust` (macOS backend `mac-notification-sys`, `NSUserNotification`, deprecated but working). Done (2026-12-13): `objc2-user-notifications` 0.3.2 in `nc-platform`, used when the process is an app bundle with a bundle id (`nc-client.app`); the GENERAL notification only (UPDATE and TALK_MESSAGE come with the updater and Talk). |
 
 `user-notify` 0.4.2 covers all three OS, but it is LGPL-3.0. Combined with
 our GPL-2.0-or-later code, the binary would effectively be GPL-3.0. Avoid it
@@ -1520,8 +1520,11 @@ Service.
   info) into a zip chosen in a save dialog.
 
 **Left:** the Talk replies and call notifications (LATER); toasts
-checked by screenshot in the Windows VM; macOS notifications need the
-signed `.app` (P7).
+checked by screenshot in the Windows VM; macOS notifications through
+`UNUserNotificationCenter` (2026-12-13: the authorization asked at start,
+banners shown while the app is active, one "GENERAL" notification replacing
+the previous one, as `systray_mac_usernotifications.mm`; outside a bundle,
+`notify-rust`) are built by CI but not seen on a Mac yet.
 
 Checked 2026-12-13: upstream (v34.0.5 and v35.0.5) has no per-file
 "Sync now"/"Retry" for an errored file. An error row offers dismiss, its
@@ -1728,6 +1731,6 @@ Taken by Sylvain on 2026-11-02.
 | D5 | Windows tray right-click | One menu on both clicks. |
 | D6 | Translations | Seed from upstream's `client_*.ts` (GPL, attribution) for the strings kept word for word. |
 | D7 | Installers | **Binaries first** (archives with the binary, plus the `.desktop` file on Linux); installers later. Without an installer, Windows toasts carry a generic origin until the AppUserModelID is registered by one. 2026-12-13, Linux: **AppImage**, not Flatpak: it is what the official client ships; a sync client must reach any folder the user picks and start at login, which a Flatpak sandbox would have to be opened up for (`--filesystem=host`, autostart portal); and the engine runs inside `nc-client`, so one binary is enough. |
-| D8 | macOS notifications | Deprecated `NSUserNotification` path for v1. |
+| D8 | macOS notifications | Deprecated `NSUserNotification` path for v1. 2026-12-13: `UNUserNotificationCenter` (`nc_platform::macos_notifications`, `objc2-user-notifications`) in `nc-client.app`, `notify-rust` outside a bundle. |
 | D9 | MSRV | Bump to 1.89 for `File::try_lock`. |
 | D10 | Sign-out from a GUI attached to ncsyncd | Signing out forgets the stored app password (upstream's invalidateToken), so a headless daemon could only come back through a Login Flow. **When the GUI drives a remote ncsyncd, its "Sign out" action is replaced by "Pause"**; signing out stays available behind an explicit confirmation that says the daemon will need a new login. The in-process GUI keeps upstream's sign-out. |

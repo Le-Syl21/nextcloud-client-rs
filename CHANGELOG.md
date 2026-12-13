@@ -24,6 +24,9 @@ official Nextcloud desktop client v34.0.5.
 - Packages: a macOS disk image (signed and notarized at a release), an AppImage of
   `nc-client` for Linux x86_64 and aarch64 (its autostart entry starts the AppImage), and
   the Windows installer opens on a welcome page with its own picture.
+- macOS: notifications go through the system's notification center
+  (`UNUserNotificationCenter`) when `nc-client.app` runs, as upstream: permission asked at
+  start, banners shown even while the app is in front.
 
 ## 0.1.0-beta.6 (2026-12-13)
 

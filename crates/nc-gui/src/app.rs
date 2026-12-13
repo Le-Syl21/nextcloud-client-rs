@@ -200,6 +200,7 @@ impl App {
         app.visible = !options.background;
         app.config_file = options.config_file;
         app.want_tray = true;
+        crate::notify::init();
         app.start(&cc.egui_ctx);
         app
     }
