@@ -137,7 +137,7 @@ impl App {
             .map(|f| PathBuf::from(&f.local_path))
     }
 
-    fn setting(&self, key: &str, default: bool) -> bool {
+    pub(super) fn setting(&self, key: &str, default: bool) -> bool {
         self.settings
             .as_ref()
             .and_then(|s| s[key].as_bool())
@@ -202,6 +202,7 @@ impl App {
                     quiet: false,
                     object_type: String::new(),
                     file_action: String::new(),
+                    talk: None,
                 };
                 i.subject = t!("activity_folder_error", folder = i.subject).into_owned();
                 self.activities.push_local(i);
@@ -243,7 +244,7 @@ impl App {
         }
     }
 
-    fn ocs(&mut self, call: Call, account: &str, method: &str, path: &str) {
+    pub(super) fn ocs(&mut self, call: Call, account: &str, method: &str, path: &str) {
         self.call(
             call,
             Request::Ocs {
@@ -345,6 +346,10 @@ impl App {
                 if self.setting("optionalServerNotifications", true) {
                     match fresh.as_slice() {
                         [] => {}
+                        // showDesktopTalkNotification: Talk's own setting
+                        [one]
+                            if one.object_type == "chat"
+                                && !self.setting("showChatNotifications", true) => {}
                         [one] => {
                             crate::notify::show(&self.titled(&a, one.subject.clone()), &one.message)
                         }
@@ -357,6 +362,7 @@ impl App {
                         ),
                     }
                 }
+                self.incoming_calls(&a);
                 true
             }
             Call::Activity(a) => {
@@ -626,10 +632,18 @@ impl App {
                                 self.default_action(item);
                             }
                             for a in &item.actions {
+                                let reply = a.verb == "REPLY";
+                                if reply && !self.talk_reply_visible(item) {
+                                    continue;
+                                }
                                 let b = egui::Button::new(&a.label);
                                 let b = if a.primary { b.selected(true) } else { b };
                                 if ui.add(b).clicked() {
-                                    self.run_action(item, a);
+                                    if reply {
+                                        self.open_talk_reply(item);
+                                    } else {
+                                        self.run_action(item, a);
+                                    }
                                 }
                             }
                             if let Some(path) =
@@ -643,6 +657,7 @@ impl App {
                                 self.dismiss(item);
                             }
                         });
+                        self.talk_reply_ui(ui, item);
                     });
                 }
             });

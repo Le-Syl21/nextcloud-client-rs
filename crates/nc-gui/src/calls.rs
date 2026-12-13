@@ -38,6 +38,10 @@ pub enum Call {
     User(String),
     /// A notification's action or dismissal: (account).
     NotificationAction(String),
+    /// A Talk reply: (account, notification id).
+    TalkReply(String, i64),
+    /// A call dialog's `CallStateChecker`: (account, notification id).
+    CallState(String, i64),
     /// The rename dialog's `checkIfAllowedToRename`: (folder, file).
     CheckRename(String, String),
     /// The rename dialog's rename of an invalid name: (folder, file).

@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- Talk: reply to a chat message from its notification in the Activity list, and an
+  incoming call window with a ringtone (Answer opens the browser, Decline closes it; it
+  closes by itself once you joined, the call ended, or after a minute).
 - Update check, as upstream's passive notifier: at start and every 10 hours (or by hand
   from the Info page), the newest GitHub release of the chosen channel (stable or beta) is
   announced with its download page. Nothing is downloaded or installed.

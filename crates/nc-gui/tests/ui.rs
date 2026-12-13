@@ -275,6 +275,7 @@ fn window_pages_dialogs_theme_and_language() {
     share_dialog(&mut h, root);
     search_page(&mut h);
     user_status(&mut h);
+    talk(&mut h);
 
     // general page, dark theme
     h.get_by_label("General").click();
@@ -304,6 +305,103 @@ fn window_pages_dialogs_theme_and_language() {
     h.run();
     h.get_by_label("Pause");
     h.get_by_label("Synchroniser");
+}
+
+/// Talk: the reply field of a chat notification (testtalkreply.cpp's
+/// answer) and the incoming call dialog, closed by Decline and by the
+/// `CallStateChecker` once this user joined.
+fn talk(h: &mut Harness<'_, App>) {
+    use serde_json::json;
+    let now = jiff::Timestamp::now().to_string();
+    let user = json!({"user": {"type": "user", "id": "bob", "name": "Bob"}});
+    let notifications = |calls: &[(i64, &str)]| {
+        let mut list = vec![json!({"notification_id": 30, "object_type": "chat",
+            "object_id": "abc123/11", "subject": "Bob mentioned you", "message": "lunch?",
+            "datetime": now, "subjectRichParameters": user, "actions": []})];
+        for (id, token) in calls {
+            list.push(json!({"notification_id": id, "object_type": "call", "object_id": token,
+                "subject": "Bob would like to talk with you", "datetime": now,
+                "subjectRichParameters": user,
+                "actions": [{"label": "Answer call", "link": format!("https://cloud.example.org/call/{token}"),
+                    "type": "WEB", "primary": true}]}));
+        }
+        json!({"ok": true, "data": {"ocs": {"data": list}}})
+    };
+    h.state_mut().answer_for_test(
+        Call::Notifications("0".into()),
+        notifications(&[(31, "def456")]),
+    );
+    h.get_by_label("Activity").click();
+    h.run();
+    h.get_by_label("Bob mentioned you");
+    // the call dialog
+    assert_eq!(h.state().call_dialogs.len(), 1);
+    // in the list and in the dialog
+    assert_eq!(
+        h.query_all_by_label("Bob would like to talk with you")
+            .count(),
+        2
+    );
+    h.get_by_label("Decline").click();
+    h.run();
+    assert!(h.state().call_dialogs.is_empty());
+    // the same call is not offered again
+    h.state_mut().answer_for_test(
+        Call::Notifications("0".into()),
+        notifications(&[(31, "def456")]),
+    );
+    h.run();
+    assert!(h.state().call_dialogs.is_empty());
+
+    // reply (the call gone from the list: one Reply button)
+    h.state_mut()
+        .answer_for_test(Call::Notifications("0".into()), notifications(&[]));
+    h.run();
+    h.get_by_label("Reply").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Reply to …")
+        .click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Reply to …")
+        .type_text("on my way");
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Send reply to chat message").click();
+    h.run_steps(3);
+    let post = Request::Ocs {
+        account: "0".into(),
+        method: "POST".into(),
+        path: "ocs/v2.php/apps/spreed/api/v1/chat/abc123".into(),
+        body: Some(json!({"message": "on my way", "replyTo": 11})),
+    };
+    assert!(h.state().sent.contains(&post), "{:?}", h.state().sent);
+    h.state_mut().answer_for_test(
+        Call::TalkReply("0".into(), 30),
+        json!({"ok": true, "data": {"ocs": {"data": {"id": 12, "message": "on my way"}}}}),
+    );
+    h.run();
+    h.get_by_label("You: on my way");
+    assert!(h.query_by_label("Reply").is_none());
+
+    // a new call, joined elsewhere: CallStateChecker closes it
+    h.state_mut().answer_for_test(
+        Call::Notifications("0".into()),
+        notifications(&[(31, "def456"), (32, "ghi789")]),
+    );
+    h.run();
+    assert_eq!(h.state().call_dialogs.len(), 1);
+    h.state_mut().answer_for_test(
+        Call::CallState("0".into(), 32),
+        json!({"ok": true, "data": {"ocs": {"data": [{"actorId": "bob"}]}}}),
+    );
+    h.run();
+    assert_eq!(h.state().call_dialogs.len(), 1, "others only: it rings on");
+    h.state_mut().answer_for_test(
+        Call::CallState("0".into(), 32),
+        json!({"ok": true, "data": {"ocs": {"data": [{"actorId": "bob"}, {"actorId": "alice"}]}}}),
+    );
+    h.run();
+    assert!(h.state().call_dialogs.is_empty());
 }
 
 /// The virtual files entries: the folder menu ("Enable virtual file

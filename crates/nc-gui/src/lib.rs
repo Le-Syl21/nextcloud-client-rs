@@ -24,6 +24,7 @@ pub mod notify;
 pub mod search;
 pub mod selective;
 pub mod share;
+pub mod talk;
 pub mod theme;
 pub mod tray;
 pub mod updater;

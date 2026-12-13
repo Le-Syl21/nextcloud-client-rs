@@ -16,12 +16,14 @@
 //!   `UP/src/gui/folderwatcher_win.cpp`);
 //! * `cfapi`: the Windows Cloud Files API layer of the virtual files (port
 //!   of `UP/src/libsync/vfs/cfapi/cfapiwrapper.cpp`);
+//! * [`ringtone`]: the Talk call ringtone (`NotificationSoundPlayer`);
 //! * `fd`: registration of a file descriptor with tokio's reactor (Unix).
 
 pub mod navigation_pane;
 pub mod paths;
 pub mod policies;
 pub mod process;
+pub mod ringtone;
 
 #[cfg(unix)]
 mod fd;

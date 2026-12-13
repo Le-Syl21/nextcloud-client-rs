@@ -69,6 +69,8 @@ pub struct Item {
     pub object_type: String,
     /// The activity's `type` (`file_deleted`, …).
     pub file_action: String,
+    /// A Talk notification's conversation (`chat`, `call`, `room`).
+    pub talk: Option<crate::talk::TalkData>,
 }
 
 impl Item {
@@ -87,6 +89,7 @@ impl Item {
             quiet: false,
             object_type: String::new(),
             file_action: String::new(),
+            talk: None,
         }
     }
 }
@@ -206,32 +209,54 @@ fn text(v: &Value, k: &str) -> String {
 pub fn parse_notifications(account: &str, v: &Value) -> Vec<Item> {
     ocs_data(v)
         .iter()
-        .map(|n| Item {
-            kind: Kind::Notification,
-            account: account.to_owned(),
-            folder: String::new(),
-            subject: text(n, "subject"),
-            message: text(n, "message"),
-            time: parse_time(&text(n, "datetime")),
-            link: text(n, "link"),
-            file: String::new(),
-            actions: n["actions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|a| Action {
-                    label: text(a, "label"),
-                    link: text(a, "link"),
-                    verb: a["type"].as_str().unwrap_or("GET").to_owned(),
-                    primary: a["primary"] == true,
-                })
-                .collect(),
-            id: n["notification_id"].as_i64().unwrap_or_default(),
-            quiet: n["shouldNotify"] == false,
-            object_type: text(n, "object_type"),
-            file_action: String::new(),
+        .map(|n| {
+            let mut item = notification(account, n);
+            let object_type = item.object_type.clone();
+            if let Some(talk) = crate::talk::talk_data(&object_type, &text(n, "object_id")) {
+                let has_user = n["subjectRichParameters"].get("user").is_some();
+                let primary = crate::talk::reply_is_primary(&object_type, has_user);
+                let reply = Action {
+                    label: rust_i18n::t!("talk_reply").into_owned(),
+                    link: String::new(),
+                    verb: "REPLY".to_owned(),
+                    primary,
+                };
+                let at = if primary { 0 } else { item.actions.len() };
+                item.actions.insert(at, reply);
+                item.talk = Some(talk);
+            }
+            item
         })
         .collect()
+}
+
+fn notification(account: &str, n: &Value) -> Item {
+    Item {
+        kind: Kind::Notification,
+        account: account.to_owned(),
+        folder: String::new(),
+        subject: text(n, "subject"),
+        message: text(n, "message"),
+        time: parse_time(&text(n, "datetime")),
+        link: text(n, "link"),
+        file: String::new(),
+        actions: n["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| Action {
+                label: text(a, "label"),
+                link: text(a, "link"),
+                verb: a["type"].as_str().unwrap_or("GET").to_owned(),
+                primary: a["primary"] == true,
+            })
+            .collect(),
+        id: n["notification_id"].as_i64().unwrap_or_default(),
+        quiet: n["shouldNotify"] == false,
+        object_type: text(n, "object_type"),
+        file_action: String::new(),
+        talk: None,
+    }
 }
 
 /// The activities of an `ocs` answer.
@@ -252,6 +277,7 @@ pub fn parse_activities(account: &str, v: &Value) -> Vec<Item> {
             quiet: true,
             object_type: text(a, "object_type"),
             file_action: text(a, "type"),
+            talk: None,
         })
         .collect()
 }

@@ -196,7 +196,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 |---|---|---|---|
 | 1 | Tray menu (popup) | `src/gui/trayaccountpopup_qt.cpp`, `src/gui/tray/trayaccountmenupolicy.h`, `tray/usermodel.cpp`, `tray/trayaccountappsmodel.cpp`, macOS `src/gui/macOS/trayaccountpopup/*.mm` | MUST |
 | 2 | Tray context menu | `src/gui/systray.cpp` `setupContextMenu` (l.575) | MUST |
-| 3 | Activities window (status bar + activity list) | `src/gui/activity/qml/*`, `activitylistmodel.cpp`, `syncstatussummary.cpp`, `notificationhandler.cpp`, `WindowAccountHeader.qml` | MUST (Talk reply, file-details menu: LATER) |
+| 3 | Activities window (status bar + activity list) | `src/gui/activity/qml/*`, `activitylistmodel.cpp`, `syncstatussummary.cpp`, `notificationhandler.cpp`, `WindowAccountHeader.qml` | MUST (Talk reply: done 2026-12-13, §10 "Talk"; file-details menu: done) |
 | 4 | Settings dialog (container) | `settingsdialog.cpp`, `settingspanelstyle.cpp`, `settingsswitch.cpp` | MUST |
 | 4.1 | Account page (folders, selective sync inline, status, quota, SSL button, log in/out, remove) | `accountsettings.cpp/.ui`, `folderstatusmodel.cpp`, `folderstatusdelegate.cpp`, `folderstatusview.cpp`, `tooltipupdater.cpp`, `sslbutton.cpp` | MUST (E2EE, File Provider panels: N/A; VFS: done, vfs-plan V2/V5) |
 | 4.2 | General page | `generalsettings.cpp/.ui` | MUST |
@@ -222,7 +222,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 17 | Assistant window | `AssistantWindow.qml` | LATER |
 | 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | Done 2026-12-13 (§10 "Sharing"): the share dialog from a file activity; no file details header, no E2EE |
 | 19 | File actions window, socket API shell integration, FinderSync, File Provider | `integration/FileActionsWindow.qml`, `socketapi/*`, `shellextensionsserver.cpp`, `macOS/*` | N/A in v1 (LATER with file-manager extensions) |
-| 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | LATER |
+| 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | Done 2026-12-13 (§10 "Talk") |
 | 21 | Edit locally (`nc://open/…`) | `editlocally*.cpp`, `urischemehandler.cpp`, `tray/EditFileLocallyLoadingDialog.qml` | Done 2026-12-13 (§10 "Edit locally"), without the loading dialog; `nc://login/server:` too |
 | 22 | Governance labels | `GovernanceLabelsDialog.qml`, `governance/*` | LATER / N/A |
 | 23 | Updater dialogs | `updater/ocupdater.cpp` (Sparkle on macOS) | Done 2026-12-13 as a passive notifier (§10 "Updater"): no download or install |
@@ -311,7 +311,7 @@ One per account. Header: account avatar, name, server.
 Each row shows an icon or thumbnail, the subject or message, a relative
 time, "In <folder>", the server-defined action buttons (others in a context
 menu), and **Dismiss** for notifications (OCS DELETE). There is also a
-file-details menu, and a Talk inline reply (both LATER).
+file-details menu, and a Talk inline reply (done 2026-12-13, §10 "Talk").
 
 **Default click action** (`activitylistmodel.cpp` l.911):
 
@@ -744,7 +744,8 @@ Everything goes through `Logger::postGuiLog` → `Systray::showMessage`
    - **Text:** one notification shows its subject (plus the account name
      when there are several accounts); several show "%n notification(s)".
 6. Talk chat (`showChatNotifications`) and calls (`showCallNotifications`,
-   a QML popup with a ringtone, not an OS toast): LATER.
+   a QML popup with a ringtone, not an OS toast): done 2026-12-13 (§10
+   "Talk").
 7. Quota warnings at 80/90/95 % (`showQuotaWarningNotifications`).
 8. Unsupported server version, terms of service.
 9. Updater, edit locally, URI errors: LATER.
@@ -1523,7 +1524,7 @@ Service.
   configuration, exclude list, every folder's journal with `-wal`, build
   info) into a zip chosen in a save dialog.
 
-**Left:** the Talk replies and call notifications (LATER); toasts
+**Left:** toasts
 checked by screenshot in the Windows VM; macOS notifications through
 `UNUserNotificationCenter` (2026-12-13: the authorization asked at start,
 banners shown while the app is active, one "GENERAL" notification replacing
@@ -1929,10 +1930,51 @@ on every system:
   a check against the real GitHub answer (`NCRS_UPDATER_LIVE=1`; run:
   0.1.0-beta.6 is the newest pre-release, nothing newer).
 
+### Talk (2026-12-13)
+
+`notificationhandler.cpp`, `talkreply.cpp`, `callstatechecker.cpp`,
+`CallNotificationDialog.qml`, `notificationsoundplayer*.cpp`,
+`User::slotBuildIncomingCallDialogs` (v35.0.5):
+
+- `nc_gui::talk` has no I/O. A `chat`, `call` or `room` notification
+  carries its conversation token and, for a chat message (server 24+), the
+  message id (`object_id` = `token/messageId`), and gets a "Reply" action
+  (primary, but after the server's own action for a call with a caller).
+- Reply: the button opens a field under the notification; the message is
+  posted to `spreed/api/v1/chat/<token>` with `replyTo` (JSON body, where
+  upstream uses query parameters), and the posted message shows as
+  "You: …" in place of the field (`messageSent`).
+- Desktop notification of a single chat message only with
+  `showChatNotifications`.
+- Calls: a `call` notification younger than 2 minutes, `shouldNotify`, not
+  shown before, with `optionalServerNotifications` and
+  `showCallNotifications` on and the user status not "Do not disturb",
+  opens a small always-on-top window (an egui viewport): the subject, the
+  account, "Answer call" (the `WEB` action: the browser) and "Decline".
+  `CallStateChecker`: every 5 s `spreed/api/v4/call/<token>` (`v1` before
+  server 22); the window closes when nobody is left in the call, when this
+  user is in it, or after a minute.
+- Ringtone (`nc_platform::ringtone`): upstream's CC0
+  `call-notification.wav`, 9 loops. Windows: `PlaySoundW` from memory;
+  Linux: libcanberra's `phone-incoming-call` through `canberra-gtk-play`,
+  else the WAV through `pw-play`, `paplay`, `aplay` or `ffplay`; macOS:
+  `afplay`. No player: a silent window.
+- Not ported: the caller's avatar, the macOS actionable TALK_MESSAGE
+  notification (reply from the banner).
+- Tests: parsing and actions, `testtalkreply.cpp` (with and without
+  `replyTo`), the call filter, `CallStateChecker` (v1/v4, abandoned,
+  joined, failed request), the dialog timers (`talk/tests.rs`); a kittest
+  walk (reply field, POST, "You: …", call window, Decline, no second
+  window for the same call, closed once joined); the ringtone's player
+  started and killed on stop (`NCRS_RINGTONE_PLAY`, ffplay on the bench);
+  `tools/itest/run-talk.sh`: Nextcloud 34 with spreed, bob writes to
+  admin and calls them; the notifications parse (token, message id 2),
+  the reply is posted as an answer to that message, the call rings while
+  only bob is in it and stops once admin joined (`talk_e2e.rs`).
+
 ### LATER (after v1)
 
-Assistant, Talk
-(chat reply, calls), legacy import, file
+Assistant, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

@@ -38,6 +38,7 @@ use crate::wizard::{self, Wizard};
 mod activity_ui;
 mod search_ui;
 mod share_ui;
+mod talk_ui;
 mod userstatus_ui;
 
 /// The key of [`Prefs`] in eframe's storage.
@@ -190,6 +191,17 @@ pub struct App {
     pub sent: Vec<Request>,
     /// The unified search page, once shown.
     pub search: Option<search_ui::SearchPage>,
+    /// Talk reply fields being written: (account, notification id).
+    pub talk_drafts: HashMap<(String, i64), String>,
+    /// Talk replies sent (`messageSent`).
+    pub talk_sent: HashMap<(String, i64), String>,
+    /// The open call dialogs.
+    pub call_dialogs: Vec<crate::talk::CallDialog>,
+    /// `_callsAlreadyNotified`.
+    calls_notified: BTreeSet<(String, i64)>,
+    ringtones: HashMap<(String, i64), nc_platform::ringtone::Ringtone>,
+    /// Play the ringtone ([`Self::new`]; not in tests).
+    ring: bool,
     /// The update checks (`UpdaterScheduler`, `OCUpdater`).
     pub updater: crate::updater::Updater,
     update_replies: (mpsc::Sender<UpdateReply>, mpsc::Receiver<UpdateReply>),
@@ -223,6 +235,7 @@ impl App {
         app.config_file = options.config_file;
         app.want_tray = true;
         app.fetch_updates = true;
+        app.ring = true;
         crate::notify::init();
         app.start(&cc.egui_ctx);
         app
@@ -315,6 +328,12 @@ impl App {
             sent: Vec::new(),
             search: None,
             updater: crate::updater::Updater::new(Instant::now(), env!("CARGO_PKG_VERSION")),
+            talk_drafts: HashMap::new(),
+            talk_sent: HashMap::new(),
+            call_dialogs: Vec::new(),
+            calls_notified: BTreeSet::new(),
+            ringtones: HashMap::new(),
+            ring: false,
             update_replies: mpsc::channel(),
             fetch_updates: false,
             update_fetches: 0,
@@ -787,6 +806,7 @@ impl App {
             | Call::Apps(_)
             | Call::User(_)
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
+            Call::TalkReply(..) | Call::CallState(..) => return self.talk_answer(call, &v),
             Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
             Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
@@ -2220,6 +2240,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         self.confirm_ui(&ctx);
+        self.calls_ui(&ctx);
     }
 
     /// Applies an engine event as if it came from the engine (tests).

@@ -42,3 +42,9 @@ path = ["crates/nc-daemon/testdata/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 nextcloud-client-rs contributors"
 SPDX-License-Identifier = "GPL-2.0-or-later"
+
+[[annotations]]
+# Upstream's theme/call-notification.wav (see its .license file).
+path = "crates/nc-gui/assets/call-notification.wav"
+SPDX-FileCopyrightText = "2017 Feandesign <https://soundcloud.com/feandesign>"
+SPDX-License-Identifier = "CC0-1.0"

@@ -1316,3 +1316,17 @@ signals): the values are checked instead.
 | testLeftoverInstallerIsRemovedAfterVersionChange | — | n/a (no installer download) |
 | testUpdaterDownloadRedirect | — | n/a (no installer download) |
 | — | scheduler_checks_at_start_then_every_interval, settings_stop_the_checks, live_github_releases | ours (`UpdaterScheduler`, `setDownloadState`, `statusString`) |
+
+## test/testtalkreply.cpp (v35.0.5) → `crates/nc-gui/src/talk/tests.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testSendReplyMessage_noReplyToSet_messageIsSent | reply_request_and_answer | ported (request and answer; the POST itself in `talk_e2e.rs` against Nextcloud 34 + spreed) |
+| testSendReplyMessage_replyToSet_messageIsSent | reply_request_and_answer | ported (`replyTo`, and the server's `parent` checked in `talk_e2e.rs`) |
+| — | talk_notifications_get_a_reply_action, incoming_calls_are_recent_and_wanted, call_state_as_call_state_checker, call_dialog_timers | ours (`notificationhandler.cpp`, `slotBuildIncomingCallDialogs`, `CallStateChecker`) |
+
+## test/testnotificationsoundplayer.cpp (v35.0.5)
+
+| Upstream | Rust | Status |
+|---|---|---|
+| (the Qt backends' loop bookkeeping) | `nc-platform` ringtone: wav_duration_from_the_header, plays_and_stops (`NCRS_RINGTONE_PLAY`) | adapted (a player process or `PlaySoundW`; no Qt dispatcher) |
