@@ -6,6 +6,14 @@ official Nextcloud desktop client v34.0.5.
 
 ## Unreleased
 
+- Fixes from a Windows desktop test pass: the `User-Agent` names the real system (it always said
+  "Linux"; the server shows it in the device list and on the Login Flow page);
+  emoji (status messages, predefined statuses) are drawn instead of empty boxes; folder
+  paths are shown relative to the home folder with the system's separators, as upstream;
+  the banner and info bar wrap instead of hiding their "Dismiss" button in a narrow window;
+  the Talk reply field no longer pushes its "Send" button out of the card; items left out
+  with a reason (a symbolic link or junction, a file on the ignore list, a locked file, a
+  soft error) are listed in the activity as "Not synced", as upstream.
 - Linux file managers: the official client's socket API (`$XDG_RUNTIME_DIR/nc-client/socket`)
   and its extensions. Nautilus, Nemo and Caja (`file-manager/install.sh` in the Linux
   archive) and Dolphin (`contrib/linux/dolphin`, to build) show the sync status emblems and

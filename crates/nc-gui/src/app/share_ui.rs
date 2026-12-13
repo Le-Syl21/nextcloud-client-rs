@@ -255,7 +255,7 @@ fn icon_text(icon: ShareIcon) -> String {
 fn share_dialog_ui(d: &mut ShareDialog, ui: &mut egui::Ui) -> Option<Out> {
     let mut out = None;
     ui.heading(t!("share_title", name = d.name()));
-    ui.weak(&d.local_path);
+    ui.weak(nc_platform::paths::to_native_separators(&d.local_path));
     ui.add_space(4.0);
     if let Some(e) = &d.error {
         ui.colored_label(ui.visuals().error_fg_color, e);

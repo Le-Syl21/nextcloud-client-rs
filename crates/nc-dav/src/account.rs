@@ -476,9 +476,35 @@ impl std::fmt::Debug for Account {
 pub fn default_user_agent() -> String {
     let (maj, min, patch) = nc_journal::UPSTREAM_VERSION;
     format!(
-        "Mozilla/5.0 (Linux) mirall/{maj}.{min}.{patch} (nextcloud-client-rs {}, unofficial)",
+        "Mozilla/5.0 ({}) mirall/{maj}.{min}.{patch} (nextcloud-client-rs {}, unofficial)",
+        user_agent_platform(),
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// `platform()` of `src/common/utility.cpp`: the system named in the
+/// `User-Agent` (the server shows it in the device list and the Login Flow
+/// grant page).
+fn user_agent_platform() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "Macintosh"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "dragonfly") {
+        "DragonFlyBSD"
+    } else if cfg!(target_os = "freebsd") {
+        "FreeBSD"
+    } else if cfg!(target_os = "netbsd") {
+        "NetBSD"
+    } else if cfg!(target_os = "openbsd") {
+        "OpenBSD"
+    } else if cfg!(target_os = "solaris") {
+        "Solaris"
+    } else {
+        std::env::consts::OS
+    }
 }
 
 impl Account {

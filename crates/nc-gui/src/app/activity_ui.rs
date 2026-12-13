@@ -161,6 +161,8 @@ impl App {
             UiEvent::ItemCompleted { folder, item } => {
                 let account = self.account_of_folder(folder).unwrap_or_default();
                 match activity::from_completed(&account, folder, item) {
+                    // listed only: no "Sync Activity" notification
+                    Some(i) if i.kind == Kind::NotSynced => self.activities.push_local(i),
                     Some(i) => {
                         let p = self.problems.entry(folder.clone()).or_default();
                         if i.kind == Kind::Conflict {
@@ -577,6 +579,7 @@ impl App {
                         ui.horizontal(|ui| {
                             let tag = match item.kind {
                                 Kind::SyncError => t!("activity_kind_error"),
+                                Kind::NotSynced => t!("activity_kind_not_synced"),
                                 Kind::Conflict => t!("activity_kind_conflict"),
                                 Kind::InvalidName | Kind::InvalidNameOnServer => {
                                     t!("activity_kind_invalid")
@@ -588,6 +591,7 @@ impl App {
                             let color = match item.kind {
                                 Kind::SyncError => ui.visuals().error_fg_color,
                                 Kind::Conflict
+                                | Kind::NotSynced
                                 | Kind::InvalidName
                                 | Kind::InvalidNameOnServer
                                 | Kind::CaseClash => ui.visuals().warn_fg_color,
@@ -612,7 +616,9 @@ impl App {
                         {
                             ui.weak(t!(
                                 "activity_in_folder",
-                                folder = root.display().to_string()
+                                folder = nc_platform::paths::to_native_separators(
+                                    &root.display().to_string()
+                                )
                             ));
                         } else if let Some(a) = self.model.account(&item.account) {
                             ui.weak(a.display_name.clone());

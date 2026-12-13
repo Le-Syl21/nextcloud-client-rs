@@ -26,6 +26,9 @@ pub const USER: &str = "ocs/v1.php/cloud/user";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     SyncError,
+    /// An item left out with a reason (`FileIgnored` with an error string,
+    /// `SoftError`, `FileLocked`, `Restoration`): listed, no notification.
+    NotSynced,
     Conflict,
     /// A name this system refuses (`FileNameInvalid`).
     InvalidName,
@@ -136,6 +139,12 @@ pub fn from_completed(account: &str, folder: &str, item: &CompletedItem) -> Opti
         "FileNameInvalidOnServer" => Kind::InvalidNameOnServer,
         "FileNameClash" => Kind::CaseClash,
         "FatalError" | "NormalError" | "DetailError" | "BlacklistedError" => Kind::SyncError,
+        // User::slotItemCompleted: every other status but NoStatus and
+        // Success goes to the activity list, an ignored item only with its
+        // reason ("Symbolic links are not supported in syncing.", "File is
+        // listed on the ignore list.", ...).
+        "SoftError" | "FileLocked" | "Restoration" => Kind::NotSynced,
+        "FileIgnored" if !item.error_string.is_empty() => Kind::NotSynced,
         _ => return None,
     };
     let message = if item.error_string.is_empty() {
@@ -551,6 +560,18 @@ mod tests {
         a.push_local(c.clone());
         a.push_local(c);
         a.push_local(from_completed("0", "1", &item("NormalError", "b")).unwrap());
+        assert!(from_completed("0", "1", &item("FileIgnored", "c")).is_none());
+        let mut ignored = item("FileIgnored", "link");
+        ignored.error_string = "Symbolic links are not supported in syncing.".into();
+        let i = from_completed("0", "1", &ignored).unwrap();
+        assert_eq!(i.kind, Kind::NotSynced);
+        assert_eq!(i.message, ignored.error_string);
+        assert_eq!(
+            from_completed("0", "1", &item("FileLocked", "d"))
+                .unwrap()
+                .kind,
+            Kind::NotSynced
+        );
         assert_eq!(a.local.len(), 2);
         a.resolved("1", "b");
         assert_eq!(a.local.len(), 1);

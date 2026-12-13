@@ -214,8 +214,10 @@ pub fn tray_tooltip_status_string(
 }
 
 /// `Folder::shortGuiLocalPath()`: the local path relative to the home
-/// directory, without a trailing `/`.
+/// directory, without a trailing `/`, with native separators. `home` may
+/// use native separators (`QDir::homePath()` uses `/`).
 pub fn short_gui_local_path(local_path: &str, home: &str) -> String {
+    let home = nc_platform::paths::to_slash(home);
     let home = format!("{}/", home.trim_end_matches('/'));
     let mut p = local_path.strip_prefix(&home).unwrap_or(local_path);
     if p.len() > 1
@@ -223,7 +225,7 @@ pub fn short_gui_local_path(local_path: &str, home: &str) -> String {
     {
         p = stripped;
     }
-    p.to_owned()
+    nc_platform::paths::to_native_separators(p)
 }
 
 /// `ownCloudGui::slotComputeOverallSyncStatus()`: the tray icon and

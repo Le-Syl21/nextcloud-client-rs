@@ -2266,7 +2266,7 @@ impl App {
         }
         if let Some(b) = self.banner.clone() {
             egui::Panel::top("banner").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.colored_label(ui.visuals().error_fg_color, b);
                     if ui.small_button(t!("dismiss")).clicked() {
                         self.banner = None;
@@ -2276,7 +2276,7 @@ impl App {
         }
         if let Some(i) = self.info.clone() {
             egui::Panel::top("info").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(i);
                     if ui.small_button(t!("dismiss")).clicked() {
                         self.info = None;

@@ -206,14 +206,20 @@ impl App {
         let mut send = false;
         ui.horizontal(|ui| {
             let l = ui.label(t!("talk_reply_hint"));
-            let field = ui
-                .add(egui::TextEdit::singleline(draft).desired_width(ui.available_width() - 90.0))
-                .labelled_by(l.id);
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                send = true;
-            }
-            let b = ui.add_enabled(!draft.trim().is_empty(), egui::Button::new(t!("talk_send")));
-            send |= b.clicked();
+            // The button is laid out first, at the right edge, and the field
+            // takes the rest: a fixed allowance pushed a long button label
+            // ("Send reply to chat") out of the card.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b =
+                    ui.add_enabled(!draft.trim().is_empty(), egui::Button::new(t!("talk_send")));
+                send |= b.clicked();
+                let field = ui
+                    .add(egui::TextEdit::singleline(draft).desired_width(ui.available_width()))
+                    .labelled_by(l.id);
+                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    send = true;
+                }
+            });
         });
         if send && !draft.trim().is_empty() {
             let message = draft.trim().to_owned();
