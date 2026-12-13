@@ -37,20 +37,42 @@ fn guid(text: &str) -> GUID {
 }
 
 fn dll() -> PathBuf {
-    std::env::var_os("NC_SHELLEXT_DLL").map_or_else(
-        || {
-            let exe = std::env::current_exe().unwrap();
-            let dir = exe.parent().unwrap();
+    if let Some(p) = std::env::var_os("NC_SHELLEXT_DLL") {
+        return PathBuf::from(p);
+    }
+    // Cargo puts the test in `deps/` or `build/<crate>/<hash>/out/`
+    // depending on its version, and the cdylib in the profile directory:
+    // look in each ancestor and its `deps/`.
+    let exe = std::env::current_exe().unwrap();
+    if let Some(found) = exe
+        .ancestors()
+        .skip(1)
+        .flat_map(|d| {
             [
-                dir.join(nc_shellext::DLL_NAME),
-                dir.join("..").join(nc_shellext::DLL_NAME),
+                d.join(nc_shellext::DLL_NAME),
+                d.join("deps").join(nc_shellext::DLL_NAME),
             ]
-            .into_iter()
-            .find(|p| p.is_file())
-            .expect("nc_shellext.dll next to the test")
-        },
-        PathBuf::from,
-    )
+        })
+        .find(|p| p.is_file())
+    {
+        return found;
+    }
+    // Not built (only the rlib was needed): build it into a target
+    // directory of its own, so the nested Cargo does not wait on the lock
+    // the running `cargo test` holds.
+    let target =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/nc-shellext-dll");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-p", "nc-shellext", "--lib"])
+        .env("CARGO_TARGET_DIR", &target)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()
+        .expect("cargo build -p nc-shellext");
+    assert!(status.success(), "cargo build -p nc-shellext failed");
+    let built = target.join("debug").join(nc_shellext::DLL_NAME);
+    assert!(built.is_file(), "{} not built", built.display());
+    built
 }
 
 /// `registerShellExtension`, per user.

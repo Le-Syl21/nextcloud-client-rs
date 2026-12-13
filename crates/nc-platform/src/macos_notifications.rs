@@ -24,10 +24,13 @@ use objc2_user_notifications::{
 const LOG: &str = "nextcloud.gui.systray.usernotifications";
 
 /// Whether the notification center can be used: `currentNotificationCenter`
-/// raises an exception in a process without a bundle identifier (a bare
-/// binary run from a terminal).
+/// raises an exception ("bundleProxyForCurrentProcess is nil") in a process
+/// that is not an app bundle: a bare binary run from a terminal, or a test,
+/// which may still get a bundle identifier. Both an `.app` main bundle and
+/// an identifier are needed.
 pub fn available() -> bool {
-    NSBundle::mainBundle().bundleIdentifier().is_some()
+    let bundle = NSBundle::mainBundle();
+    bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
 }
 
 define_class!(
