@@ -139,6 +139,39 @@ pub fn black_list(journal: &SyncJournalDb) -> Result<Vec<String>, SelectiveSyncE
     Ok(list)
 }
 
+/// `AccountSettings::slotPossiblyUnblacklistE2EeFoldersAndRestartSync`
+/// (`updateBlackListAndScheduleFolderSync`) for one folder, once the
+/// account's end-to-end encryption keys are there: the encrypted folders
+/// that discovery blacklisted because end-to-end encryption was not set up
+/// leave the blacklist and are scheduled for remote discovery. Returns the
+/// folders that left the blacklist.
+pub fn unblacklist_e2ee_folders(journal: &SyncJournalDb) -> Vec<String> {
+    let to_remove = journal
+        .get_selective_sync_list(SelectiveSyncListType::E2eFoldersToRemoveFromBlacklist)
+        .unwrap_or_default();
+    if to_remove.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut black_list) = journal.get_selective_sync_list(SelectiveSyncListType::BlackList)
+    else {
+        return Vec::new();
+    };
+    let before = black_list.len();
+    if before == 0 {
+        return Vec::new();
+    }
+    black_list.retain(|p| !to_remove.contains(p));
+    if black_list.len() == before {
+        return Vec::new();
+    }
+    journal.set_selective_sync_list(SelectiveSyncListType::BlackList, &black_list);
+    journal.set_selective_sync_list(SelectiveSyncListType::E2eFoldersToRemoveFromBlacklist, &[]);
+    for path in &to_remove {
+        journal.schedule_path_for_remote_discovery(path.as_bytes());
+    }
+    to_remove
+}
+
 /// Excludes and includes folders in the journal's selective sync lists
 /// (see the module documentation). Nothing is written when both lists are
 /// empty.

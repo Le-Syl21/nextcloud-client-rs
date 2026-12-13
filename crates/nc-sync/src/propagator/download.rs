@@ -30,6 +30,7 @@ use super::{
 use crate::filesystem::{self, FolderPermissions};
 use crate::item::{ErrorCategory, Instruction, LockOwnerType, LockStatus, Status};
 use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes, VfsMode};
+use nc_e2ee::metadata::EncryptedFile;
 use nc_journal::pinstate::PinState;
 
 const LOG: &str = "nextcloud.sync.propagator.download";
@@ -481,7 +482,13 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
             return super::symlink_ignored();
         }
     }
-    // (E2EE: the parent is never encrypted for this client.)
+    // The parent is encrypted: find the file in its metadata
+    // (PropagateDownloadEncrypted).
+    let enc = match download_encrypted_info(ctx).await {
+        Ok(enc) => enc,
+        Err(outcome) => return outcome,
+    };
+    let enc = enc.as_ref();
     // startAfterIsEncryptedIsChecked
     let vfs = ctx.shared.options.vfs.clone();
     // For virtual files just dehydrate or create the file and be done
@@ -535,7 +542,7 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
                 ErrorCategory::GenericError,
             );
         }
-        let outcome = update_metadata(ctx, false);
+        let outcome = update_metadata(ctx, false, enc.is_some());
         make_placeholder_read_only_if_needed(ctx);
         return outcome;
     }
@@ -556,7 +563,7 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
         if let Err(e) = vfs.create_placeholder(&ctx.item.borrow()) {
             return done(Status::NormalError, e, ErrorCategory::GenericError);
         }
-        let outcome = update_metadata(ctx, false);
+        let outcome = update_metadata(ctx, false, enc.is_some());
         make_placeholder_read_only_if_needed(ctx);
         return outcome;
     }
@@ -617,10 +624,10 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
                 log::warn!(target: LOG, "invalid modified time {file} {new_modtime}");
                 return None;
             }
-            return update_metadata(ctx, false);
+            return update_metadata(ctx, false, enc.is_some());
         }
     }
-    start_download(ctx, parent).await
+    start_download(ctx, parent, enc).await
 }
 
 /// `deleteExistingFolder()`: `Some(outcome)` when it failed (`done()` was called).
@@ -653,7 +660,11 @@ fn delete_existing_folder(ctx: &JobCtx) -> Option<Outcome> {
 
 /// `startDownload` + the `GETFileJob` + `slotGetFinished` and the rest of
 /// the chain.
-async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome {
+async fn start_download(
+    ctx: &JobCtx,
+    parent: &mut ParentPermissions,
+    enc: Option<&EncryptedFile>,
+) -> Outcome {
     if ctx.shared.abort_requested.get() {
         return None;
     }
@@ -708,7 +719,16 @@ async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
         .unwrap_or(0);
     if resume_start > 0 && resume_start == size {
         // The whole file is already there.
-        return download_finished(ctx, &tmp_path, parent, false, ConflictRecord::default());
+        // (Upstream goes to downloadFinished() directly and skips the
+        // decryption of a completely resumed encrypted file.)
+        return finalize_download(
+            ctx,
+            &tmp_path,
+            parent,
+            false,
+            ConflictRecord::default(),
+            enc,
+        );
     }
     // Can't open(Append) read-only files, make sure to make
     // file writable if it exists.
@@ -786,7 +806,7 @@ async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
     let mut job = if direct_download_url.is_empty() {
         // Normal job, download from oC instance
         GetFileJob::new(
-            Target::Dav(ctx.shared.full_remote_path(&file)),
+            Target::Dav(ctx.shared.full_remote_path(&remote_name(ctx, enc))),
             HeaderMap::new(),
             &expected_etag_for_resume,
             resume_start,
@@ -995,7 +1015,7 @@ async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
         Ok(v) => v,
         Err(failure) => {
             // slotChecksumFail
-            match checksum_recalculate(ctx, &file, &failure).await {
+            match checksum_recalculate(ctx, &remote_name(ctx, enc), &failure).await {
                 Some(v) => v,
                 None => {
                     // checksumValidateFailedAbortDownload
@@ -1051,11 +1071,177 @@ async fn start_download(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
         // localFileContentChecksumComputed
         if item_checksum == make_checksum_header(&lt, &lc) {
             let _ = filesystem::remove(&tmp_path);
-            return update_metadata(ctx, false);
+            return update_metadata(ctx, false, enc.is_some());
         }
     }
-    // finalizeDownload (no E2EE)
-    download_finished(ctx, &tmp_path, parent, true, conflict_record)
+    finalize_download(ctx, &tmp_path, parent, true, conflict_record, enc)
+}
+
+/// The name of the file on the server: the mangled name in an encrypted
+/// folder (`isEncrypted() ? _item->_encryptedFileName : _item->_file`).
+fn remote_name(ctx: &JobCtx, enc: Option<&EncryptedFile>) -> String {
+    let i = ctx.item.borrow();
+    if enc.is_some() {
+        i.encrypted_file_name.clone()
+    } else {
+        i.file.clone()
+    }
+}
+
+/// `PropagateDownloadFile::start` for a file whose parent is encrypted and
+/// `PropagateDownloadEncrypted::start` / `slotFetchMetadataJobFinished`:
+/// `Ok(None)` for a normal download, `Ok(Some(info))` with the key of the
+/// file, `Err` with the outcome of the failed job.
+async fn download_encrypted_info(ctx: &JobCtx) -> Result<Option<EncryptedFile>, Outcome> {
+    let (file, encrypted_file_name) = {
+        let i = ctx.item.borrow();
+        (i.file.clone(), i.encrypted_file_name.clone())
+    };
+    let parent_path = file.rfind('/').map_or("", |p| &file[..p]);
+    let parent_rec = match ctx.shared.journal.get_file_record(parent_path.as_bytes()) {
+        Ok(r) => r.unwrap_or_default(),
+        Err(_) => {
+            log::warn!(target: LOG, "Could not get file from local DB {parent_path}");
+            return Err(done(
+                Status::NormalError,
+                format!("Could not get file {parent_path} from local DB"),
+                ErrorCategory::GenericError,
+            ));
+        }
+    };
+    if !ctx
+        .shared
+        .account
+        .capabilities()
+        .client_side_encryption_available()
+        || !parent_rec.is_valid()
+        || !parent_rec.is_e2e_encrypted()
+    {
+        return Ok(None);
+    }
+    let failed = || {
+        done(
+            Status::NormalError,
+            format!(
+                "File {} cannot be downloaded because encryption information is missing.",
+                nc_platform::paths::to_native_separators(&file)
+            ),
+            ErrorCategory::GenericError,
+        )
+    };
+    // PropagateDownloadEncrypted(propagator, localParentPath, item)
+    let remote_folder = &ctx.shared.remote_folder;
+    let root_path = nc_journal::utility::no_leading_slash_path(remote_folder);
+    let remote_filename = if encrypted_file_name.is_empty() {
+        &file
+    } else {
+        &encrypted_file_name
+    };
+    let remote_path = format!("{root_path}{remote_filename}");
+    let remote_parent_path = remote_path
+        .rfind('/')
+        .map_or(remote_path.as_str(), |p| &remote_path[..p])
+        .to_owned();
+    // start
+    let rec = ctx.shared.journal.get_root_e2e_folder_record(
+        &crate::utility::full_remote_path_to_remote_sync_root_relative(
+            &remote_parent_path,
+            remote_folder,
+        ),
+    );
+    let Ok(Some(rec)) = rec else {
+        return Err(failed());
+    };
+    if !rec.is_valid() {
+        return Err(failed());
+    }
+    let fetched = crate::e2ee::fetch_metadata(
+        &ctx.shared.account,
+        &remote_parent_path,
+        remote_folder,
+        &rec.path_str(),
+        None,
+        true,
+    )
+    .await;
+    // slotFetchMetadataJobFinished
+    let metadata = match fetched {
+        Ok(f) => f.metadata,
+        Err(e) => {
+            log::error!(target: LOG, "Failed to find encrypted metadata information of remote file {file} {}", e.message);
+            return Err(failed());
+        }
+    };
+    let encrypted_filename = encrypted_file_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&encrypted_file_name);
+    if let Some(f) = metadata
+        .files()
+        .iter()
+        .find(|f| f.encrypted_filename == encrypted_filename)
+    {
+        log::debug!(target: LOG, "Found matching encrypted metadata for file, starting download");
+        return Ok(Some(f.clone()));
+    }
+    log::error!(target: LOG, "Failed to find matching encrypted metadata for file, starting download of remote file {file}");
+    Err(failed())
+}
+
+/// `finalizeDownload()`: decrypts an encrypted download
+/// (`PropagateDownloadEncrypted::decryptFile`) before `downloadFinished()`.
+fn finalize_download(
+    ctx: &JobCtx,
+    tmp_path: &str,
+    parent: &mut ParentPermissions,
+    validated: bool,
+    conflict_record: ConflictRecord,
+    enc: Option<&EncryptedFile>,
+) -> Outcome {
+    let Some(info) = enc else {
+        return download_finished(ctx, tmp_path, parent, validated, conflict_record, false);
+    };
+    let file = ctx.item.borrow().file.clone();
+    let tmp_file_name = create_download_tmp_file_name(&format!("{file}_dec"));
+    log::debug!(target: LOG, "Content Checksum Computed starting decryption {tmp_file_name}");
+    let out_path = ctx.shared.full_local_path(&tmp_file_name);
+    let result = (|| -> std::io::Result<()> {
+        let mut input = std::fs::File::open(tmp_path)?;
+        let size = input.metadata()?.len();
+        let mut output = std::io::BufWriter::new(std::fs::File::create(&out_path)?);
+        nc_e2ee::helper::file_decryption(
+            &info.encryption_key,
+            &info.initialization_vector,
+            &mut input,
+            size,
+            &mut output,
+        )?;
+        output.flush()
+    })();
+    log::debug!(target: LOG, "Decryption finished {tmp_path} {out_path}");
+    if let Err(e) = result {
+        // (Upstream ignores the result of fileDecryption; a file whose tag
+        // does not verify is not moved into place here.)
+        log::warn!(target: LOG, "Failed to decrypt {file}: {e}");
+        let _ = filesystem::remove(&out_path);
+        let _ = filesystem::remove(tmp_path);
+        return done(
+            Status::NormalError,
+            format!("File {file} could not be decrypted: {e}"),
+            ErrorCategory::GenericError,
+        );
+    }
+    // we decripted the temporary into another temporary, so good bye old one
+    if let Err(e) = filesystem::remove(tmp_path) {
+        log::warn!(target: LOG, "Failed to remove temporary file {e}");
+        return done(
+            Status::NormalError,
+            e.to_string(),
+            ErrorCategory::GenericError,
+        );
+    }
+    // Let's fool the rest of the logic into thinking this was the actual download
+    download_finished(ctx, &out_path, parent, validated, conflict_record, true)
 }
 
 /// `slotChecksumFail` with a server-side checksum recalculation request:
@@ -1116,6 +1302,7 @@ fn download_finished(
     parent: &mut ParentPermissions,
     _validated: bool,
     conflict_record: ConflictRecord,
+    is_encrypted: bool,
 ) -> Outcome {
     let file = ctx.item.borrow().file.clone();
     let filename = ctx.shared.full_local_path(&file);
@@ -1297,7 +1484,7 @@ fn download_finished(
             log::warn!(target: LOG, "Could not set pin state of {file} to unspecified");
         }
     }
-    update_metadata(ctx, is_conflict)
+    update_metadata(ctx, is_conflict, is_encrypted)
 }
 
 /// After a placeholder was created or dehydrated: make sure the read-only
@@ -1311,7 +1498,7 @@ fn make_placeholder_read_only_if_needed(ctx: &JobCtx) {
 }
 
 /// `PropagateDownloadFile::updateMetadata(isConflict)`.
-fn update_metadata(ctx: &JobCtx, is_conflict: bool) -> Outcome {
+fn update_metadata(ctx: &JobCtx, is_conflict: bool, is_encrypted: bool) -> Outcome {
     let file = ctx.item.borrow().file.clone();
     let fname = ctx.shared.full_local_path(&file);
     let result = ctx.shared.update_metadata(&ctx.item.borrow());
@@ -1335,10 +1522,14 @@ fn update_metadata(ctx: &JobCtx, is_conflict: bool) -> Outcome {
     // Upstream quirk kept: for unencrypted files the download info of the
     // (empty) encrypted file name is cleared, so the entry of the file stays
     // until the next sync's deleteStaleDownloadInfos.
-    let encrypted_name = ctx.item.borrow().encrypted_file_name.clone();
+    let info_name = if is_encrypted {
+        ctx.item.borrow().file.clone()
+    } else {
+        ctx.item.borrow().encrypted_file_name.clone()
+    };
     ctx.shared
         .journal
-        .set_download_info(&encrypted_name, &DownloadInfo::default());
+        .set_download_info(&info_name, &DownloadInfo::default());
     ctx.shared.journal.commit("download file start2", true);
     // After done() upstream sets the read-only flag; done here before returning.
     {

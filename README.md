@@ -428,8 +428,10 @@ Deliberate behavioural differences with the official client v34.0.5:
   ported; the lock watcher is not. macOS is **experimental**: built and tested in CI on GitHub's macOS runners only, never
   validated by hand on a real Mac (GUI window, menu-bar tray, Keychain prompt, takeover from
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
-- **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
-  when E2EE is not set up.
+- **End-to-end encryption: read only.** With the account's E2EE keys set up (`ncsync e2ee`),
+  encrypted folders are synced down and decrypted; a change made inside one fails with an
+  error and is not uploaded (writing comes later). Without keys they are skipped, as the
+  official client does when E2EE is not set up.
 - **Assistant.** With the server's Assistant app: chat with it, or run its text tasks,
   from the account page.
 - **Import from the official client.** At first start, the official client's folders can

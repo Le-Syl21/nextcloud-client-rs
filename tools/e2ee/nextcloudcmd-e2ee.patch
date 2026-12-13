@@ -1,0 +1,78 @@
+--- a/cmd.cpp
++++ b/cmd.cpp
+@@ -30,6 +30,8 @@
+ #endif
+ #include "creds/webflowcredentials.h"
+ #include "networkjobs.h"
++#include "clientsideencryption.h"
++#include "encryptfolderjob.h"
+ #include "simplesslerrorhandler.h"
+ #include "syncengine.h"
+ #include "common/filesystembase.h"
+@@ -604,7 +606,15 @@
+     QObject::connect(job, &JsonApiJob::jsonReceived, [&](const QJsonDocument &json) {
+         auto caps = json.object().value("ocs").toObject().value("data").toObject().value("capabilities").toObject();
+         qDebug() << "Server capabilities" << caps;
+-        account->setCapabilities(caps.toVariantMap());
++        auto capsMap = caps.toVariantMap();
++        // nextcloud-client-rs bench: NCRS_E2EE_API_VERSION=1.2 makes the
++        // client write metadata 1.2 (the same switch as ncsync's).
++        if (qEnvironmentVariableIsSet("NCRS_E2EE_API_VERSION")) {
++            auto e2ee = capsMap.value(QStringLiteral("end-to-end-encryption")).toMap();
++            e2ee[QStringLiteral("api-version")] = qEnvironmentVariable("NCRS_E2EE_API_VERSION");
++            capsMap[QStringLiteral("end-to-end-encryption")] = e2ee;
++        }
++        account->setCapabilities(capsMap);
+         // see ConnectionValidator::slotCapabilitiesRecieved: only set server version if not empty
+         QString serverVersion = caps["core"].toObject()["status"].toObject()["version"].toString();
+         if (!serverVersion.isEmpty()) {
+@@ -633,6 +643,49 @@
+     // much lower age than the default since this utility is usually made to be run right after a change in the tests
+     SyncEngine::minimumFileAgeForUpload = std::chrono::milliseconds(0);
+ 
++    // nextcloud-client-rs bench: the account's end-to-end encryption keys
++    // from files (what ClientSideEncryption::initialize reads from the
++    // keychain): NCRS_E2EE_CERT and NCRS_E2EE_KEY (PEM), NCRS_E2EE_MNEMONIC.
++    if (qEnvironmentVariableIsSet("NCRS_E2EE_CERT")) {
++        const auto readAll = [](const QString &path) {
++            QFile f(path);
++            if (!f.open(QIODevice::ReadOnly)) {
++                qFatal("cannot read %s", qPrintable(path));
++            }
++            return f.readAll();
++        };
++        account->e2e()->setCertificate(QSslCertificate(readAll(qEnvironmentVariable("NCRS_E2EE_CERT"))));
++        account->e2e()->setPrivateKey(readAll(qEnvironmentVariable("NCRS_E2EE_KEY")));
++        const auto mnemonic = QString::fromUtf8(readAll(qEnvironmentVariable("NCRS_E2EE_MNEMONIC"))).trimmed();
++        QMetaObject::invokeMethod(account->e2e(), "setMnemonic", Qt::DirectConnection, Q_ARG(QString, mnemonic));
++        if (!account->e2e()->isInitialized()) {
++            qFatal("end-to-end encryption keys not set up");
++        }
++    }
++    // NCRS_E2EE_ENCRYPT=path: instead of syncing, mark the synced, empty
++    // folder `path` as encrypted like the "Encrypt" action of the settings
++    // (AccountSettings::slotMarkSubfolderEncrypted: EncryptFolderJob).
++    if (qEnvironmentVariableIsSet("NCRS_E2EE_ENCRYPT")) {
++        const auto path = qEnvironmentVariable("NCRS_E2EE_ENCRYPT");
++        SyncJournalDb db(options.source_dir + SyncJournalDb::makeDbName(options.source_dir, credentialFreeUrl, folder, user));
++        SyncJournalFileRecord rec;
++        if (!db.getFileRecord(path, &rec) || !rec.isValid()) {
++            qFatal("%s is not synced", qPrintable(path));
++        }
++        // the numeric oc:fileid the settings get from their LsColJob
++        const auto fileId = QByteArray::number(rec._fileId.left(rec._fileId.indexOf("oc")).toLongLong());
++        auto job = new EncryptFolderJob(account, &db, path, path, folder, fileId);
++        int status = -1;
++        QObject::connect(job, &EncryptFolderJob::finished, &loop, [&](int s) {
++            status = s;
++            loop.quit();
++        });
++        job->start();
++        loop.exec();
++        std::cout << "encrypt " << qPrintable(path) << ": " << (status == EncryptFolderJob::Success ? "ok" : "failed") << " " << qPrintable(job->errorString()) << "\n";
++        return status == EncryptFolderJob::Success ? EXIT_SUCCESS : EXIT_FAILURE;
++    }
++
+     int restartCount = 0;
+ restart_sync:
+ 

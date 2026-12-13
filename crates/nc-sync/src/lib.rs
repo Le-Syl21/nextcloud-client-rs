@@ -11,6 +11,7 @@ pub mod account_lock;
 pub mod case_clash_solver;
 pub mod client_status_reporting;
 pub mod discovery;
+pub mod e2ee;
 pub mod engine;
 pub mod filesystem;
 pub mod item;

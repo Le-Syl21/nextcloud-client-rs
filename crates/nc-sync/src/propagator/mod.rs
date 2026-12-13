@@ -75,6 +75,11 @@ pub(crate) const LOG: &str = "nextcloud.sync.propagator";
 /// discovery's message for a symbolic link.
 pub const SYMLINK_NOT_SUPPORTED: &str = "Symbolic links are not supported in syncing.";
 
+/// The error of a change to an end-to-end encrypted folder that this
+/// version cannot write yet (docs/e2ee-plan.md, phase E5).
+pub const E2EE_READ_ONLY_ERROR: &str =
+    "End-to-end encrypted folders are read-only in this version: the change was not uploaded.";
+
 /// The outcome of a job refused because its path goes through a link.
 pub(crate) fn symlink_ignored() -> Outcome {
     Some(Done::new(
@@ -1117,6 +1122,20 @@ impl Propagator {
             (i.instruction, i.direction, i.is_directory(), i.size)
         };
         let delete_existing = instruction == Instruction::TypeChange;
+        if self.is_unsupported_e2ee_write(item) {
+            let mut i = item.borrow_mut();
+            log::warn!(target: "nextcloud.sync.propagator", "Not changing {} on the server: end-to-end encrypted folders are read-only", i.file);
+            i.instruction = Instruction::Error;
+            i.error_string = E2EE_READ_ONLY_ERROR.to_owned();
+            drop(i);
+            return Some(self.add_node(NodeKind::Item(ItemJob {
+                item: item.clone(),
+                kind: ItemKind::Ignore,
+                parallelism: Parallelism::WaitForFinished,
+                delete_existing: false,
+                delete_to_client_trash_bin: Vec::new(),
+            })));
+        }
         let kind = match instruction {
             Instruction::Remove => {
                 if direction == Direction::Down {
@@ -1182,6 +1201,46 @@ impl Propagator {
             delete_existing,
             delete_to_client_trash_bin: Vec::new(),
         })))
+    }
+
+    /// Whether the item changes the server inside an end-to-end encrypted
+    /// folder (or moves something into one). Writing encrypted folders
+    /// (encrypting uploads, updating their metadata under the folder lock)
+    /// is not ported yet: such changes fail with [`E2EE_READ_ONLY_ERROR`]
+    /// instead of reaching the server unencrypted.
+    fn is_unsupported_e2ee_write(&self, item: &SyncFileItemPtr) -> bool {
+        let (instruction, direction, is_encrypted, file, rename_target) = {
+            let i = item.borrow();
+            (
+                i.instruction,
+                i.direction,
+                i.is_encrypted(),
+                i.file.clone(),
+                i.rename_target.clone(),
+            )
+        };
+        let writes_server = direction == Direction::Up
+            && matches!(
+                instruction,
+                Instruction::New
+                    | Instruction::TypeChange
+                    | Instruction::Conflict
+                    | Instruction::Sync
+                    | Instruction::Remove
+                    | Instruction::Rename
+            );
+        if !writes_server {
+            return false;
+        }
+        let in_encrypted_tree = |path: &str| {
+            matches!(
+                self.shared.journal.find_encrypted_ancestor_for_record(path),
+                Ok(Some(rec)) if rec.is_valid() && rec.is_e2e_encrypted()
+            )
+        };
+        is_encrypted
+            || in_encrypted_tree(&file)
+            || (!rename_target.is_empty() && in_encrypted_tree(&rename_target))
     }
 
     /// `PropagateItemJob::hasEncryptedAncestor`.

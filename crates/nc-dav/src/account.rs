@@ -434,6 +434,11 @@ struct State {
     dav_display_name: String,
     server_version: String,
     capabilities: Capabilities,
+    /// `_e2e` once `isInitialized()`: the account's end-to-end encryption
+    /// keys, loaded by the daemon (`ClientSideEncryption::initialize`).
+    e2e: Option<std::sync::Arc<nc_e2ee::metadata::E2eKeys>>,
+    /// `shouldSkipE2eeMetadataChecksumValidation()`.
+    skip_e2ee_metadata_checksum_validation: bool,
     /// `_lockStatusChangeInprogress`: the lock state changes
     /// (`SyncFileItem::LockStatus` values) requested by `setLockFileState`
     /// and still running, by server-relative path.
@@ -719,6 +724,42 @@ impl Account {
 
     pub fn capabilities(&self) -> Capabilities {
         self.state().capabilities.clone()
+    }
+
+    /// `e2e()` when `isInitialized()`: the keys used to read and write end-to-end
+    /// encrypted folders, `None` while end-to-end encryption is not set up.
+    pub fn e2e(&self) -> Option<std::sync::Arc<nc_e2ee::metadata::E2eKeys>> {
+        self.state().e2e.clone()
+    }
+
+    /// Installs (or forgets, with `None`) the account's end-to-end encryption keys.
+    pub fn set_e2e(&self, keys: Option<std::sync::Arc<nc_e2ee::metadata::E2eKeys>>) {
+        self.state().e2e = keys;
+    }
+
+    /// `shouldSkipE2eeMetadataChecksumValidation()`.
+    pub fn should_skip_e2ee_metadata_checksum_validation(&self) -> bool {
+        self.state().skip_e2ee_metadata_checksum_validation
+    }
+
+    /// `setSkipE2eeMetadataChecksumValidation()`.
+    pub fn set_skip_e2ee_metadata_checksum_validation(&self, skip: bool) {
+        self.state().skip_e2ee_metadata_checksum_validation = skip;
+    }
+
+    /// The account side of `FolderMetadata`: user, capability version, keys.
+    pub fn e2e_context(&self) -> nc_e2ee::metadata::E2eContext {
+        let st = self.state();
+        nc_e2ee::metadata::E2eContext {
+            dav_user: if st.dav_user.is_empty() {
+                st.credentials.user.clone()
+            } else {
+                st.dav_user.clone()
+            },
+            api_version: st.capabilities.client_side_encryption_version(),
+            keys: st.e2e.clone(),
+            skip_checksum_validation: st.skip_e2ee_metadata_checksum_validation,
+        }
     }
 
     /// `setCapabilities()`: also (re)starts the push notifications.

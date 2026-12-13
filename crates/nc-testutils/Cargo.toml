@@ -27,6 +27,7 @@ env_logger.workspace = true
 workspace = true
 
 [dev-dependencies]
+nc-e2ee.workspace = true
 base64.workspace = true
 rusqlite.workspace = true
 zlib-rs.workspace = true

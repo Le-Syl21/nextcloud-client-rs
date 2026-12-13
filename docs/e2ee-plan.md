@@ -1,9 +1,11 @@
 # End-to-end encryption (E2EE) plan
 
-Status, 2026-12-13: E0–E3 done (crypto, folder metadata, account keys),
-each proven against the official client's own code; E4–E7 remain (the
-sync engine does not use E2EE yet, encrypted folders stay blacklisted as
-before). Phases are marked done in §9 as they land.
+Status, 2026-12-13: E0–E4 done (crypto, folder metadata, account keys,
+engine read path), each proven against the official client's own code;
+E5–E7 remain. With keys, encrypted folders are synced down; a change made
+inside one fails without reaching the server until E5 (the write path).
+Without keys they stay blacklisted as before. Phases are marked done in §9
+as they land.
 
 Goal: end-to-end encryption the way the official client does it, so that a
 folder encrypted by `nc-client`/`ncsyncd` is readable by the official
@@ -491,13 +493,13 @@ Checked on crates.io on 2026-12-13.
    Every format we write is read back by the oracle, and every format the
    oracle writes is read by us, in a test script run by hand and in CI
    when the oracle exists.
-2. **Engine oracle** (`tools/itest/build-e2ee-oracle.sh`, E4–E7):
+2. **Engine oracle** (`tools/e2ee/build-engine-oracle.sh`, E4–E7):
    `nextcloudcmd-e2ee`, nextcloudcmd patched (like `nextcloudcmd-vfs`) to
-   load E2EE keys from the server with a mnemonic given in an environment
-   variable (the official `ClientSideEncryption` asks it through a
-   `QInputDialog`, impossible in nextcloudcmd), and optionally to run
-   `EncryptFolderJob` on a path. Everything else is the official
-   libnextcloudsync engine.
+   take the account's E2EE keys from files (`NCRS_E2EE_CERT`, `_KEY`,
+   `_MNEMONIC`: what `ClientSideEncryption::initialize` reads from the
+   keychain; key interop itself is row 1–2), to run `EncryptFolderJob` on a
+   path (`NCRS_E2EE_ENCRYPT`), and to override the capability version.
+   Everything else is the official libnextcloudsync engine.
 3. **Server**: our docker stack only (`tools/guitest/stack.sh`, project
    `ncrs-e2ee`, port 18083), `occ app:install end_to_end_encryption`
    (2.6.0, API 2.1). For metadata 1.2 the client capability is overridden
@@ -589,7 +591,7 @@ printed mnemonic, including its `checkEncryptionIsWorking`. The server app
 refuses clients whose User-Agent is not a Nextcloud client's (403); ours
 (`mirall/…`) passes.
 
-### E4. Engine read path
+### E4. Engine read path — done
 
 Discovery metadata fetch, mangled names, nested folders (root lookup),
 download + decrypt, unblacklisting when E2EE becomes ready, `--e2ee-…` for
@@ -606,6 +608,46 @@ nextcloudcmd the way `nextcloudcmd-vfs.patch` does, call
 `account->e2e()->getPublicKeyFromServer()` with the same dialog answer
 before the sync starts, with a gnome-keyring in the container
 (`dbus-run-session`, as `run-keys-interop.sh` does).
+
+Done: `Account::e2e()` (keys loaded by the daemon from `E2eeVault` at
+start, fetched from the server by `ncsync sync --e2ee-mnemonic-file`);
+discovery fetches the metadata of an encrypted directory after its
+PROPFIND (`nc_sync::e2ee`: `EncryptedFolderMetadataHandler`, the root
+lookup of nested folders), maps mangled names, sets the directory's
+encryption status, keeps the mangled server path; the blacklist applies
+only without keys, and `E2eFoldersToRemoveFromBlacklist` is applied when a
+folder is added with keys (`slotPossiblyUnblacklistE2EeFoldersAndRestartSync`);
+downloads under an encrypted parent fetch the parent metadata, GET the
+mangled path and decrypt (`PropagateDownloadEncrypted`); the VFS
+placeholder size rules (tag size) are ported. Safety until E5: any job
+that would change the server inside an encrypted tree (upload, mkdir,
+delete, move into or out of it) becomes an error item
+(`E2EE_READ_ONLY_ERROR`) in `OwncloudPropagator::createJob`.
+
+Deviations, both on the safe side: a metadata request that fails with
+anything but 404 leaves the directory alone (upstream goes on with the
+mangled names, which makes the real files look deleted on the server: the
+official engine removed a user's local files this way when the test
+server answered 502); a downloaded file whose GCM tag does not verify is
+not moved into place (upstream ignores the result of `fileDecryption`),
+and a completely resumed encrypted download is decrypted (upstream skips
+`finalizeDownload` then).
+
+Proof (`tools/e2ee/run-engine-interop.sh`, 2026-12-13, NC 34.0.7 +
+end_to_end_encryption 2.6.0, metadata 2.x): the official engine
+(`nextcloudcmd-e2ee`) encrypted a folder with `EncryptFolderJob` and
+uploaded files, two nested folders, a 12 MB file and a non-ASCII name;
+the server only listed mangled names; `ncsync sync --e2ee-mnemonic-file`
+produced the identical tree (names and bytes), a second run changed
+nothing, and it followed the official client's edit, delete, rename and
+new file. ncsync's own changes inside the folder (new file, edit, delete)
+failed with the read-only error and the official client saw none of them
+on the server; without keys the folder was skipped. The 1.2 variant of
+row 4 cannot be produced by the official engine against this server app
+(its v1 lock of a folder without metadata answers 500 to
+`EncryptFolderJob`); reading 1.2 metadata written by the official code is
+covered by the format oracle (E2). FakeServer tests:
+`nc-testutils/tests/rust_only_e2ee.rs`.
 
 ### E5. Engine write path
 

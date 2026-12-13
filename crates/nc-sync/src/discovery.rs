@@ -28,9 +28,11 @@
 //! job starts and delivered through the posted queue (a queued signal).
 //!
 //! Virtual files go through the folder's [`crate::vfs::Vfs`]
-//! (`SyncOptions::vfs`, `VfsOff` by default). End-to-end encryption is out
-//! of scope: encrypted folders are handled like the official client does
-//! when E2EE is not set up (they are added to the selective sync blacklist).
+//! (`SyncOptions::vfs`, `VfsOff` by default). End-to-end encrypted
+//! folders are read with the account's keys (`Account::e2e`): their
+//! metadata maps the mangled names of the server to the real ones. Without
+//! keys they are handled like the official client does when E2EE is not
+//! set up (they are added to the selective sync blacklist).
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -340,6 +342,14 @@ struct ServerListing {
     first_file_id: Option<i64>,
     folder_quota: Option<FolderQuota>,
     first_etag: Vec<u8>,
+    /// `isFileDropDetected()`.
+    is_file_drop_detected: bool,
+    /// `encryptedMetadataNeedUpdate()`.
+    encrypted_metadata_need_update: bool,
+    /// `currentEncryptionStatus()`.
+    encryption_status_current: ItemEncryptionStatus,
+    /// `requiredEncryptionStatus()`.
+    encryption_status_required: ItemEncryptionStatus,
 }
 
 /// One directory being discovered (`ProcessDirectoryJob`).
@@ -1126,13 +1136,20 @@ impl DiscoveryPhase {
                 self.top_level_e2ee_folder_paths.insert(p);
             }
         }
-        let (sub_path, is_root) = {
+        let (sub_path, is_root, parent_encryption_status) = {
             let j = self.job(id);
             (
                 format!("{}{}", self.remote_folder, j.current_folder.server),
                 j.dir_item.is_none(),
+                j.dir_item
+                    .as_ref()
+                    .map_or(ItemEncryptionStatus::NotEncrypted, |d| {
+                        d.borrow().e2e_encryption_status
+                    }),
             )
         };
+        let remote_root = self.remote_folder.clone();
+        let top_level_e2ee_folder_paths = self.top_level_e2ee_folder_paths.clone();
         self.currently_active_jobs += 1;
         {
             let j = self.job_mut(id);
@@ -1141,7 +1158,17 @@ impl DiscoveryPhase {
         }
         let account = self.account.clone();
         let fut = async move {
-            let listing = discovery_single_directory(&account, &sub_path, is_root).await;
+            let listing = discovery_single_directory(
+                &account,
+                &sub_path,
+                is_root,
+                &E2eeQuery {
+                    remote_root: &remote_root,
+                    top_level_e2ee_folder_paths: &top_level_e2ee_folder_paths,
+                    parent_encryption_status,
+                },
+            )
+            .await;
             Completion::ServerListing {
                 job: id,
                 listing: Box::new(listing),
@@ -1182,6 +1209,25 @@ impl DiscoveryPhase {
             {
                 cb(file_id);
             }
+        }
+        if let Some(d) = self.job(id).dir_item.clone()
+            && d.borrow().is_encrypted()
+        {
+            let mut d = d.borrow_mut();
+            d.is_file_drop_detected = listing.is_file_drop_detected;
+            let already_downloaded = matches!(
+                self.statedb.get_file_record(d.file.as_bytes()),
+                Ok(Some(r)) if r.is_valid()
+            );
+            // we need to make sure we first download all e2ee files/folders before migrating
+            d.is_encrypted_metadata_need_update =
+                already_downloaded && listing.encrypted_metadata_need_update;
+            d.e2e_encryption_status = listing.encryption_status_current;
+            d.e2e_encryption_status_remote = listing.encryption_status_current;
+            d.e2e_encryption_server_capability = listing.encryption_status_required;
+            log::debug!(target: LOG, "{:?} {:?}", d.e2e_encryption_status, d.e2e_encryption_server_capability);
+            self.another_sync_needed =
+                !already_downloaded && listing.encrypted_metadata_need_update;
         }
         self.currently_active_jobs -= 1;
         {
@@ -1436,11 +1482,24 @@ impl DiscoveryPhase {
                     self.add_virtual_file_suffix(&mut path.local);
                 }
             }
+            // On the server the path is mangled in case of E2EE
+            if !e.server_entry.e2e_mangled_name.is_empty() {
+                debug_assert!(self.remote_folder.starts_with('/'));
+                debug_assert!(self.remote_folder.ends_with('/'));
+                let root_path = &self.remote_folder[1..];
+                debug_assert!(e.server_entry.e2e_mangled_name.starts_with(root_path));
+                path.server = e
+                    .server_entry
+                    .e2e_mangled_name
+                    .strip_prefix(root_path)
+                    .unwrap_or(&e.server_entry.e2e_mangled_name)
+                    .to_owned();
+            }
             // If the filename starts with a . we consider it a hidden file
             let is_hidden = e.local_entry.is_hidden || key.0.starts_with('.');
-            // E2EE is never set up in this client.
-            let is_encrypted_folder_but_e2e_is_not_setup =
-                e.server_entry.is_valid() && e.server_entry.is_e2e_encrypted();
+            let is_encrypted_folder_but_e2e_is_not_setup = e.server_entry.is_valid()
+                && e.server_entry.is_e2e_encrypted()
+                && self.account.e2e().is_none();
             if is_encrypted_folder_but_e2e_is_not_setup {
                 self.check_and_update_selective_sync_lists_for_e2ee_folders(&format!(
                     "{}/",
@@ -1832,6 +1891,40 @@ impl DiscoveryPhase {
         false
     }
 
+    /// The `serverQueryMode` lambda of `processFileAnalyzeRemoteInfo`: an
+    /// encrypted folder synced with virtual files by an older version
+    /// (placeholder sizes including the tag) is queried again.
+    fn e2ee_vfs_folder_migration_query_mode(
+        &self,
+        db_entry: &SyncJournalFileRecord,
+        server_entry: &RemoteInfo,
+    ) -> QueryMode {
+        let is_vfs_mode_on = self.sync_options.vfs.mode() != VfsMode::Off;
+        if is_vfs_mode_on && db_entry.is_directory() && db_entry.is_e2e_encrypted() {
+            let mut local_folder_size = 0i64;
+            let list_files_succeeded = self
+                .statedb
+                .list_files_in_path(&db_entry.path, |record| {
+                    if record.is_file() {
+                        // add Constants::e2EeTagSize so we will know the size of E2EE file on the server
+                        local_folder_size += record.file_size + crate::e2ee::E2EE_TAG_SIZE;
+                    } else if record.is_virtual_file() {
+                        // just a virtual file, so, the size must contain Constants::e2EeTagSize if it was not corrected already
+                        local_folder_size += record.file_size;
+                    }
+                })
+                .is_ok();
+            if list_files_succeeded
+                && local_folder_size != 0
+                && local_folder_size == server_entry.size_of_folder
+            {
+                log::info!(target: LOG, "Migration of E2EE folder {} from older version to the one, supporting the implicit VFS hydration.", db_entry.path_str());
+                return QueryMode::NormalQuery;
+            }
+        }
+        QueryMode::ParentNotChanged
+    }
+
     /// `checkAndUpdateSelectiveSyncListsForE2eeFolders`.
     fn check_and_update_selective_sync_lists_for_e2ee_folders(&mut self, path: &str) {
         let path_with_trailing_slash = nc_journal::utility::trailing_slash_path(path);
@@ -2054,8 +2147,16 @@ impl DiscoveryPhase {
                 self.add_virtual_file_suffix(&mut path.original);
             }
         }
-        // (`opts._vfs->mode() != Vfs::Off && !item->_encryptedFileName.isEmpty()`:
-        // the E2EE placeholder size correction, dead code without E2EE.)
+        if self.sync_options.vfs.mode() != VfsMode::Off
+            && !item.borrow().encrypted_file_name.is_empty()
+        {
+            // We are syncing a file for the first time (local entry is invalid) and it is encrypted file that will be virtual once synced
+            // to avoid having error of "file has changed during sync" when trying to hydrate it explicitly - we must remove Constants::e2EeTagSize bytes from the end
+            // as explicit hydration does not care if these bytes are present in the placeholder or not, but, the size must not change in the middle of the sync
+            // this way it works for both implicit and explicit hydration by making a placeholder size that does not includes encryption tag Constants::e2EeTagSize bytes
+            // another scenario - we are syncing a file which is on disk but not in the database (database was removed or file was not written there yet)
+            item.borrow_mut().size = server_entry.size - crate::e2ee::E2EE_TAG_SIZE;
+        }
         let query_server = self.job(id).query_server;
         self.process_file_analyze_local_info(
             id,
@@ -2274,7 +2375,19 @@ impl DiscoveryPhase {
 
         // The file is known in the db already
         if db_entry.is_valid() {
-            let size_on_server = server_entry.size;
+            let tag = crate::e2ee::E2EE_TAG_SIZE;
+            let is_db_entry_an_e2ee_placeholder =
+                db_entry.is_virtual_file() && !db_entry.e2e_mangled_name.is_empty();
+            debug_assert!(!is_db_entry_an_e2ee_placeholder || server_entry.size >= tag);
+            let is_virtual_e2ee_placeholder =
+                is_db_entry_an_e2ee_placeholder && server_entry.size >= tag;
+            let size_on_server = if is_virtual_e2ee_placeholder {
+                server_entry.size - tag
+            } else {
+                server_entry.size
+            };
+            let meta_data_size_needs_update_for_e2ee_file_placeholder =
+                is_virtual_e2ee_placeholder && db_entry.file_size == server_entry.size;
             if server_entry.is_directory {
                 // Even if over quota, continue syncing as normal for now
                 self.check_selective_sync_existing_folder(&path.server);
@@ -2328,13 +2441,21 @@ impl DiscoveryPhase {
                 i.instruction = Instruction::UpdateMetadata;
             } else if db_entry.remote_perm != server_entry.remote_perm
                 || db_entry.file_id != server_entry.file_id
+                || meta_data_size_needs_update_for_e2ee_file_placeholder
             {
                 let mut i = item.borrow_mut();
+                if meta_data_size_needs_update_for_e2ee_file_placeholder {
+                    // we are updating placeholder sizes after migrating from older versions with VFS + E2EE implicit hydration not supported
+                    log::debug!(target: LOG, "Migrating the E2EE VFS placeholder {} from older version. The old size is {}. The new size is {size_on_server}", db_entry.path_str(), i.size);
+                    i.size = size_on_server;
+                }
                 i.instruction = Instruction::UpdateMetadata;
                 i.direction = Direction::Down;
             } else {
-                // (The E2EE + VFS placeholder size migration branch is dead code
-                // without E2EE: encrypted folders are blacklisted.)
+                // if (is virtual mode enabled and folder is encrypted - check if the size is the same as on the server and then - trigger server query
+                // to update a placeholder with corrected size (-16 Bytes)
+                let server_query_mode =
+                    self.e2ee_vfs_folder_migration_query_mode(&db_entry, &server_entry);
                 self.process_file_analyze_local_info(
                     id,
                     item,
@@ -2342,7 +2463,7 @@ impl DiscoveryPhase {
                     &local_entry,
                     &server_entry,
                     &db_entry,
-                    QueryMode::ParentNotChanged,
+                    server_query_mode,
                 );
                 return;
             }
@@ -3680,8 +3801,8 @@ impl DiscoveryPhase {
         }
         {
             let mut i = item.borrow_mut();
-            if i.direction == Direction::Up && i.is_encrypted() {
-                // (no E2EE: the certificate is never valid)
+            // canEncrypt(): software keys can encrypt once they are there.
+            if i.direction == Direction::Up && i.is_encrypted() && self.account.e2e().is_none() {
                 i.instruction = Instruction::Error;
                 i.error_string =
                     "Cannot modify encrypted item because the selected certificate is not valid."
@@ -4302,12 +4423,145 @@ async fn folder_size(account: &Account, path: &str) -> Option<i64> {
     }
 }
 
+/// `fetchE2eMetadata`, `metadataReceived` and `metadataError`: the
+/// metadata of an encrypted directory maps the mangled names of the
+/// listing to the real ones.
+async fn apply_e2ee_metadata(
+    account: &Account,
+    sub_path: &str,
+    e2ee: &E2eeQuery<'_>,
+    local_file_id: &str,
+    mut results: Vec<RemoteInfo>,
+    out: &mut ServerListing,
+) -> Result<Vec<RemoteInfo>, HttpError> {
+    use nc_e2ee::metadata::{FolderMetadata, FolderType, MetadataVersion, RootEncryptedFolderInfo};
+    let setup_error = || HttpError {
+        code: 0,
+        message: "Encrypted metadata setup error!".to_owned(),
+    };
+    let fetched = match nc_dav::e2ee_jobs::get_metadata(
+        account,
+        local_file_id,
+        &JobOptions::default(),
+    )
+    .await
+    {
+        Ok(f) => f,
+        Err(e) if e.code == 404 => {
+            log::warn!(target: LOG, "E2EE Metadata job error. Trying to proceed without it. {local_file_id} {}", e.code);
+            return Ok(results);
+        }
+        Err(e) => {
+            // Upstream proceeds without the metadata on any error: the
+            // entries keep their mangled names, so the real files look
+            // deleted on the server and are removed locally (seen with
+            // the official client on a 502). Here only a folder without
+            // metadata (404) goes on; any other failure leaves the
+            // directory alone for this sync (an ignored directory, or a
+            // fatal error for the sync root).
+            log::warn!(target: LOG, "E2EE Metadata job error for {sub_path}: {local_file_id} {}", e.code);
+            return Err(HttpError {
+                code: if e.code >= 403 { e.code } else { 503 },
+                message: format!(
+                    "Could not fetch the end-to-end encryption metadata: {}",
+                    e.message
+                ),
+            });
+        }
+    };
+    log::debug!(target: LOG, "Metadata received, applying it to the result list");
+    debug_assert!(sub_path.starts_with('/'));
+    // as per E2EE V2, top level folder is the only source of encryption keys and users that have access to it
+    // hence, we need to find its path and pass to any subfolder's metadata, so it will fetch the top level metadata when needed
+    let mut top_level_folder_path = "/".to_owned();
+    for top_level_path in e2ee.top_level_e2ee_folder_paths {
+        if sub_path == top_level_path {
+            top_level_folder_path = "/".to_owned();
+            break;
+        }
+        if sub_path.starts_with(&format!("{top_level_path}/")) {
+            top_level_folder_path = top_level_path.clone();
+            break;
+        }
+    }
+    match FolderMetadata::setup_version_from_existing_metadata(&fetched.json) {
+        MetadataVersion::VersionUndefined
+        | MetadataVersion::Version1
+        | MetadataVersion::Version1_2 => {}
+        MetadataVersion::Version2_0 | MetadataVersion::Version2_1 => {
+            if fetched.signature.is_empty() {
+                log::debug!(target: LOG, "Initial signature is empty.");
+                account.report_client_status(
+                    nc_dav::client_status::ClientStatusReportingStatus::E2EeErrorGeneralError,
+                );
+                return Err(HttpError {
+                    code: 0,
+                    message:
+                        "Encrypted metadata setup error: initial signature from server is empty."
+                            .to_owned(),
+                });
+            }
+        }
+    }
+    let root_info = RootEncryptedFolderInfo::new(
+        crate::utility::full_remote_path_to_remote_sync_root_relative(
+            &top_level_folder_path,
+            e2ee.remote_root,
+        ),
+    );
+    let folder_type = if e2ee.top_level_e2ee_folder_paths.contains(sub_path) {
+        FolderType::Root
+    } else {
+        FolderType::Nested
+    };
+    let metadata = crate::e2ee::folder_metadata(
+        account,
+        e2ee.remote_root,
+        fetched.json,
+        fetched.signature,
+        root_info,
+        folder_type,
+    )
+    .await;
+    if !metadata.is_valid() {
+        return Err(setup_error());
+    }
+    out.is_file_drop_detected = metadata.is_file_drop_present();
+    out.encrypted_metadata_need_update = metadata.encrypted_metadata_need_update();
+    out.encryption_status_required = crate::item::from_end_to_end_encryption_api_version(
+        account.capabilities().client_side_encryption_version(),
+    );
+    out.encryption_status_current =
+        crate::e2ee::item_encryption_status(metadata.existing_metadata_encryption_status());
+    let files = metadata.files();
+    let prefix = &sub_path[1..];
+    for result in &mut results {
+        if let Some(f) = files.iter().find(|f| f.encrypted_filename == result.name) {
+            result.is_e2e_encrypted = true;
+            result.e2e_mangled_name = format!("{prefix}/{}", result.name);
+            result.name = f.original_filename.clone();
+        }
+    }
+    Ok(results)
+}
+
+/// What `DiscoverySingleDirectoryJob` gets for end-to-end encryption.
+struct E2eeQuery<'a> {
+    /// `_remoteRootFolderPath`.
+    remote_root: &'a str,
+    /// `_topLevelE2eeFolderPaths`.
+    top_level_e2ee_folder_paths: &'a HashSet<String>,
+    /// `parentEncryptionStatus` (the directory's own status).
+    parent_encryption_status: ItemEncryptionStatus,
+}
+
 /// `DiscoverySingleDirectoryJob`: PROPFIND of a directory turned into
 /// [`RemoteInfo`]s, plus the information about the directory itself.
 async fn discovery_single_directory(
     account: &Account,
     sub_path: &str,
     is_root: bool,
+    e2ee: &E2eeQuery<'_>,
 ) -> ServerListing {
     let props = nc_dav::jobs::default_lscol_properties(is_root, account);
     let algorithm = if account.server_has_mount_root_property() {
@@ -4322,7 +4576,12 @@ async fn discovery_single_directory(
         first_file_id: None,
         folder_quota: None,
         first_etag: Vec::new(),
+        is_file_drop_detected: false,
+        encrypted_metadata_need_update: false,
+        encryption_status_current: e2ee.parent_encryption_status,
+        encryption_status_required: ItemEncryptionStatus::NotEncrypted,
     };
+    let mut local_file_id = String::new();
     let target = Target::Dav(sub_path.to_owned());
     match nc_dav::jobs::ls_col(account, &target, &props, &JobOptions::default()).await {
         Ok((listing, _reply)) => {
@@ -4346,12 +4605,16 @@ async fn discovery_single_directory(
                         }
                     }
                     if let Some(fid) = map.get("fileid") {
+                        local_file_id = fid.clone();
                         match crate::utility::qstring_to_long_long_ok(fid) {
                             Some(n) => out.first_file_id = Some(n),
                             None => {
                                 log::warn!(target: LOG, "conversion to qint64 failed _localFileId={fid}")
                             }
                         }
+                    }
+                    if map.get("is-encrypted").map(String::as_str) == Some("1") {
+                        out.encryption_status_current = ItemEncryptionStatus::EncryptedMigratedV2_0;
                     }
                     if map.contains_key("quota-used-bytes")
                         && map.contains_key("quota-available-bytes")
@@ -4391,6 +4654,12 @@ async fn discovery_single_directory(
                     code: 0,
                     message: "Server error: PROPFIND reply is not XML formatted!".to_owned(),
                 });
+            } else if out.encryption_status_current != ItemEncryptionStatus::NotEncrypted
+                && account.capabilities().client_side_encryption_available()
+            {
+                out.result =
+                    apply_e2ee_metadata(account, sub_path, e2ee, &local_file_id, results, &mut out)
+                        .await;
             } else {
                 out.result = Ok(results);
             }

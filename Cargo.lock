@@ -3116,6 +3116,7 @@ dependencies = [
  "futures-util",
  "http",
  "log",
+ "nc-e2ee",
  "nc-journal",
  "percent-encoding",
  "quick-xml 0.42.0",
@@ -3264,6 +3265,7 @@ dependencies = [
  "log",
  "md-5",
  "nc-dav",
+ "nc-e2ee",
  "nc-journal",
  "nc-platform",
  "nc-shellext",
@@ -3290,6 +3292,7 @@ dependencies = [
  "http",
  "httpdate",
  "nc-dav",
+ "nc-e2ee",
  "nc-journal",
  "nc-platform",
  "nc-sync",
@@ -3321,6 +3324,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

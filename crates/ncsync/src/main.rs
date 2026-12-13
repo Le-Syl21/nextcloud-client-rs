@@ -145,6 +145,11 @@ struct SyncArgs {
     /// Read the password (or app password) from FILE (first line).
     #[arg(long = "password-file", value_name = "FILE")]
     password_file: Option<String>,
+    /// Read end-to-end encrypted folders: the 12-word passphrase of the
+    /// account's end-to-end encryption keys, from FILE (not in nextcloudcmd).
+    /// Without it encrypted folders are skipped, like nextcloudcmd does.
+    #[arg(long = "e2ee-mnemonic-file", value_name = "FILE")]
+    e2ee_mnemonic_file: Option<String>,
     /// Use netrc(5) for login.
     #[arg(short = 'n')]
     netrc: bool,
@@ -573,6 +578,28 @@ async fn sync_main(
         }
     }
 
+    // End-to-end encryption (not in nextcloudcmd, which never initializes
+    // it): fetch the keys from the server and unlock them with the mnemonic.
+    if let Some(f) = &args.e2ee_mnemonic_file {
+        let mnemonic = match std::fs::read_to_string(f) {
+            Ok(c) => zeroize::Zeroizing::new(c.trim().to_owned()),
+            Err(e) => {
+                eprintln!("Could not read the end-to-end encryption mnemonic file {f}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match nc_daemon::e2ee::initialize_from_server(&account, Some(&mnemonic), false).await {
+            Ok(init) => {
+                log::info!("End-to-end encryption keys fetched from the server");
+                account.set_e2e(Some(Arc::new(init.keys().clone())));
+            }
+            Err(e) => {
+                eprintln!("End-to-end encryption: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     let mut restart_count = 0;
     loop {
         let mut selective_sync_list: Vec<String> = Vec::new();
@@ -608,6 +635,9 @@ async fn sync_main(
         let journal = Arc::new(SyncJournalDb::new(db_path));
         if !selective_sync_list.is_empty() {
             selective_sync_fixup(&journal, &selective_sync_list);
+        }
+        if account.e2e().is_some() {
+            nc_daemon::selective_sync::unblacklist_e2ee_folders(&journal);
         }
         let mut sync_options = SyncOptions::default();
         sync_options.fill_from_environment_variables();

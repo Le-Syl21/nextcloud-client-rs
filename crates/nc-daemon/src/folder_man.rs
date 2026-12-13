@@ -832,6 +832,12 @@ impl FolderMan {
             &self.tx,
         );
         let alias = folder.alias().to_owned();
+        if folder.account().e2e().is_some() {
+            let unblacklisted = crate::selective_sync::unblacklist_e2ee_folders(folder.journal());
+            if !unblacklisted.is_empty() {
+                log::info!(target: LOG, "{alias}: end-to-end encrypted folders leave the blacklist: {unblacklisted:?}");
+            }
+        }
         log::info!(target: LOG, "Adding folder to Folder Map  {alias}");
         if folder.sync_paused() {
             self.disabled_folders.insert(id);

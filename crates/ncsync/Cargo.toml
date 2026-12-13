@@ -13,6 +13,7 @@ name = "ncsync"
 path = "src/main.rs"
 
 [dependencies]
+zeroize = "1.9.2"
 nc-journal.workspace = true
 nc-dav.workspace = true
 nc-sync.workspace = true

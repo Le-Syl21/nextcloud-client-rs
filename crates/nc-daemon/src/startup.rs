@@ -315,6 +315,23 @@ fn build_account(
     if !acc.server_version.is_empty() {
         account.set_server_version(&acc.server_version);
     }
+    // ClientSideEncryption::initialize: the keys stored by `ncsync e2ee
+    // setup`. Without them encrypted folders stay blacklisted.
+    let vault = crate::e2ee::E2eeVault::new(
+        options.location.mode.clone(),
+        resolver.store,
+        &options.location.state_dir,
+    );
+    match vault.load(acc) {
+        Ok(Some(keys)) => {
+            log::info!(target: LOG, "Account {}: end-to-end encryption keys loaded", acc.id);
+            account.set_e2e(Some(Arc::new(keys)));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            log::warn!(target: LOG, "Account {}: cannot read the end-to-end encryption keys: {e}", acc.id);
+        }
+    }
     Some((account, ready))
 }
 

@@ -18,6 +18,12 @@ official Nextcloud desktop client v34.0.5.
   client reads ours. They are kept in the keyring (or 0600 files without one).
 - The end-to-end encryption capability follows the official client (a disabled app means
   version 0, a version needs a minor number).
+- End-to-end encrypted folders are synced down: with the account's keys (`ncsync e2ee
+  setup`, or `ncsync sync --e2ee-mnemonic-file`), the sync reads the folder metadata, shows
+  the real names, follows nested folders and decrypts the files, as the official client
+  does; folders that were skipped while the keys were missing are synced once they are
+  there. Writing is not there yet: a change made inside an encrypted folder fails with an
+  error and never reaches the server unencrypted.
 
 ## 0.1.0-beta.7 (2026-12-13)
 

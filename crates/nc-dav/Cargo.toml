@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 nc-journal.workspace = true
+nc-e2ee.workspace = true
 http.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
