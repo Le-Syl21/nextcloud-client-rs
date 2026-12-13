@@ -1124,7 +1124,11 @@ fn registry_type_code(ty: windows_registry::Type) -> u32 {
 /// Whether two native folder paths name the same folder (case and trailing
 /// separator ignored, as NTFS paths compare).
 fn same_native_folder(a: &str, b: &str) -> bool {
-    let norm = |p: &str| p.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    let norm = |p: &str| {
+        p.trim_end_matches(['\\', '/'])
+            .replace('/', "\\")
+            .to_lowercase()
+    };
     norm(a) == norm(b)
 }
 

@@ -91,7 +91,9 @@ fn clsid_string(raw: &str) -> Option<String> {
     let groups: Vec<&str> = inner.split('-').collect();
     let ok = candidate.ends_with('}')
         && groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
-        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_hexdigit()));
+        && groups
+            .iter()
+            .all(|g| g.chars().all(|c| c.is_ascii_hexdigit()));
     ok.then(|| candidate.to_owned())
 }
 

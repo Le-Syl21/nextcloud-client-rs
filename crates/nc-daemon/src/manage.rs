@@ -1038,10 +1038,7 @@ fn hand_back_sync_root(
 }
 
 #[cfg(not(windows))]
-fn hand_back_sync_root(
-    _: &str,
-    _: Option<(String, Vec<takeover::SavedRegistryValue>)>,
-) -> String {
+fn hand_back_sync_root(_: &str, _: Option<(String, Vec<takeover::SavedRegistryValue>)>) -> String {
     "virtual files of the Windows Cloud Files API: nothing to do on this system".to_owned()
 }
 

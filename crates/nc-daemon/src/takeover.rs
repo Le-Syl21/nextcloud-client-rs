@@ -193,7 +193,10 @@ pub fn sync_root_backup(ours: &Settings, alias: &str) -> Option<(String, Vec<Sav
     if id.is_empty() {
         return None;
     }
-    let count = ours.string(&join_key(&group, "count")).parse::<usize>().ok()?;
+    let count = ours
+        .string(&join_key(&group, "count"))
+        .parse::<usize>()
+        .ok()?;
     let values = (1..=count)
         .map(|i| SavedRegistryValue::decode(&ours.string(&join_key(&group, &format!("v{i}")))))
         .collect::<Option<Vec<_>>>()?;

@@ -313,7 +313,13 @@ fn derived_official_client_process_matching() {
 fn rust_only_sync_root_backup_round_trip() {
     let mut off = official();
     let mut ours = Settings::new();
-    let out = take_over(&mut off, &mut ours, "Docs/Work", Path::new("/x/nextcloud.cfg")).unwrap();
+    let out = take_over(
+        &mut off,
+        &mut ours,
+        "Docs/Work",
+        Path::new("/x/nextcloud.cfg"),
+    )
+    .unwrap();
     let values = vec![
         SavedRegistryValue {
             subkey: String::new(),
