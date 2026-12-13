@@ -431,7 +431,8 @@ so they never collide with upstream keys.
 | Create Debug Archive | zip of the logs, config, journals (+wal/shm) and build info | — (`zip` 9.2.2) |
 
 Several of these keys can be overridden by Windows policies
-(`HKCU/HKLM\Software\Policies\<vendor>\<app>`): LATER.
+(`HKCU/HKLM\Software\Policies\<vendor>\<app>`): done 2026-12-13
+(§10 "Windows policies").
 
 **Info:**
 
@@ -1840,10 +1841,29 @@ The status window, ported from v35.0.5 (`userstatusconnector.cpp`,
   `ApplicationName`) for folders we do not have are removed: only one of
   the two clients should run.
 
+### Windows policies (2026-12-13)
+
+`ConfigFile::getPolicySetting` of v34.0.5 (the engine's base; v35's
+managed settings framework, `src/libsync/settings/`, is not ported): a
+value under `HKCU\Software\Policies\Nextcloud GmbH\Nextcloud`, else
+under `HKLM\…`, wins over the configuration file for
+`newBigFolderSizeLimit`, `useNewBigFolderSizeLimit`,
+`confirmExternalStorage`, `notifyExistingFoldersOverLimit` and
+`stopSyncingExistingFoldersOverLimit` (`skipUpdateCheck` and
+`autoUpdateCheck` wait for the updater). The key is the official
+client's (`Theme::appNameGUI()` "Nextcloud"), whose configuration we
+share, so an administrator's policies reach both. As in v34, the
+settings page shows the enforced value but does not lock the control.
+`nc_platform::policies` reads `REG_DWORD`/`REG_QWORD` as numbers and
+`REG_SZ` as text with QVariant's conversions; tested with fixed policies
+in `config_file.rs` and against the real registry in
+`nc-platform/tests/policies_windows.rs` (Windows 11 VM, user and machine
+policies).
+
 ### LATER (after v1)
 
 Assistant, Talk
-(chat reply, calls), the updater, libcloudproviders, Windows policies, legacy import, file
+(chat reply, calls), the updater, libcloudproviders, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

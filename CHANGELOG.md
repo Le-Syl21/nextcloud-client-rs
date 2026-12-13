@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- Windows: the administrator policies of the official client
+  (`Software\Policies\Nextcloud GmbH\Nextcloud`, user or machine) override the big folder
+  limits and the external storage confirmation, as in the official client.
 - Windows: each sync folder has its entry in Explorer's navigation pane, as with the
   official client (the "Show sync folders in Explorer's navigation pane" option of the
   Advanced settings, on by default).

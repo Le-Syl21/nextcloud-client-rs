@@ -20,6 +20,7 @@
 
 pub mod navigation_pane;
 pub mod paths;
+pub mod policies;
 pub mod process;
 
 #[cfg(unix)]

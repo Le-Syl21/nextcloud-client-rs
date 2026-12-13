@@ -13,10 +13,14 @@
 //! `Theme::appName()`, i.e. `[Nextcloud]` for the unbranded client (kept as
 //! is, so the files stay interchangeable).
 //!
+//! The Windows policies of `getPolicySetting()` override the keys upstream
+//! reads through it (the big folder limits, `confirmExternalStorage`), from
+//! `Software\Policies\Nextcloud GmbH\Nextcloud`: the official client's,
+//! whose configuration we share.
+//!
 //! Not ported: the system-wide defaults upstream's `getValue()` reads from
-//! `/etc/Nextcloud/Nextcloud.conf` (they belong to the official client) and
-//! the Windows policy registry keys; a key missing from our file gets the
-//! built-in default.
+//! `/etc/Nextcloud/Nextcloud.conf` (they belong to the official client); a
+//! key missing from our file gets the built-in default.
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::path::Path;
@@ -66,10 +70,25 @@ const DOWNLOAD_LIMIT: &str = "BWLimit/downloadLimit";
 const CLIENT_VERSION: &str = "clientVersion";
 const SHOW_EXPERIMENTAL_OPTIONS: &str = "showExperimentalOptions";
 
+/// `APPLICATION_VENDOR`: the first part of the policy keys.
+pub const APPLICATION_VENDOR: &str = "Nextcloud GmbH";
+
+pub use nc_platform::policies::PolicyValue;
+
+/// Where `getPolicySetting()` reads.
+#[derive(Clone, Copy, Debug)]
+pub enum Policies<'a> {
+    /// The registry (Windows; none elsewhere).
+    System,
+    /// Fixed values (tests).
+    Fixed(&'a [(&'a str, PolicyValue)]),
+}
+
 /// The client-wide settings (`ConfigFile`) over a loaded settings document.
 #[derive(Clone, Copy, Debug)]
 pub struct ConfigFile<'a> {
     settings: &'a Settings,
+    policies: Policies<'a>,
 }
 
 fn ms(settings: &Settings, key: &str, default: Duration) -> i64 {
@@ -82,7 +101,35 @@ fn duration_ms(value: i64) -> Duration {
 
 impl<'a> ConfigFile<'a> {
     pub fn new(settings: &'a Settings) -> Self {
-        Self { settings }
+        Self {
+            settings,
+            policies: Policies::System,
+        }
+    }
+
+    /// With other policies than the system's.
+    pub fn with_policies(settings: &'a Settings, policies: Policies<'a>) -> Self {
+        Self { settings, policies }
+    }
+
+    /// `getPolicySetting(setting)`: the policy's value, if any.
+    /// `Theme::appNameGUI()` of the unbranded client (and
+    /// `unbrandedAppName` during a migration) is "Nextcloud".
+    pub fn policy(&self, setting: &str) -> Option<PolicyValue> {
+        match self.policies {
+            Policies::System => {
+                nc_platform::policies::read_policy(APPLICATION_VENDOR, APP_NAME, setting)
+            }
+            Policies::Fixed(values) => values
+                .iter()
+                .find(|(k, _)| *k == setting)
+                .map(|(_, v)| v.clone()),
+        }
+    }
+
+    fn bool_policy(&self, key: &str, default: bool) -> bool {
+        let fallback = self.settings.bool_or(key, default);
+        self.policy(key).map_or(fallback, |v| v.to_bool())
     }
 
     fn connection_key(key: &str) -> String {
@@ -220,36 +267,40 @@ impl<'a> ConfigFile<'a> {
     /// `newBigFolderSizeLimit()`: (enabled, limit in MB). Enabled when the
     /// limit is not negative and `useNewBigFolderSizeLimit` is set.
     pub fn new_big_folder_size_limit(&self) -> (bool, i64) {
-        let value = self.settings.i64_or(
+        let fallback = self.settings.i64_or(
             NEW_BIG_FOLDER_SIZE_LIMIT,
             DEFAULT_NEW_BIG_FOLDER_SIZE_LIMIT_MB,
         );
+        let value = self
+            .policy(NEW_BIG_FOLDER_SIZE_LIMIT)
+            .map_or(fallback, |v| v.to_i64());
         let enabled = value >= 0 && self.use_new_big_folder_size_limit();
         (enabled, value.max(0))
     }
 
     /// `useNewBigFolderSizeLimit()` (true).
     pub fn use_new_big_folder_size_limit(&self) -> bool {
-        self.settings.bool_or(USE_NEW_BIG_FOLDER_SIZE_LIMIT, true)
+        self.bool_policy(USE_NEW_BIG_FOLDER_SIZE_LIMIT, true)
     }
 
     /// `confirmExternalStorage()` (true).
     pub fn confirm_external_storage(&self) -> bool {
-        self.settings.bool_or(CONFIRM_EXTERNAL_STORAGE, true)
+        self.bool_policy(CONFIRM_EXTERNAL_STORAGE, true)
     }
 
     /// `notifyExistingFoldersOverLimit()` (false).
     pub fn notify_existing_folders_over_limit(&self) -> bool {
-        self.settings
-            .bool_or(NOTIFY_EXISTING_FOLDERS_OVER_LIMIT, false)
+        self.bool_policy(NOTIFY_EXISTING_FOLDERS_OVER_LIMIT, false)
     }
 
     /// `stopSyncingExistingFoldersOverLimit()` (defaults to the notify
     /// setting).
     pub fn stop_syncing_existing_folders_over_limit(&self) -> bool {
-        let fallback = self.notify_existing_folders_over_limit();
-        self.settings
-            .bool_or(STOP_SYNCING_EXISTING_FOLDERS_OVER_LIMIT, fallback)
+        let notify_existing_big_enabled = self.notify_existing_folders_over_limit();
+        self.bool_policy(
+            STOP_SYNCING_EXISTING_FOLDERS_OVER_LIMIT,
+            notify_existing_big_enabled,
+        )
     }
 
     /// `showInExplorerNavigationPane()`: true on Windows 10 and later (all
@@ -446,6 +497,51 @@ pub fn official_client_config_candidates() -> Result<Vec<PathBuf>, LocationError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `getPolicySetting()`: a policy wins over the file and the default,
+    /// with QVariant's conversions; `stopSyncingExistingFoldersOverLimit`
+    /// falls back to the (enforced) notify setting.
+    #[test]
+    fn policies_override_the_file() {
+        let mut s = Settings::new();
+        s.set_value(CONFIRM_EXTERNAL_STORAGE, "true");
+        s.set_value(NEW_BIG_FOLDER_SIZE_LIMIT, "800");
+        let none: &[(&str, PolicyValue)] = &[];
+        let c = ConfigFile::with_policies(&s, Policies::Fixed(none));
+        assert!(c.confirm_external_storage());
+        assert_eq!(c.new_big_folder_size_limit(), (true, 800));
+        assert!(!c.stop_syncing_existing_folders_over_limit());
+
+        let policies = [
+            (CONFIRM_EXTERNAL_STORAGE, PolicyValue::Int(0)),
+            (NEW_BIG_FOLDER_SIZE_LIMIT, PolicyValue::Str("250".into())),
+            (NOTIFY_EXISTING_FOLDERS_OVER_LIMIT, PolicyValue::Int(1)),
+        ];
+        let c = ConfigFile::with_policies(&s, Policies::Fixed(&policies));
+        assert!(!c.confirm_external_storage());
+        assert_eq!(c.new_big_folder_size_limit(), (true, 250));
+        assert!(c.notify_existing_folders_over_limit());
+        assert!(c.stop_syncing_existing_folders_over_limit());
+
+        // A negative limit, or the switch off, disables the limit.
+        let policies = [(NEW_BIG_FOLDER_SIZE_LIMIT, PolicyValue::Int(-1))];
+        let c = ConfigFile::with_policies(&s, Policies::Fixed(&policies));
+        assert_eq!(c.new_big_folder_size_limit(), (false, 0));
+        let policies = [
+            (
+                USE_NEW_BIG_FOLDER_SIZE_LIMIT,
+                PolicyValue::Str("false".into()),
+            ),
+            (
+                STOP_SYNCING_EXISTING_FOLDERS_OVER_LIMIT,
+                PolicyValue::Int(1),
+            ),
+        ];
+        let c = ConfigFile::with_policies(&s, Policies::Fixed(&policies));
+        assert_eq!(c.new_big_folder_size_limit(), (false, 800));
+        assert!(!c.notify_existing_folders_over_limit());
+        assert!(c.stop_syncing_existing_folders_over_limit());
+    }
 
     #[test]
     fn derived_defaults_on_empty_settings() {
