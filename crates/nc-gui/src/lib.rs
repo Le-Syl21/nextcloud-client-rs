@@ -26,6 +26,7 @@ pub mod selective;
 pub mod share;
 pub mod theme;
 pub mod tray;
+pub mod updater;
 pub mod uri_scheme;
 pub mod userstatus;
 pub mod wizard;

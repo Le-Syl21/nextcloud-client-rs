@@ -1306,3 +1306,13 @@ signals): the values are checked instead.
 | — | result_strings_as_upstream, progress_messages, views_number_folders_and_follow_their_state, recently_changed_files, actions_ask_the_application | ours (`Progress::asResultString`, `slotUpdateProgress`, `slotFolderListChanged`, `getMenuModel`, the action callbacks) |
 | — | rust_only_cloud_providers_export | ours (the D-Bus protocol on a private bus) |
 | — | rust_only_cloud_providers_hold | ours (manual check with libcloudproviders, `NCRS_CLOUDPROVIDERS_HOLD`) |
+
+## test/testupdater.cpp (v35.0.5) → `crates/nc-gui/src/updater/tests.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testVersionToInt | newer_release_by_channel | adapted (semver of our tags instead of `versionToInt`) |
+| testUpdateCheckGating (6 rows) | update_check_allowed_as_upstream | ported (same rows) |
+| testLeftoverInstallerIsRemovedAfterVersionChange | — | n/a (no installer download) |
+| testUpdaterDownloadRedirect | — | n/a (no installer download) |
+| — | scheduler_checks_at_start_then_every_interval, settings_stop_the_checks, live_github_releases | ours (`UpdaterScheduler`, `setDownloadState`, `statusString`) |

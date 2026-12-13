@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- Update check, as upstream's passive notifier: at start and every 10 hours (or by hand
+  from the Info page), the newest GitHub release of the chosen channel (stable or beta) is
+  announced with its download page. Nothing is downloaded or installed.
 - Linux: the sync folders appear in GNOME Files' sidebar (libcloudproviders), with their
   status and the official client's menu, once `share/cloud-providers/io.github.le_syl21.nc_client.ini`
   of the archive is copied to `/usr/share/cloud-providers/`.

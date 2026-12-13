@@ -303,6 +303,49 @@ impl<'a> ConfigFile<'a> {
         )
     }
 
+    /// `getValue(key, connection group, default)` then
+    /// `getValue(key, General, that)`, then the policy: the update keys,
+    /// which upstream's setters write in the connection group.
+    fn update_key(&self, key: &str, default: bool) -> bool {
+        let fallback = self.settings.bool_or(&Self::connection_key(key), default);
+        let fallback = self.settings.bool_or(key, fallback);
+        self.policy(key).map_or(fallback, |v| v.to_bool())
+    }
+
+    /// `skipUpdateCheck()` (false): no update check at all, not even by
+    /// hand.
+    pub fn skip_update_check(&self) -> bool {
+        self.update_key("skipUpdateCheck", false)
+    }
+
+    /// `autoUpdateCheck()` (true): the regular checks.
+    pub fn auto_update_check(&self) -> bool {
+        self.update_key("autoUpdateCheck", true)
+    }
+
+    /// `updateCheckInterval()`: 10 hours, at least 5 minutes.
+    pub fn update_check_interval(&self) -> Duration {
+        let ms = ms(
+            self.settings,
+            &Self::connection_key("updateCheckInterval"),
+            Duration::from_secs(10 * 3600),
+        );
+        duration_ms(ms.max(5 * 60 * 1000))
+    }
+
+    /// `currentUpdateChannel()`: "stable" or "beta" (the unbranded
+    /// client's "daily" has no build of ours: it counts as "beta"). Our
+    /// default follows the running version: a pre-release asks for the
+    /// pre-releases, as upstream's beta builds do.
+    pub fn update_channel(&self) -> &'static str {
+        match self.settings.string("updateChannel").as_str() {
+            "stable" => "stable",
+            "beta" | "daily" => "beta",
+            _ if env!("CARGO_PKG_VERSION").contains('-') => "beta",
+            _ => "stable",
+        }
+    }
+
     /// `showInExplorerNavigationPane()`: true on Windows 10 and later (all
     /// the Windows we run on), false elsewhere.
     pub fn show_in_explorer_navigation_pane(&self) -> bool {

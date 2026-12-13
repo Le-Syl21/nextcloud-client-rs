@@ -430,6 +430,9 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
+- **Updates.** The client checks this project's GitHub releases (Info page: channel,
+  automatic check, check now) and announces a newer one with its download page; it does
+  not download or install it.
 - **GNOME Files.** The sync folders appear in the sidebar with their status and a menu
   (libcloudproviders) once `share/cloud-providers/io.github.le_syl21.nc_client.ini` from the
   archive is copied to `/usr/share/cloud-providers/` (not possible from the AppImage).
@@ -1010,6 +1013,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossiers (FSEvents) n'est exercé que par la CI.
 - **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
   le client officiel quand le chiffrement de bout en bout n'est pas configuré.
+- **Mises à jour.** Le client consulte les publications GitHub du projet (page Infos :
+  canal, vérification automatique, vérifier maintenant) et annonce une version plus récente
+  avec sa page de téléchargement ; il ne la télécharge ni ne l'installe.
 - **GNOME Fichiers.** Les dossiers synchronisés apparaissent dans le panneau latéral avec
   leur état et un menu (libcloudproviders) une fois
   `share/cloud-providers/io.github.le_syl21.nc_client.ini` de l'archive copié dans

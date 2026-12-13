@@ -201,7 +201,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 4.1 | Account page (folders, selective sync inline, status, quota, SSL button, log in/out, remove) | `accountsettings.cpp/.ui`, `folderstatusmodel.cpp`, `folderstatusdelegate.cpp`, `folderstatusview.cpp`, `tooltipupdater.cpp`, `sslbutton.cpp` | MUST (E2EE, File Provider panels: N/A; VFS: done, vfs-plan V2/V5) |
 | 4.2 | General page | `generalsettings.cpp/.ui` | MUST |
 | 4.3 | Advanced page | `advancedsettings.cpp/.ui` | MUST |
-| 4.4 | Info page (about, legal, updater) | `infosettings.cpp/.ui`, `updater/*`, `legalnotice.cpp` | MUST (updater: LATER) |
+| 4.4 | Info page (about, legal, updater) | `infosettings.cpp/.ui`, `updater/*`, `legalnotice.cpp` | MUST (updater: done 2026-12-13, §10 "Updater") |
 | 4.5 | Connection settings (per-account proxy and bandwidth) | `networksettings.cpp/.ui`, `accountmanager.cpp` l.49-57 | MUST |
 | 5 | Account wizard (server, Login Flow v2, basic auth, sync options, advanced, proxy, client certificate) | `wizard/accountwizardcontroller.cpp`, `wizard/qml/*`, `owncloudsetupwizard.cpp` | MUST (virtual-files option: done, as SyncOptionsPage.qml) |
 | 5b | Browser re-auth window | `wizard/browserreauthwindow.cpp`, `browserreauthcontroller.cpp`, `qml/BrowserReAuthWindow.qml` | MUST |
@@ -225,7 +225,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | LATER |
 | 21 | Edit locally (`nc://open/…`) | `editlocally*.cpp`, `urischemehandler.cpp`, `tray/EditFileLocallyLoadingDialog.qml` | Done 2026-12-13 (§10 "Edit locally"), without the loading dialog; `nc://login/server:` too |
 | 22 | Governance labels | `GovernanceLabelsDialog.qml`, `governance/*` | LATER / N/A |
-| 23 | Updater dialogs | `updater/ocupdater.cpp` (Sparkle on macOS) | LATER |
+| 23 | Updater dialogs | `updater/ocupdater.cpp` (Sparkle on macOS) | Done 2026-12-13 as a passive notifier (§10 "Updater"): no download or install |
 | 24 | Remote wipe (no screen) | `remotewipe.cpp` | MUST (already ported in `nc-daemon/src/remote_wipe.rs`) |
 | 25 | libcloudproviders export (GNOME Files) | `src/gui/cloudproviders/*` | Done 2026-12-13 (§10 "libcloudproviders") |
 | — | VFS dialogs, E2EE (mnemonic, encryption token), `PasswordInputDialog`, `AuthenticationDialog` (no caller) | `vfsdownloaderrordialog.*`, `mnemonicdialog.ui`, `tray/EncryptionTokenDiscoveryDialog.qml` | N/A |
@@ -439,8 +439,8 @@ Several of these keys can be overridden by Windows policies
 - the about text (with our own wording: an unofficial client);
 - Usage documentation;
 - Legal notice;
-- the updater group (channel, auto check, Check now, Restart & update):
-  LATER.
+- the updater group (channel, auto check, Check now; no Restart &
+  update): done 2026-12-13 (§10 "Updater").
 
 **Connection settings (per account):**
 
@@ -1849,8 +1849,8 @@ value under `HKCU\Software\Policies\Nextcloud GmbH\Nextcloud`, else
 under `HKLM\…`, wins over the configuration file for
 `newBigFolderSizeLimit`, `useNewBigFolderSizeLimit`,
 `confirmExternalStorage`, `notifyExistingFoldersOverLimit` and
-`stopSyncingExistingFoldersOverLimit` (`skipUpdateCheck` and
-`autoUpdateCheck` wait for the updater). The key is the official
+`stopSyncingExistingFoldersOverLimit`, and `skipUpdateCheck` and
+`autoUpdateCheck` for the updater. The key is the official
 client's (`Theme::appNameGUI()` "Nextcloud"), whose configuration we
 share, so an administrator's policies reach both. As in v34, the
 settings page shows the enforced value but does not lock the control.
@@ -1897,10 +1897,42 @@ without libcloudproviders (zbus speaks its protocol):
   application, and pausing changes the status and the `pause` state.
   GNOME Files itself was not run.
 
+### Updater (2026-12-13)
+
+`updater.cpp` and `ocupdater.cpp` (v35.0.5), as `PassiveUpdateNotifier`
+on every system:
+
+- `nc_gui::updater` has no I/O: `UpdaterScheduler` (a check 3 s after the
+  start, then every `updateCheckInterval`, 10 h, at least 5 min, skipped
+  when `skipUpdateCheck` or not `autoUpdateCheck`, and once an update is
+  known), "Check for updates now" (`updateCheckAllowed(true, …)`), the
+  download states and their texts, the "Update Check" notification when
+  an update becomes known (again after a check by hand, as upstream).
+- The source is ours: this project's GitHub releases
+  (`api.github.com/repos/Le-Syl21/nextcloud-client-rs/releases`), not
+  `updates.nextcloud.com` (it offers the official client). The channel
+  "stable" takes releases, "beta" pre-releases too; the default follows
+  the running version (a pre-release reads "beta"). Versions compare as
+  semver. Nothing is sent but the request (upstream sends the OS and its
+  version).
+- Settings: `autoUpdateCheck` (written in the connection group, as
+  `setAutoUpdateCheck`), `skipUpdateCheck` (read only), `updateChannel`
+  ("stable" or "beta"; the official client's "daily" reads as "beta"),
+  `updateCheckInterval`, with the Windows policies; the Info page shows
+  the status, the download page link, the auto check box, the channel and
+  "Check for updates now".
+- Not ported: the NSIS/MSI download and silent install (Windows) and
+  Sparkle (macOS): the update is announced with its page only.
+- Tests: `testupdater.cpp` testUpdateCheckGating (6 rows), the release
+  choice by channel, the scheduler and states (`updater/tests.rs`), the
+  settings keys (`gui_settings.rs`), a kittest walk of the Info page, and
+  a check against the real GitHub answer (`NCRS_UPDATER_LIVE=1`; run:
+  0.1.0-beta.6 is the newest pre-release, nothing newer).
+
 ### LATER (after v1)
 
 Assistant, Talk
-(chat reply, calls), the updater, legacy import, file
+(chat reply, calls), legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

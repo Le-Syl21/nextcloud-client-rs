@@ -34,7 +34,9 @@ env_logger.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "rt"] }
+reqwest.workspace = true
+semver.workspace = true
 dirs.workspace = true
 
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]

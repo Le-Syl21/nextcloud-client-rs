@@ -158,6 +158,31 @@ fn window_pages_dialogs_theme_and_language() {
     h.get_by_label("Info").click();
     h.run();
     h.get_by_label("Legal notice");
+    // the updater group: check by hand, then the newer release
+    h.state_mut().settings.as_mut().unwrap()["updateChannel"] = "stable".into();
+    h.state_mut().settings.as_mut().unwrap()["autoUpdateCheck"] = true.into();
+    h.run();
+    h.get_by_label("Update status is unknown: Did not check for new updates.");
+    h.get_by_label("Check for updates now").click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_fetches, 1);
+    h.get_by_label("Checking update server …");
+    h.state_mut().answer_update_for_test(Ok(r#"[
+        {"tag_name": "v99.0.0", "draft": false, "prerelease": false,
+         "html_url": "https://github.com/Le-Syl21/nextcloud-client-rs/releases/tag/v99.0.0"}
+    ]"#
+    .to_owned()));
+    h.run();
+    h.get_by_label("Open the download page");
+    h.get_by_label_contains("New 99.0.0 is available.");
+    h.get_by_label("Automatically check for updates").click();
+    h.run();
+    assert_eq!(
+        h.state().settings.as_ref().unwrap()["autoUpdateCheck"],
+        false
+    );
+    assert!(h.state().sent.iter().any(|r| matches!(r,
+        Request::SetSettings { values } if values.get("autoUpdateCheck") == Some(&serde_json::json!(false)))));
 
     // a conflict reported by the sync shows on the Activity page
     let mut item = nc_daemon::ui_event::CompletedItem {

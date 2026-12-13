@@ -190,7 +190,17 @@ pub struct App {
     pub sent: Vec<Request>,
     /// The unified search page, once shown.
     pub search: Option<search_ui::SearchPage>,
+    /// The update checks (`UpdaterScheduler`, `OCUpdater`).
+    pub updater: crate::updater::Updater,
+    update_replies: (mpsc::Sender<UpdateReply>, mpsc::Receiver<UpdateReply>),
+    /// Fetch for real ([`Self::new`]); tests count the fetches instead.
+    fetch_updates: bool,
+    /// The update fetches asked for without fetching (tests).
+    pub update_fetches: usize,
 }
+
+/// The body of the releases, or the error of the fetch.
+type UpdateReply = Result<String, String>;
 
 impl App {
     /// The application around a connected engine.
@@ -212,6 +222,7 @@ impl App {
         app.visible = !options.background;
         app.config_file = options.config_file;
         app.want_tray = true;
+        app.fetch_updates = true;
         crate::notify::init();
         app.start(&cc.egui_ctx);
         app
@@ -236,7 +247,17 @@ impl App {
         );
         app.prefs.language = Some("en".to_owned());
         app.wizard_offered = true;
+        // No background check during a test: only "Check for updates now".
+        app.updater = crate::updater::Updater::new(
+            Instant::now() + Duration::from_secs(86_400 * 365),
+            env!("CARGO_PKG_VERSION"),
+        );
         app
+    }
+
+    /// Feeds the answer of an update fetch (tests).
+    pub fn answer_update_for_test(&mut self, reply: Result<String, String>) {
+        self.update_reply(reply);
     }
 
     fn with_parts(
@@ -293,6 +314,10 @@ impl App {
             vfs_trees: HashMap::new(),
             sent: Vec::new(),
             search: None,
+            updater: crate::updater::Updater::new(Instant::now(), env!("CARGO_PKG_VERSION")),
+            update_replies: mpsc::channel(),
+            fetch_updates: false,
+            update_fetches: 0,
         }
     }
 
@@ -589,6 +614,7 @@ impl App {
         while let Ok(a) = self.actions.try_recv() {
             self.handle_action(ctx, a);
         }
+        changed |= self.drain_updater(ctx);
         changed |= self.poll_servers(ctx);
         if self.recompute_at.is_some_and(|t| Instant::now() >= t) {
             self.recompute_at = None;
@@ -1879,12 +1905,119 @@ impl App {
         self.logs_section(ui);
     }
 
+    /// The updater's settings, once the engine gave them.
+    fn updater_settings(&self) -> Option<crate::updater::UpdaterSettings> {
+        self.settings
+            .as_ref()
+            .map(crate::updater::UpdaterSettings::from_settings)
+    }
+
+    /// Fetches the releases for the updater.
+    fn start_update_fetch(&mut self) {
+        if !self.fetch_updates {
+            self.update_fetches += 1;
+            return;
+        }
+        let tx = self.update_replies.0.clone();
+        let waker = self.waker.clone();
+        crate::updater::fetch(move |reply| {
+            let _ = tx.send(reply);
+            waker.wake();
+        });
+    }
+
+    /// The fetch's answer: the state, and the notification of a new
+    /// update (`updaterAnnouncement` → `slotShowTrayUpdateMessage`).
+    fn update_reply(&mut self, reply: Result<String, String>) {
+        let channel = self
+            .updater_settings()
+            .map(|s| s.channel)
+            .unwrap_or_else(|| "stable".to_owned());
+        if let Some(a) = self.updater.on_reply(reply, &channel) {
+            crate::notify::show(&a.title, &a.message);
+        }
+    }
+
+    /// The scheduler's timer and the fetches' answers.
+    fn drain_updater(&mut self, ctx: &egui::Context) -> bool {
+        let mut changed = false;
+        while let Ok(reply) = self.update_replies.1.try_recv() {
+            self.update_reply(reply);
+            changed = true;
+        }
+        if let Some(settings) = self.updater_settings() {
+            let now = Instant::now();
+            if self.updater.tick(now, &settings) {
+                self.start_update_fetch();
+                changed = true;
+            }
+            ctx.request_repaint_after(self.updater.next_deadline().saturating_duration_since(now));
+        }
+        changed
+    }
+
+    /// The updater group of the Info page (`generalsettings.cpp`).
+    fn updater_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::updater::DownloadState;
+        let Some(settings) = self.updater_settings() else {
+            return;
+        };
+        ui.add_space(12.0);
+        ui.heading(t!("update_heading"));
+        if settings.skip_update_check {
+            ui.label(t!("update_skipped"));
+            return;
+        }
+        ui.label(self.updater.status_string());
+        if self.updater.state() == DownloadState::UpdateOnlyAvailableThroughSystem {
+            ui.hyperlink_to(t!("update_open_page"), self.updater.info().web.clone());
+        }
+        self.setting_checkbox(ui, "autoUpdateCheck", t!("update_auto").into_owned());
+        ui.horizontal(|ui| {
+            let l = ui.label(t!("update_channel"));
+            let mut channel = settings.channel.clone();
+            let name = |c: &str| {
+                if c == "beta" {
+                    t!("update_channel_beta").into_owned()
+                } else {
+                    t!("update_channel_stable").into_owned()
+                }
+            };
+            egui::ComboBox::from_id_salt("update-channel")
+                .selected_text(name(&channel))
+                .show_ui(ui, |ui| {
+                    for c in ["stable", "beta"] {
+                        ui.selectable_value(&mut channel, c.to_owned(), name(c));
+                    }
+                })
+                .response
+                .labelled_by(l.id);
+            if channel != settings.channel {
+                if let Some(s) = &mut self.settings {
+                    s["updateChannel"] = Value::String(channel.clone());
+                }
+                let mut values = serde_json::Map::new();
+                values.insert("updateChannel".to_owned(), Value::String(channel));
+                self.request(Request::SetSettings { values });
+            }
+        });
+        let checking = self.updater.state() == DownloadState::CheckingServer;
+        if ui
+            .add_enabled(!checking, egui::Button::new(t!("update_check_now")))
+            .clicked()
+            && self.updater.check_now(&settings)
+        {
+            self.start_update_fetch();
+        }
+    }
+
     fn info_page(&mut self, ui: &mut egui::Ui) {
         ui.heading(format!("nc-client {}", env!("CARGO_PKG_VERSION")));
         ui.add_space(4.0);
         ui.label(t!("info_about"));
         ui.add_space(8.0);
         ui.hyperlink_to(t!("info_home_page"), HOME_PAGE);
+        self.updater_ui(ui);
         ui.add_space(8.0);
         egui::CollapsingHeader::new(t!("info_legal")).show(ui, |ui| {
             ui.label(t!("info_legal_text"));

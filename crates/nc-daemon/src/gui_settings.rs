@@ -18,6 +18,8 @@ pub enum Kind {
     Bool,
     /// An integer, with its minimum.
     Int(i64),
+    /// One of these strings.
+    Choice(&'static [&'static str]),
 }
 
 /// One editable key: its name in the control protocol, its key in the
@@ -94,10 +96,20 @@ pub const KEYS: &[Key] = &[
         name: "remotePollInterval",
         kind: Kind::Int(5_000),
     },
+    // Info (the updater)
+    Key {
+        name: "autoUpdateCheck",
+        kind: Kind::Bool,
+    },
+    Key {
+        name: "updateChannel",
+        kind: Kind::Choice(&["stable", "beta"]),
+    },
 ];
 
 fn file_key(name: &str) -> String {
-    if name == "remotePollInterval" {
+    // setAutoUpdateCheck writes in the connection group too.
+    if name == "remotePollInterval" || name == "autoUpdateCheck" {
         format!("{APP_NAME}/{name}")
     } else {
         name.to_owned()
@@ -128,6 +140,10 @@ pub fn read(settings: &Settings) -> Value {
         "moveToTrash": cfg.move_to_trash(),
         "showInExplorerNavigationPane": cfg.show_in_explorer_navigation_pane(),
         "remotePollInterval": cfg.remote_poll_interval().as_millis() as i64,
+        "autoUpdateCheck": cfg.auto_update_check(),
+        "skipUpdateCheck": cfg.skip_update_check(),
+        "updateChannel": cfg.update_channel(),
+        "updateCheckInterval": cfg.update_check_interval().as_millis() as i64,
         "showExperimentalOptions": cfg.show_experimental_options(),
         "showVirtualFilesOption": cfg.show_virtual_files_option(),
         "bestAvailableVfsMode": nc_sync::vfs::best_available_vfs_mode().as_str(),
@@ -148,6 +164,12 @@ pub fn write(settings: &mut Settings, values: &Map<String, Value>) -> Result<(),
                 Some(i) if i >= min => i.into(),
                 _ => return Err(format!("{name}: expected an integer from {min}")),
             },
+            (Kind::Choice(choices), Value::String(s)) if choices.contains(&s.as_str()) => {
+                s.as_str().into()
+            }
+            (Kind::Choice(choices), _) => {
+                return Err(format!("{name}: expected one of {}", choices.join(", ")));
+            }
             (Kind::Bool, _) => return Err(format!("{name}: expected true or false")),
             (Kind::Int(min), _) => return Err(format!("{name}: expected an integer from {min}")),
         };
@@ -162,6 +184,49 @@ pub fn write(settings: &mut Settings, values: &Map<String, Value>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The updater keys: `autoUpdateCheck` in the connection group (but
+    /// `[General]` wins when it has one, as `getValue`), the channel as
+    /// one of its values.
+    #[test]
+    fn updater_keys() {
+        let mut s = Settings::new();
+        let v = read(&s);
+        assert_eq!(v["autoUpdateCheck"], true);
+        assert_eq!(v["skipUpdateCheck"], false);
+        assert_eq!(v["updateCheckInterval"], 36_000_000);
+        // our default follows the running version (a pre-release here)
+        let default = if env!("CARGO_PKG_VERSION").contains('-') {
+            "beta"
+        } else {
+            "stable"
+        };
+        assert_eq!(v["updateChannel"], default);
+        let change = json!({"autoUpdateCheck": false, "updateChannel": "stable"});
+        write(&mut s, change.as_object().unwrap()).unwrap();
+        assert_eq!(
+            s.raw_value("Nextcloud/autoUpdateCheck").as_deref(),
+            Some("false")
+        );
+        assert_eq!(s.raw_value("updateChannel").as_deref(), Some("stable"));
+        let v = read(&s);
+        assert_eq!(
+            (v["autoUpdateCheck"].clone(), v["updateChannel"].clone()),
+            (json!(false), json!("stable"))
+        );
+        s.set_value("autoUpdateCheck", "true");
+        assert_eq!(read(&s)["autoUpdateCheck"], true);
+        s.set_value("updateChannel", "daily");
+        assert_eq!(read(&s)["updateChannel"], "beta");
+        s.set_value("Nextcloud/updateCheckInterval", "1000");
+        assert_eq!(read(&s)["updateCheckInterval"], 300_000);
+        for bad in [
+            json!({"updateChannel": "daily"}),
+            json!({"updateChannel": 1}),
+        ] {
+            assert!(write(&mut s, bad.as_object().unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn defaults_and_round_trip() {
