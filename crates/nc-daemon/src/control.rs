@@ -220,6 +220,31 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<Value>,
     },
+    /// `InvalidFilenameDialog::checkIfAllowedToRename`: whether the server
+    /// lets the user rename `file` (relative to the folder `folder`, an
+    /// alias). Answered with `allowed`; `reason` is `permission` when the
+    /// server refuses it, `status` carries the HTTP status of a failed
+    /// check (a 404, a file the server does not have, is allowed).
+    CheckRename {
+        folder: String,
+        file: String,
+    },
+    /// `InvalidFilenameDialog::accept`: renames `file` (relative to the
+    /// folder) to `new_name` in the same directory, on the server (`MOVE`)
+    /// when the server has it, else locally. A refusal carries `reason`:
+    /// `exists` (the new name is taken on the server), `move` (the `MOVE`
+    /// failed) or `local` (the local rename failed, `error` says why).
+    RenameInvalid {
+        folder: String,
+        file: String,
+        new_name: String,
+    },
+    /// "Use invalid name" (`Folder::acceptInvalidFileName`): the next syncs
+    /// upload `file` (relative to the folder) under its name anyway.
+    AcceptInvalidName {
+        folder: String,
+        file: String,
+    },
     /// The client-wide settings the GUI edits ([`crate::gui_settings`]).
     GetSettings,
     /// Change client-wide settings ([`crate::gui_settings::KEYS`]; other
@@ -315,6 +340,7 @@ impl Request {
                 | Self::SetPinState { .. }
                 | Self::Availability { .. }
                 | Self::Hydrate { .. }
+                | Self::AcceptInvalidName { .. }
         )
     }
 }
@@ -369,6 +395,15 @@ pub fn handle(fm: &mut FolderMan, request: Request) -> Response {
                 "file": file,
             }),
             Err(e) => error(e),
+        },
+        Request::AcceptInvalidName { folder, file } => match fm.folder_mut(&folder) {
+            Some(f) => {
+                let path = format!("{}{}", f.path(), file.trim_start_matches('/'));
+                f.accept_invalid_file_name(&path);
+                f.schedule_this_folder_soon();
+                json!({"ok": true})
+            }
+            None => error(format!("no folder {folder}")),
         },
         // The event loop's hooks answer the others (they need the
         // configuration); a subscription is a connection of its own.

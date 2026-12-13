@@ -16,6 +16,11 @@ official Nextcloud desktop client v34.0.5.
   a sync; a stale record for a link is dropped and the server folder comes back once the
   link is removed; deleting a link removes the link, never what it points to; the folder
   watcher no longer follows links.
+- The invalid file name dialog works as upstream's: it says whether this computer or the
+  server refuses the name, lists the server's forbidden characters, names and extensions
+  (`forbidden_filename_*` capabilities), checks that the server lets you rename the file,
+  renames it on the server when the server has it (else locally) and refuses a name already
+  taken there; "Use invalid name" keeps a name with spaces around it (except on Windows).
 
 ## 0.1.0-beta.6 (2026-12-13)
 

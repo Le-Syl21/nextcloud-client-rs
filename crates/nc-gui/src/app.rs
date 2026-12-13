@@ -204,6 +204,12 @@ impl App {
         app
     }
 
+    /// Feeds the answer of a request sent without an engine (tests: the
+    /// request is in [`Self::sent`]).
+    pub fn answer_for_test(&mut self, call: Call, v: Value) -> bool {
+        self.answer(call, v)
+    }
+
     /// The application without an engine and without a tray (tests): the
     /// model is given; it starts on its first [`Self::draw`].
     pub fn for_test(snapshot: Snapshot) -> Self {
@@ -685,6 +691,7 @@ impl App {
             | Call::Apps(_)
             | Call::User(_)
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
+            Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);

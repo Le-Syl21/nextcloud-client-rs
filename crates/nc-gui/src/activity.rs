@@ -27,7 +27,10 @@ pub const USER: &str = "ocs/v1.php/cloud/user";
 pub enum Kind {
     SyncError,
     Conflict,
+    /// A name this system refuses (`FileNameInvalid`).
     InvalidName,
+    /// A name the server refuses (`FileNameInvalidOnServer`).
+    InvalidNameOnServer,
     CaseClash,
     Notification,
     Activity,
@@ -120,7 +123,8 @@ pub fn time_ago(time: i64, now: i64) -> String {
 pub fn from_completed(account: &str, folder: &str, item: &CompletedItem) -> Option<Item> {
     let kind = match item.status.as_str() {
         "Conflict" => Kind::Conflict,
-        "FileNameInvalid" | "FileNameInvalidOnServer" => Kind::InvalidName,
+        "FileNameInvalid" => Kind::InvalidName,
+        "FileNameInvalidOnServer" => Kind::InvalidNameOnServer,
         "FileNameClash" => Kind::CaseClash,
         "FatalError" | "NormalError" | "DetailError" | "BlacklistedError" => Kind::SyncError,
         _ => return None,

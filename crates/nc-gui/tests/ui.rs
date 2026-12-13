@@ -7,9 +7,11 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use nc_daemon::account_state::State;
+use nc_daemon::control::Request;
 use nc_daemon::sync_result::SyncStatus;
 use nc_daemon::ui_event::{AccountSnapshot, FolderSnapshot, Snapshot, UiEvent};
 use nc_gui::app::{App, Page};
+use nc_gui::calls::Call;
 use nc_gui::theme::Theme;
 
 fn snapshot(local: &str) -> Snapshot {
@@ -26,6 +28,7 @@ fn snapshot(local: &str) -> Snapshot {
             connection_status: "Connected".into(),
             errors: vec![],
             server_version: "34.0.5".into(),
+            forbidden_names: Default::default(),
         }],
         folders: vec![FolderSnapshot {
             alias: "1".into(),
@@ -210,11 +213,34 @@ fn window_pages_dialogs_theme_and_language() {
     h.get_by_label("The name cannot contain \":\".");
     h.state_mut().rename_to("good name.txt");
     h.run();
+    std::mem::take(&mut h.state_mut().sent);
     h.get_by_label("Rename file").click();
+    h.run_steps(3);
+    // InvalidFilenameDialog::accept: the daemon renames it (on the server
+    // when the server has it, else locally)
+    let rename = Request::RenameInvalid {
+        folder: "1".into(),
+        file: "refused name.txt".into(),
+        new_name: "good name.txt".into(),
+    };
+    assert!(h.state().sent.contains(&rename), "{:?}", h.state().sent);
+    h.state_mut().answer_for_test(
+        Call::RenameInvalid("1".into(), "refused name.txt".into()),
+        serde_json::json!({"ok": false, "reason": "exists", "error": "exists"}),
+    );
+    h.run_steps(3);
+    h.get_by_label(
+        "Cannot rename file because a file with the same name does already exist on the server. Please pick another name.",
+    );
+    h.state_mut().answer_for_test(
+        Call::RenameInvalid("1".into(), "refused name.txt".into()),
+        serde_json::json!({"ok": true, "path": "good name.txt"}),
+    );
     h.run();
-    assert!(root.join("good name.txt").exists());
-    assert!(!root.join("refused name.txt").exists());
     assert!(h.state().dialog.is_none());
+    assert!(h.state().sent.contains(&Request::SyncNow {
+        folder: Some("1".into())
+    }));
 
     // general page, dark theme
     h.get_by_label("General").click();
@@ -252,7 +278,6 @@ fn window_pages_dialogs_theme_and_language() {
 /// SyncOptionsPage.qml: "Virtual files" is offered first, selected by
 /// default, and the folder is added with virtual files.
 fn account_wizard_virtual_files(h: &mut Harness<'_, App>) {
-    use nc_daemon::control::Request;
     use nc_gui::app::Dialog;
 
     let home = tempfile::tempdir().unwrap();

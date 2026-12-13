@@ -38,6 +38,10 @@ pub enum Call {
     User(String),
     /// A notification's action or dismissal: (account).
     NotificationAction(String),
+    /// The rename dialog's `checkIfAllowedToRename`: (folder, file).
+    CheckRename(String, String),
+    /// The rename dialog's rename of an invalid name: (folder, file).
+    RenameInvalid(String, String),
     /// Anything else: only an error is shown.
     Other,
 }

@@ -157,9 +157,9 @@ pub fn solve(root: &Path, c: &Conflict, choice: Choice) -> std::io::Result<()> {
     }
 }
 
-/// Characters no file name may contain on any of our systems
-/// (`InvalidFilenameDialog` checks the server's capabilities too; these
-/// are the Windows ones, the strictest).
+/// Characters no file name may contain on any of our systems: the
+/// Windows ones, the strictest, which `InvalidFilenameDialog` checks a new
+/// name against in both modes (the server's capabilities are only listed).
 pub const FORBIDDEN: &[char] = &['\\', '/', ':', '?', '*', '"', '>', '<', '|'];
 
 /// Why a new file name is refused, if it is.
@@ -173,7 +173,9 @@ pub fn invalid_name(name: &str) -> Option<String> {
     {
         return Some(rust_i18n::t!("rename_forbidden_char", char = c.to_string()).into_owned());
     }
-    if name.ends_with(' ') || name.ends_with('.') {
+    // `onFilenameLineEditTextChanged`: a final period is refused; spaces
+    // around the name only warn, the new name is trimmed
+    if name.trim().ends_with('.') {
         return Some(rust_i18n::t!("rename_trailing").into_owned());
     }
     None

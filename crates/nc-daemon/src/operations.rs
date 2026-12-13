@@ -194,6 +194,12 @@ pub fn handle(
             path,
             body,
         } => ocs(fm, &account, &method, path, body, reply),
+        Request::CheckRename { folder, file } => check_rename(fm, &folder, &file, reply),
+        Request::RenameInvalid {
+            folder,
+            file,
+            new_name,
+        } => rename_invalid(fm, &folder, &file, &new_name, reply),
         Request::GetSettings => match ctx.load() {
             Ok(s) => {
                 let mut v = crate::gui_settings::read(&s);
@@ -633,6 +639,146 @@ fn listing_response(listing: &nc_dav::xml::LsColListing, path: &str) -> Response
         "quota_available": own["quota_available"],
         "entries": entries,
     })
+}
+
+/// What [`check_rename`] and [`rename_invalid`] need of a folder: its
+/// account, the server path of `file` (`remoteFilePath`) and its local path.
+struct RenameTarget {
+    account: std::sync::Arc<nc_dav::Account>,
+    remote_path_trailing_slash: String,
+    local_path: String,
+}
+
+impl RenameTarget {
+    fn of(fm: &FolderMan, folder: &str) -> Result<Self, Response> {
+        let f = fm
+            .folder(folder)
+            .ok_or_else(|| error(format!("no folder {folder}")))?;
+        Ok(Self {
+            account: f.account().clone(),
+            remote_path_trailing_slash: f.remote_path_trailing_slash(),
+            local_path: f.path().to_owned(),
+        })
+    }
+
+    /// `remoteFilePath(filePath)`.
+    fn remote_file_path(&self, file: &str) -> String {
+        nc_platform::paths::clean_path(&format!(
+            "{}{}",
+            self.remote_path_trailing_slash,
+            file.trim_start_matches('/')
+        ))
+    }
+}
+
+/// `checkIfAllowedToRename` and `onCheckIfAllowedToRenameComplete`.
+fn check_rename(fm: &FolderMan, folder: &str, file: &str, reply: Reply) {
+    let target = match RenameTarget::of(fm, folder) {
+        Ok(t) => t,
+        Err(e) => return answer(reply, e),
+    };
+    let file = file.to_owned();
+    tokio::task::spawn_local(async move {
+        let result = nc_dav::jobs::propfind(
+            &target.account,
+            &target.remote_file_path(&file),
+            &[
+                "http://owncloud.org/ns:permissions",
+                "http://nextcloud.org/ns:is-mount-root",
+            ],
+            &nc_dav::jobs::JobOptions::default(),
+        )
+        .await;
+        let response = match result {
+            Ok(values) => match values.get("permissions") {
+                Some(p) => {
+                    let p =
+                        nc_journal::remote_permissions::RemotePermissions::from_server_string(p);
+                    use nc_journal::remote_permissions::Permission;
+                    if p.has_permission(Permission::CanRename)
+                        && p.has_permission(Permission::CanMove)
+                    {
+                        json!({"ok": true, "allowed": true})
+                    } else {
+                        json!({"ok": true, "allowed": false, "reason": "permission"})
+                    }
+                }
+                None => json!({"ok": true, "allowed": true}),
+            },
+            // a file the server does not have yet
+            Err(r) if r.http_status == 404 => json!({"ok": true, "allowed": true}),
+            Err(r) => json!({"ok": true, "allowed": false, "status": r.http_status}),
+        };
+        answer(reply, response);
+    });
+}
+
+/// `InvalidFilenameDialog::accept` and the replies it chains.
+fn rename_invalid(fm: &FolderMan, folder: &str, file: &str, new_name: &str, reply: Reply) {
+    let target = match RenameTarget::of(fm, folder) {
+        Ok(t) => t,
+        Err(e) => return answer(reply, e),
+    };
+    let file = file.trim_start_matches('/').to_owned();
+    let relative_dir = file
+        .rsplit_once('/')
+        .map_or(String::new(), |(d, _)| format!("{d}/"));
+    let new_file = format!("{relative_dir}{}", new_name.trim());
+    tokio::task::spawn_local(async move {
+        let opts = nc_dav::jobs::JobOptions::default();
+        let destination = target.remote_file_path(&new_file);
+        if nc_dav::jobs::propfind(&target.account, &destination, &[], &opts)
+            .await
+            .is_ok()
+        {
+            // onRemoteDestinationFileAlreadyExists
+            return answer(
+                reply,
+                json!({"ok": false, "reason": "exists", "error": "exists"}),
+            );
+        }
+        // onRemoteDestinationFileDoesNotExist
+        let source = target.remote_file_path(&file);
+        if nc_dav::jobs::propfind(&target.account, &source, &[], &opts)
+            .await
+            .is_ok()
+        {
+            // onRemoteSourceFileAlreadyExists: rename it on the server
+            let remote_destination = nc_platform::paths::clean_path(&format!(
+                "{}{destination}",
+                target.account.dav_url_path()
+            ));
+            log::info!(target: LOG, "rename invalid file from {source} to {remote_destination}");
+            let r = nc_dav::jobs::move_(
+                &target.account,
+                &nc_dav::jobs::Target::Dav(source),
+                &remote_destination,
+                &[],
+                &opts,
+            )
+            .await;
+            // onMoveJobFinished
+            return answer(
+                reply,
+                if (200..300).contains(&r.http_status) {
+                    json!({"ok": true, "path": new_file})
+                } else {
+                    json!({"ok": false, "reason": "move", "error": format!("{} ({})", r.error_string(), r.http_status)})
+                },
+            );
+        }
+        // onRemoteSourceFileDoesNotExist: a new local file, renamed here
+        let local_source = nc_platform::paths::clean_path(&format!("{}{file}", target.local_path));
+        let local_destination =
+            nc_platform::paths::clean_path(&format!("{}{new_file}", target.local_path));
+        answer(
+            reply,
+            match nc_sync::filesystem::rename(&local_source, &local_destination) {
+                Ok(()) => json!({"ok": true, "path": new_file}),
+                Err(e) => json!({"ok": false, "reason": "local", "error": e}),
+            },
+        );
+    });
 }
 
 fn create_remote_folder(fm: &FolderMan, account: &str, path: String, reply: Reply) {

@@ -1490,6 +1490,21 @@ Service.
   dialog (one or many, like `ResolveConflictsDialog`) keeps the local
   version, the server version or both (`name_1.ext`), then syncs the
   folder. The rename dialog fixes an invalid name or a case clash.
+- The invalid-name dialog, as `InvalidFilenameDialog` (2026-12-13): a
+  name this system refuses (`FileNameInvalid`) or the server refuses
+  (`FileNameInvalidOnServer`, whose explanation lists the account's
+  `forbidden_filename_*` capabilities, carried by the account snapshot);
+  the daemon checks that the server lets the user rename the file
+  (`check-rename`, PROPFIND of `oc:permissions`, skipped for a new local
+  file), then renames it (`rename-invalid`: the new name must be free on
+  the server, a MOVE when the server has the file, else a local rename);
+  the space warnings and, except on Windows, "Use invalid name"
+  (`accept-invalid-name`, `Folder::acceptInvalidFileName`). The new name
+  is checked against the Windows characters and a final period in both
+  modes, as upstream (the server lists are shown, not enforced: the
+  server answers for them). Walked against the itest Nextcloud
+  (`.part`/`.filepart`/`.htaccess`/`\`/`/` listed; local rename, MOVE,
+  taken name, a read-only share refused).
 - Desktop notifications (`nc_gui::notify`: `notify-rust` with the
   desktop entry hint, Windows toasts with the PowerShell fallback): the
   errors and conflicts of a finished sync (one line, as upstream), new big
@@ -1504,12 +1519,17 @@ Service.
   configuration, exclude list, every folder's journal with `-wal`, build
   info) into a zip chosen in a save dialog.
 
-**Left:** the Talk replies and call notifications (LATER); the "Sync
-now"/"Retry" of a single errored file (the engine has no per-file retry,
-the folder sync is used); the server-side check of invalid names against
-the `forbidden_filename_*` capabilities (the Windows set is used); toasts
+**Left:** the Talk replies and call notifications (LATER); toasts
 checked by screenshot in the Windows VM; macOS notifications need the
 signed `.app` (P7).
+
+Checked 2026-12-13: upstream (v34.0.5 and v35.0.5) has no per-file
+"Sync now"/"Retry" for an errored file. An error row offers dismiss, its
+default action (conflict, case clash and invalid name dialogs, otherwise
+open the file) and, for names, "Rename file"; the only retry is the
+folder's "Sync now" (`FolderMan::forceSyncForFolder`), which wipes the
+error blacklist so every errored file is retried. Both are ported
+(`folder_man.rs` `force_sync_for_folder`); nothing is left to port here.
 
 **Tests:** unit tests (parsing of the three OCS answers, the desktop
 gating, quota thresholds, conflict finding and the three choices, rename

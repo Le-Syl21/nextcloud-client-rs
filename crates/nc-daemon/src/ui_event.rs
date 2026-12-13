@@ -155,6 +155,19 @@ pub struct AccountSnapshot {
     /// `connectionErrors()`.
     pub errors: Vec<String>,
     pub server_version: String,
+    /// The server's `files.forbidden_filename*` capabilities, which
+    /// `InvalidFilenameDialog` lists for a name the server refuses.
+    #[serde(default)]
+    pub forbidden_names: ForbiddenNames,
+}
+
+/// `Capabilities::forbiddenFilename{Characters,Basenames,s,Extensions}()`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForbiddenNames {
+    pub characters: Vec<String>,
+    pub basenames: Vec<String>,
+    pub filenames: Vec<String>,
+    pub extensions: Vec<String>,
 }
 
 impl AccountSnapshot {
@@ -175,6 +188,15 @@ impl AccountSnapshot {
             connection_status: a.connection_status().name().to_owned(),
             errors: a.connection_errors().to_vec(),
             server_version: account.server_version(),
+            forbidden_names: {
+                let caps = account.capabilities();
+                ForbiddenNames {
+                    characters: caps.forbidden_filename_characters(),
+                    basenames: caps.forbidden_filename_basenames(),
+                    filenames: caps.forbidden_filenames(),
+                    extensions: caps.forbidden_filename_extensions(),
+                }
+            },
         }
     }
 }

@@ -65,7 +65,46 @@ pub struct RenameDialog {
     pub file: String,
     pub new_name: String,
     pub case_clash: bool,
+    /// `InvalidMode::ServerInvalid`: a new local file the server refuses
+    /// (`FileLocation::NewLocalFile`, so no permission check).
+    pub server_invalid: bool,
+    /// `explanationLabel`: what the system or the server refuses.
+    pub explanation: String,
+    /// Waiting for the permission check or the rename.
+    pub busy: bool,
+    /// The server does not let the user rename the file: only Cancel is
+    /// left.
+    pub refused: bool,
     pub error: Option<String>,
+}
+
+/// `explanationLabel` of `InvalidMode::ServerInvalid`: the server's
+/// `forbidden_filename*` capabilities, one line per non-empty list.
+pub fn server_explanation(f: &nc_daemon::ui_event::ForbiddenNames) -> String {
+    let mut lines = Vec::new();
+    if !f.characters.is_empty() {
+        lines.push(t!("rename_forbidden_characters", list = f.characters.join(" ")).into_owned());
+    }
+    if !f.basenames.is_empty() {
+        lines.push(t!("rename_forbidden_basenames", list = f.basenames.join(" ")).into_owned());
+    }
+    if !f.filenames.is_empty() {
+        lines.push(t!("rename_forbidden_filenames", list = f.filenames.join(" ")).into_owned());
+    }
+    if !f.extensions.is_empty() {
+        lines.push(t!("rename_forbidden_extensions", list = f.extensions.join(" ")).into_owned());
+    }
+    lines.join("\n")
+}
+
+/// `processLeadingOrTrailingSpacesError(fileName)`: the warning, if any.
+pub fn spaces_warning(name: &str) -> Option<String> {
+    match (name.starts_with(' '), name.ends_with(' ')) {
+        (true, true) => Some(t!("rename_leading_trailing_spaces").into_owned()),
+        (true, false) => Some(t!("rename_leading_spaces").into_owned()),
+        (false, true) => Some(t!("rename_trailing_spaces").into_owned()),
+        (false, false) => None,
+    }
 }
 
 fn format_time(t: Option<std::time::SystemTime>) -> String {
@@ -412,20 +451,50 @@ impl App {
     fn default_action(&mut self, item: &Item) {
         match item.kind {
             Kind::Conflict => self.open_conflicts(&item.folder, Some(&item.file)),
-            Kind::InvalidName | Kind::CaseClash => {
+            Kind::InvalidName | Kind::InvalidNameOnServer | Kind::CaseClash => {
                 if let Some(root) = self.folder_root(&item.folder) {
                     let name = Path::new(&item.file)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
+                    let case_clash = item.kind == Kind::CaseClash;
+                    let server_invalid = item.kind == Kind::InvalidNameOnServer;
+                    let explanation = if case_clash {
+                        String::new()
+                    } else if server_invalid {
+                        self.model
+                            .snapshot
+                            .accounts
+                            .iter()
+                            .find(|a| a.id == item.account)
+                            .map(|a| server_explanation(&a.forbidden_names))
+                            .unwrap_or_default()
+                    } else {
+                        t!("rename_system_characters").into_owned()
+                    };
+                    // `checkIfAllowedToRename`, unless it is a new local file
+                    let check = !case_clash && !server_invalid;
                     self.dialog = Some(Dialog::Rename(Box::new(RenameDialog {
                         folder: item.folder.clone(),
                         root,
                         file: item.file.clone(),
                         new_name: name,
-                        case_clash: item.kind == Kind::CaseClash,
+                        case_clash,
+                        server_invalid,
+                        explanation,
+                        busy: check,
+                        refused: false,
                         error: None,
                     })));
+                    if check {
+                        self.call(
+                            Call::CheckRename(item.folder.clone(), item.file.clone()),
+                            Request::CheckRename {
+                                folder: item.folder.clone(),
+                                file: item.file.clone(),
+                            },
+                        );
+                    }
                 }
             }
             _ if !item.link.is_empty() => Self::open_url(&item.link),
@@ -490,16 +559,19 @@ impl App {
                             let tag = match item.kind {
                                 Kind::SyncError => t!("activity_kind_error"),
                                 Kind::Conflict => t!("activity_kind_conflict"),
-                                Kind::InvalidName => t!("activity_kind_invalid"),
+                                Kind::InvalidName | Kind::InvalidNameOnServer => {
+                                    t!("activity_kind_invalid")
+                                }
                                 Kind::CaseClash => t!("activity_kind_case_clash"),
                                 Kind::Notification => t!("activity_kind_notification"),
                                 Kind::Activity => t!("activity_kind_activity"),
                             };
                             let color = match item.kind {
                                 Kind::SyncError => ui.visuals().error_fg_color,
-                                Kind::Conflict | Kind::InvalidName | Kind::CaseClash => {
-                                    ui.visuals().warn_fg_color
-                                }
+                                Kind::Conflict
+                                | Kind::InvalidName
+                                | Kind::InvalidNameOnServer
+                                | Kind::CaseClash => ui.visuals().warn_fg_color,
                                 _ => ui.visuals().weak_text_color(),
                             };
                             ui.colored_label(color, tag);
@@ -529,7 +601,9 @@ impl App {
                         ui.horizontal(|ui| {
                             let default = match item.kind {
                                 Kind::Conflict => Some(t!("activity_resolve")),
-                                Kind::InvalidName | Kind::CaseClash => Some(t!("activity_rename")),
+                                Kind::InvalidName | Kind::InvalidNameOnServer | Kind::CaseClash => {
+                                    Some(t!("activity_rename"))
+                                }
                                 Kind::Notification | Kind::Activity if item.link.is_empty() => None,
                                 _ => Some(t!("activity_open")),
                             };
@@ -659,6 +733,8 @@ impl App {
         };
         let mut close = false;
         let mut renamed = None;
+        let mut send = None;
+        let mut accept_invalid = false;
         ui.heading(if d.case_clash {
             t!("rename_case_clash_title")
         } else {
@@ -666,48 +742,158 @@ impl App {
         });
         ui.label(if d.case_clash {
             t!("rename_case_clash_text", file = d.file)
+        } else if d.server_invalid {
+            t!("rename_text_server", file = d.file)
         } else {
-            t!("rename_text", file = d.file)
+            t!("rename_text_system", file = d.file)
         });
+        if !d.explanation.is_empty() {
+            ui.weak(&d.explanation);
+        }
+        let editable = !d.busy && !d.refused;
         ui.horizontal(|ui| {
             let l = ui.label(t!("rename_new_name"));
-            ui.text_edit_singleline(&mut d.new_name).labelled_by(l.id);
+            ui.add_enabled(editable, egui::TextEdit::singleline(&mut d.new_name))
+                .labelled_by(l.id);
         });
+        let original = Path::new(&d.file)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let problem = conflict::invalid_name(&d.new_name);
-        if let Some(p) = &problem {
+        let spaces = if d.case_clash {
+            None
+        } else {
+            spaces_warning(&d.new_name)
+        };
+        if d.busy && !d.case_clash {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("rename_checking"));
+            });
+        } else if let Some(p) = problem.as_ref().or(spaces.as_ref()) {
             ui.colored_label(ui.visuals().warn_fg_color, p);
         }
         if let Some(e) = &d.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+        let valid = problem.is_none() && d.new_name.trim() != original;
         ui.horizontal(|ui| {
             if ui.button(t!("wizard_cancel")).clicked() {
                 close = true;
             }
+            // "Use invalid name": the other systems accept these spaces
+            if !cfg!(windows)
+                && spaces.is_some()
+                && editable
+                && ui.button(t!("rename_use_invalid")).clicked()
+            {
+                accept_invalid = true;
+            }
             if ui
-                .add_enabled(problem.is_none(), egui::Button::new(t!("rename_button")))
+                .add_enabled(editable && valid, egui::Button::new(t!("rename_button")))
                 .clicked()
             {
-                match conflict::rename(&d.root, &d.file, d.new_name.trim()) {
-                    Ok(_) => {
-                        renamed = Some((d.folder.clone(), d.file.clone()));
-                        close = true;
+                d.error = None;
+                if d.case_clash {
+                    match conflict::rename(&d.root, &d.file, d.new_name.trim()) {
+                        Ok(_) => {
+                            renamed = Some((d.folder.clone(), d.file.clone()));
+                            close = true;
+                        }
+                        Err(e) => d.error = Some(e),
                     }
-                    Err(e) => d.error = Some(e),
+                } else {
+                    d.busy = true;
+                    send = Some(Request::RenameInvalid {
+                        folder: d.folder.clone(),
+                        file: d.file.clone(),
+                        new_name: d.new_name.trim().to_owned(),
+                    });
                 }
             }
         });
-        if let Some((folder, file)) = renamed {
-            self.activities
-                .local
-                .retain(|i| !(i.folder == folder && i.file == file));
-            self.request(Request::SyncNow {
-                folder: Some(folder),
+        let (folder, file) = (d.folder.clone(), d.file.clone());
+        if accept_invalid {
+            self.request(Request::AcceptInvalidName {
+                folder: folder.clone(),
+                file: file.clone(),
             });
+            self.forget_local_item(&folder, &file);
+            close = true;
+        }
+        if let Some(request) = send {
+            self.call(Call::RenameInvalid(folder, file), request);
+        }
+        if let Some((folder, file)) = renamed {
+            self.renamed(folder, file);
         }
         if close {
             self.dialog = None;
         }
+    }
+
+    fn forget_local_item(&mut self, folder: &str, file: &str) {
+        self.activities
+            .local
+            .retain(|i| !(i.folder == folder && i.file == file));
+    }
+
+    /// `InvalidFilenameDialog::accepted`: the row goes, the folder syncs.
+    fn renamed(&mut self, folder: String, file: String) {
+        self.forget_local_item(&folder, &file);
+        self.request(Request::SyncNow {
+            folder: Some(folder),
+        });
+    }
+
+    /// The answers of the rename dialog's requests.
+    pub(super) fn rename_answer(&mut self, call: Call, v: &Value) {
+        let (Call::CheckRename(folder, file) | Call::RenameInvalid(folder, file)) = &call else {
+            return;
+        };
+        let Some(Dialog::Rename(d)) = &mut self.dialog else {
+            return;
+        };
+        if d.folder != *folder || d.file != *file {
+            return;
+        }
+        d.busy = false;
+        if matches!(call, Call::CheckRename(..)) {
+            // onCheckIfAllowedToRenameComplete
+            if let Some(e) = error_of(v) {
+                d.refused = true;
+                d.error = Some(e);
+            } else if v["allowed"] == false {
+                d.refused = true;
+                d.error = Some(if v["reason"] == "permission" {
+                    t!("rename_no_permission").into_owned()
+                } else {
+                    t!(
+                        "rename_check_failed",
+                        status = v["status"].as_i64().unwrap_or_default()
+                    )
+                    .into_owned()
+                });
+            }
+            return;
+        }
+        if v["ok"] == true {
+            let (folder, file) = (folder.clone(), file.clone());
+            self.dialog = None;
+            self.renamed(folder, file);
+            return;
+        }
+        d.error = Some(match v["reason"].as_str() {
+            Some("exists") => t!("rename_exists_server").into_owned(),
+            Some("move") => t!("rename_move_failed").into_owned(),
+            Some("local") => t!(
+                "rename_local_failed",
+                error = v["error"].as_str().unwrap_or_default()
+            )
+            .into_owned(),
+            _ => error_of(v).unwrap_or_default(),
+        });
     }
 
     /// The log browser and the debug archive (Advanced).
@@ -788,5 +974,56 @@ impl App {
             waker.wake();
         });
         self.archive = Some(rx);
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use nc_daemon::ui_event::ForbiddenNames;
+
+    #[test]
+    fn server_explanation_lists_the_capabilities() {
+        rust_i18n::set_locale("en");
+        assert_eq!(server_explanation(&ForbiddenNames::default()), "");
+        let f = ForbiddenNames {
+            characters: vec!["/".into(), "\\".into()],
+            basenames: vec!["con".into(), "prn".into()],
+            filenames: vec![".htaccess".into()],
+            extensions: vec![".part".into()],
+        };
+        assert_eq!(
+            server_explanation(&f),
+            "The following characters are not allowed: / \\\n\
+             The following basenames are not allowed: con prn\n\
+             The following filenames are not allowed: .htaccess\n\
+             The following file extensions are not allowed: .part"
+        );
+        let only = ForbiddenNames {
+            extensions: vec![".filepart".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            server_explanation(&only),
+            "The following file extensions are not allowed: .filepart"
+        );
+    }
+
+    #[test]
+    fn spaces_warnings() {
+        rust_i18n::set_locale("en");
+        assert_eq!(spaces_warning("a b"), None);
+        assert_eq!(
+            spaces_warning(" a").as_deref(),
+            Some("Filename contains leading spaces.")
+        );
+        assert_eq!(
+            spaces_warning("a ").as_deref(),
+            Some("Filename contains trailing spaces.")
+        );
+        assert_eq!(
+            spaces_warning(" a ").as_deref(),
+            Some("Filename contains leading and trailing spaces.")
+        );
     }
 }

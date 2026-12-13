@@ -351,6 +351,7 @@ mod tests {
             connection_status: "Undefined".into(),
             errors: Vec::new(),
             server_version: "34.0.0.0".into(),
+            forbidden_names: Default::default(),
         }
     }
 
