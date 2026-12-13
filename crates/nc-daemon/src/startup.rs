@@ -86,6 +86,7 @@ fn to_folder_definition(def: &Definition) -> FolderDefinition {
         paused: def.paused,
         ignore_hidden_files: def.ignore_hidden_files,
         virtual_files_mode: def.virtual_files_mode,
+        navigation_pane_clsid: def.navigation_pane_clsid.clone(),
         ..FolderDefinition::default()
     }
 }
@@ -101,8 +102,10 @@ impl FolderSettingsStore for FileSettingsStore {
         let group = choose_group(with_placeholders, backwards_compatible, false);
         let mut def = to_folder_definition(definition);
         if let Err(e) = Settings::modify(&self.path, |s| {
-            (def.navigation_pane_clsid, def.security_scoped_bookmark_data) =
-                crate::folder_definition::official_only_keys(s, account_id, &def.alias);
+            // The CLSID is the folder's own (loaded with it, or made by the
+            // navigation pane): only the bookmark is the official client's.
+            def.security_scoped_bookmark_data =
+                crate::folder_definition::official_only_keys(s, account_id, &def.alias).1;
             save_folder(s, account_id, group, &def);
         }) {
             log::warn!(target: LOG, "Could not save folder {} to {}: {e}", definition.alias, self.path.display());
@@ -169,6 +172,7 @@ pub fn folder_man_settings(cfg: &ConfigFile<'_>, exclude_files: Vec<String>) -> 
             exclude_files,
             ..FolderSettings::default()
         },
+        show_in_explorer_navigation_pane: cfg.show_in_explorer_navigation_pane(),
     }
 }
 
@@ -665,6 +669,10 @@ pub fn reload(
             out.added_folders.push(alias);
         }
     }
+    // The navigation pane option of the Advanced settings.
+    fm.set_show_in_explorer_navigation_pane(
+        crate::config_file::ConfigFile::new(&settings).show_in_explorer_navigation_pane(),
+    );
     log::info!(target: LOG, "Configuration reloaded: {} accounts, {} folders", fm.account_states().count(), fm.map().len());
     Ok(out)
 }

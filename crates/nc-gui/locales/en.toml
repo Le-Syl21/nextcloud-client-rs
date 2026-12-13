@@ -154,6 +154,7 @@ advanced_notify_existing = "Notify when synchronised folders grow larger than th
 advanced_stop_existing = "Automatically disable synchronisation of folders that overcome the limit"
 advanced_external_storage = "Ask for confirmation before synchronizing external storages"
 advanced_move_to_trash = "Move removed files to trash"
+advanced_navigation_pane = "Show sync folders in Explorer's navigation pane"
 advanced_poll_interval = "Server poll interval"
 advanced_edit_ignored = "Edit Ignored Files"
 

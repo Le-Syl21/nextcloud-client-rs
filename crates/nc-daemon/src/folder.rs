@@ -62,7 +62,7 @@ fn journal_root_pin_state(journal: &SyncJournalDb) -> Option<PinState> {
 /// saves the QUuid as a `@Variant(...)` blob: a `QDataStream` of the user
 /// type `QUuid` whose last 16 bytes are the UUID (data1, data2 and data3
 /// big-endian, then data4).
-fn clsid_string(raw: &str) -> Option<String> {
+pub fn clsid_string(raw: &str) -> Option<String> {
     if raw.starts_with("@Variant(") {
         let crate::settings::Value::Variant(bytes) = crate::settings::unescape_value(raw) else {
             return None;
@@ -778,6 +778,11 @@ impl Folder {
 
     pub fn definition(&self) -> &Definition {
         &self.definition
+    }
+
+    /// `setNavigationPaneClsid`.
+    pub fn set_navigation_pane_clsid(&mut self, clsid: Option<String>) {
+        self.definition.navigation_pane_clsid = clsid;
     }
 
     /// `alias()`.

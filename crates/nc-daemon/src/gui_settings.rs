@@ -87,6 +87,10 @@ pub const KEYS: &[Key] = &[
         kind: Kind::Bool,
     },
     Key {
+        name: "showInExplorerNavigationPane",
+        kind: Kind::Bool,
+    },
+    Key {
         name: "remotePollInterval",
         kind: Kind::Int(5_000),
     },
@@ -122,6 +126,7 @@ pub fn read(settings: &Settings) -> Value {
         "stopSyncingExistingFoldersOverLimit": cfg.stop_syncing_existing_folders_over_limit(),
         "confirmExternalStorage": cfg.confirm_external_storage(),
         "moveToTrash": cfg.move_to_trash(),
+        "showInExplorerNavigationPane": cfg.show_in_explorer_navigation_pane(),
         "remotePollInterval": cfg.remote_poll_interval().as_millis() as i64,
         "showExperimentalOptions": cfg.show_experimental_options(),
         "showVirtualFilesOption": cfg.show_virtual_files_option(),

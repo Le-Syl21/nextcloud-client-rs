@@ -426,7 +426,7 @@ so they never collide with upstream keys.
 | Server poll interval (hidden when notify_push is available) | `remotePollInterval` (ms, group `[Nextcloud]`) | 30000, minimum 5 s |
 | Ask before syncing external storages | `confirmExternalStorage` | true |
 | Move removed files to trash | `moveToTrash` | false |
-| Show sync folders in Explorer's navigation pane | `showInExplorerNavigationPane` | Windows only: LATER |
+| Show sync folders in Explorer's navigation pane | `showInExplorerNavigationPane` | Done 2026-12-13, Windows only (§10 "Explorer navigation pane") |
 | Edit Ignored Files | global `sync-exclude.lst` in the config dir | — |
 | Create Debug Archive | zip of the logs, config, journals (+wal/shm) and build info | — (`zip` 9.2.2) |
 
@@ -958,7 +958,7 @@ From `docs/test-parity.md` (upstream files under `UP/test/`).
 | `testsyncengine.cpp` | 8 `testServer_caseClash_*` / `testServer_subFolderCaseClash_*` | Linux branch | upstream expects case-clash conflicts on Windows **and** macOS: needs `UP/src/libsync/caseclashconflictsolver.cpp` (not ported) |
 | `testdownload.cpp` | `testMoveFailsInAConflict` | adapted | QSKIP on Windows, as upstream |
 | `testfolderman.cpp` | `testCheckPathValidityForNewFolder` | adapted | add the Windows and drive-letter rows (:272, :381) |
-| `testfolder.cpp` | `test_sidebarDisplayName` | n/a | applicable with the Explorer navigation pane (LATER) |
+| `testfolder.cpp` | `test_sidebarDisplayName` | n/a | the name is the pane entry's title (§10 "Explorer navigation pane"); not ported |
 | `testpermissions.cpp` | `setFileHidden` helper | — | needs `set_file_hidden` |
 | `testnextcloudcmdprovisioning.cpp` | 5 provisioning tests | exit code 255 | upstream expects **-1** on Windows |
 | `testfolderwatcher.cpp` | the whole file (15 functions; Windows helper variants :19-66) | inotify | run against the Windows and macOS backends; `CHECK_WATCH_COUNT` stays Linux-only |
@@ -1810,11 +1810,40 @@ The status window, ported from v35.0.5 (`userstatusconnector.cpp`,
   web interface sets one) shows "Could not fetch status" and cannot set
   one.
 
+### Explorer navigation pane (2026-12-13)
+
+`navigationpanehelper.cpp` and `navigationpaneentrypolicy.h` (v35.0.5):
+
+- `nc_platform::navigation_pane` decides without the registry which of
+  the `HKCU\…\Explorer\Desktop\NameSpace` entries are ours
+  (`ApplicationName` "Nextcloud", or a legacy entry without it whose icon
+  is our executable and whose target is a current folder) and which go,
+  and lists the values of an entry (the 12 steps, `CLSID` and
+  `Wow6432Node\CLSID`, `HideDesktopIcons`, `ApplicationName` last);
+  `update_cloud_storage_registry` applies it on Windows.
+- `FolderMan` gives a folder a CLSID when the option is on and it has
+  none (new or loaded folders; saved at once, where upstream's folder
+  wizard makes it before the first save), remakes or drops them all when
+  the option changes (on reload after `set-settings`), and schedules the
+  update 500 ms after a folder is added or removed. A taken-over folder
+  keeps the official client's CLSID (text or `@Variant(QUuid)`).
+- The option (`showInExplorerNavigationPane`, on by default on Windows,
+  off elsewhere) is a control setting, shown in the Advanced settings on
+  Windows only.
+- Tests: `testnavigationpaneentrypolicy.cpp` (15 rows), the removal plan
+  and the entry values (`nc-platform`), the CLSID life cycle over
+  `FolderMan` (`tests/rust_only_navigation_pane.rs`), and
+  `nc-platform/tests/navigation_pane_windows.rs` against the real registry
+  (Windows 11 VM: the entry shows above OneDrive, opens the folder, and
+  goes away with the option off).
+- As upstream, the entries of the official client (same
+  `ApplicationName`) for folders we do not have are removed: only one of
+  the two clients should run.
+
 ### LATER (after v1)
 
-Assistant, the file details header, Talk
-(chat reply, calls), the updater, the Explorer
-navigation pane, libcloudproviders, Windows policies, legacy import, file
+Assistant, Talk
+(chat reply, calls), the updater, libcloudproviders, Windows policies, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

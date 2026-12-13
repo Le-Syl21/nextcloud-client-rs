@@ -18,6 +18,7 @@
 //!   of `UP/src/libsync/vfs/cfapi/cfapiwrapper.cpp`);
 //! * `fd`: registration of a file descriptor with tokio's reactor (Unix).
 
+pub mod navigation_pane;
 pub mod paths;
 pub mod process;
 

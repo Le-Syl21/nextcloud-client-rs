@@ -154,6 +154,7 @@ advanced_notify_existing = "Prévenir quand un dossier synchronisé dépasse la 
 advanced_stop_existing = "Arrêter automatiquement de synchroniser les dossiers qui dépassent la limite"
 advanced_external_storage = "Demander avant de synchroniser les stockages externes"
 advanced_move_to_trash = "Mettre les fichiers supprimés à la corbeille"
+advanced_navigation_pane = "Afficher les dossiers synchronisés dans le panneau de navigation de l’Explorateur de fichiers"
 advanced_poll_interval = "Intervalle d'interrogation du serveur"
 advanced_edit_ignored = "Modifier les fichiers ignorés"
 

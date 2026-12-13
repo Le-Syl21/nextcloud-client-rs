@@ -56,6 +56,9 @@ pub struct FolderManSettings {
     pub force_sync_interval: Duration,
     /// What every folder reads.
     pub folder: FolderSettings,
+    /// `ConfigFile::showInExplorerNavigationPane()`: an Explorer navigation
+    /// pane entry per folder (Windows).
+    pub show_in_explorer_navigation_pane: bool,
 }
 
 impl Default for FolderManSettings {
@@ -64,6 +67,7 @@ impl Default for FolderManSettings {
             remote_poll_interval: Duration::from_secs(30),
             force_sync_interval: Duration::from_secs(2 * 3600),
             folder: FolderSettings::default(),
+            show_in_explorer_navigation_pane: false,
         }
     }
 }
@@ -148,6 +152,9 @@ pub struct FolderMan {
     ui: tokio::sync::broadcast::Sender<UiEvent>,
     /// The edit-locally jobs waiting for a folder's sync.
     edit_locally: crate::edit_locally::Jobs,
+    /// `_updateCloudStorageRegistryTimer`: groups the navigation pane
+    /// updates of several changes in a row.
+    navigation_pane_timer: Timer,
 }
 
 impl FolderMan {
@@ -187,6 +194,7 @@ impl FolderMan {
             unloading: HashMap::new(),
             ui: tokio::sync::broadcast::channel(UI_EVENT_CAPACITY).0,
             edit_locally: Default::default(),
+            navigation_pane_timer: Timer::new(Duration::from_millis(500), true),
         };
         fm.etag_poll_timer
             .start(tx, |g| Event::FolderMan(FolderManEvent::EtagPollTimer(g)));
@@ -736,11 +744,23 @@ impl FolderMan {
         definition: Definition,
         backwards_compatible: bool,
     ) -> Option<String> {
+        let had_clsid = definition.navigation_pane_clsid.is_some();
         let alias = self.add_folder_internal(account_id, definition)?;
         let id = self.folder_map[&alias].id();
         if backwards_compatible && let Some(f) = self.folder_map.get_mut(&alias) {
             // Migration: Mark folders that shall be saved in a backwards-compatible way
             f.set_save_backwards_compatible(true);
+        }
+        if !had_clsid
+            && self.folder_map[&alias]
+                .definition()
+                .navigation_pane_clsid
+                .is_some()
+        {
+            // Upstream's wizard gives a new folder its CLSID before saving
+            // it; ours are added to the configuration first: keep the one
+            // just made, so the entry stays the same across restarts.
+            self.save_folder_to_settings(&alias);
         }
         self.schedule_folder(id);
         Some(alias)
@@ -788,6 +808,11 @@ impl FolderMan {
             count += 1;
             definition.alias = (nc_sync::utility::qstring_to_int(&base) + count).to_string();
         }
+        if self.settings.show_in_explorer_navigation_pane
+            && definition.navigation_pane_clsid.is_none()
+        {
+            definition.navigation_pane_clsid = Some(new_clsid());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let limits = self
@@ -815,7 +840,74 @@ impl FolderMan {
         self.aliases.insert(id, alias.clone());
         self.folder_map.insert(alias.clone(), folder);
         self.emit_folder(id);
+        self.schedule_update_cloud_storage_registry();
         Some(alias)
+    }
+
+    /// `NavigationPaneHelper::showInExplorerNavigationPane()`.
+    pub fn show_in_explorer_navigation_pane(&self) -> bool {
+        self.settings.show_in_explorer_navigation_pane
+    }
+
+    /// `NavigationPaneHelper::setShowInExplorerNavigationPane`: a new
+    /// CLSID for every folder when enabling (the old entries are removed by
+    /// the update, as unknown CLSIDs of ours), none when disabling; the
+    /// folders are saved with it.
+    pub fn set_show_in_explorer_navigation_pane(&mut self, show: bool) {
+        if self.settings.show_in_explorer_navigation_pane == show {
+            return;
+        }
+        self.settings.show_in_explorer_navigation_pane = show;
+        let aliases: Vec<String> = self.folder_map.keys().cloned().collect();
+        for alias in aliases {
+            if let Some(f) = self.folder_map.get_mut(&alias) {
+                f.set_navigation_pane_clsid(show.then(new_clsid));
+            }
+            self.save_folder_to_settings(&alias);
+        }
+        self.schedule_update_cloud_storage_registry();
+    }
+
+    /// `scheduleUpdateCloudStorageRegistry`: the update runs a bit later
+    /// to avoid doing it several times in a row. Only Windows has the
+    /// navigation pane.
+    pub fn schedule_update_cloud_storage_registry(&mut self) {
+        if cfg!(windows) && !self.navigation_pane_timer.is_active() {
+            self.navigation_pane_timer.start(&self.tx, |g| {
+                Event::FolderMan(FolderManEvent::NavigationPaneTimer(g))
+            });
+        }
+    }
+
+    /// The folders as the navigation pane sees them.
+    pub fn navigation_pane_folders(&self) -> Vec<nc_platform::navigation_pane::PaneFolder> {
+        self.folder_map
+            .values()
+            .map(|f| nc_platform::navigation_pane::PaneFolder {
+                // As the official client saves it: a QUuid variant, or text.
+                clsid: f
+                    .definition()
+                    .navigation_pane_clsid
+                    .as_deref()
+                    .and_then(crate::folder::clsid_string),
+                clean_path: f.clean_path(),
+                title: f.sidebar_display_name(),
+            })
+            .collect()
+    }
+
+    /// `updateCloudStorageRegistry`.
+    fn update_cloud_storage_registry(&self) {
+        #[cfg(windows)]
+        match std::env::current_exe() {
+            Ok(exe) => nc_platform::navigation_pane::update_cloud_storage_registry(
+                &self.navigation_pane_folders(),
+                self.settings.show_in_explorer_navigation_pane,
+                crate::config_file::APP_NAME,
+                &exe,
+            ),
+            Err(e) => log::warn!(target: LOG, "No navigation pane update: {e}"),
+        }
     }
 
     /// `Folder::saveToSettings()`.
@@ -894,6 +986,7 @@ impl FolderMan {
         }
         self.disabled_folders.remove(&id);
         self.aliases.remove(&id);
+        self.schedule_update_cloud_storage_registry();
         if self.current_etag_job == Some(id) {
             self.current_etag_job = None;
         }
@@ -1778,6 +1871,11 @@ impl FolderMan {
             FolderManEvent::RunOneEtagJob => self.slot_run_one_etag_job(),
             FolderManEvent::DelayedEnqueue(id) => self.enqueue(id),
             FolderManEvent::DelayedStartSoon => self.start_scheduled_sync_soon(),
+            FolderManEvent::NavigationPaneTimer(g) => {
+                if self.navigation_pane_timer.fired(g) {
+                    self.update_cloud_storage_registry();
+                }
+            }
         }
     }
 
@@ -2110,4 +2208,9 @@ pub fn ensure_journal_gone(journal_db_file: &str) -> bool {
         return false;
     }
     true
+}
+
+/// `QUuid::createUuid().toString()`: a new CLSID, braced and in lower case.
+pub fn new_clsid() -> String {
+    format!("{{{}}}", uuid::Uuid::new_v4())
 }

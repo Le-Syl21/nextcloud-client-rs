@@ -430,6 +430,8 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
+- **Explorer navigation pane.** On Windows, each sync folder has its entry in Explorer's
+  navigation pane, as with the official client (an option of the Advanced settings).
 - **Virtual files.** On Windows, the Explorer integration (`wincfapi`, Cloud Files API):
   dehydrated files hydrate when opened, and Explorer's "Always keep on this device" and
   "Free up space" work; there is no shell extension (no thumbnails of dehydrated files, no
@@ -1005,6 +1007,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossiers (FSEvents) n'est exercé que par la CI.
 - **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
   le client officiel quand le chiffrement de bout en bout n'est pas configuré.
+- **Volet de navigation de l'Explorateur.** Sous Windows, chaque dossier synchronisé a son
+  entrée dans le volet de navigation, comme avec le client officiel (une option des
+  réglages avancés).
 - **Fichiers virtuels.** Sous Windows, l'intégration à l'Explorateur (`wincfapi`, Cloud
   Files API) : un fichier non téléchargé se télécharge à l'ouverture, et « Toujours
   conserver sur cet appareil » et « Libérer de l'espace » fonctionnent ; il n'y a pas

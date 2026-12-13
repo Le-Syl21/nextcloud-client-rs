@@ -252,6 +252,13 @@ impl<'a> ConfigFile<'a> {
             .bool_or(STOP_SYNCING_EXISTING_FOLDERS_OVER_LIMIT, fallback)
     }
 
+    /// `showInExplorerNavigationPane()`: true on Windows 10 and later (all
+    /// the Windows we run on), false elsewhere.
+    pub fn show_in_explorer_navigation_pane(&self) -> bool {
+        self.settings
+            .bool_or("showInExplorerNavigationPane", cfg!(windows))
+    }
+
     /// `moveToTrash()` (false).
     pub fn move_to_trash(&self) -> bool {
         self.settings.bool_or(MOVE_TO_TRASH, false)

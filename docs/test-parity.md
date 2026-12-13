@@ -1289,3 +1289,12 @@ signals): the values are checked instead.
 | testError_clearUserStatus_clearErrorMessage | error_clear_user_status_clears_error_message | ported |
 | — | ocs_connector_fetches_and_sets_the_status, ocs_connector_custom_message_and_clear, ocs_connector_without_the_capability, online_status_strings | ours (`OcsUserStatusConnector` has no upstream test) |
 | — | `nc-gui` tests/userstatus_e2e.rs | ours (the models against a real server) |
+
+## test/testnavigationpaneentrypolicy.cpp (v35.0.5) → `crates/nc-platform/src/navigation_pane/tests.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testIsLegacyEntryOfFolder (15 rows) | is_legacy_entry_of_folder_rows | ported (same rows) |
+| — | clsids_as_quuid_reads_them, entries_to_remove_keeps_the_current_folders_and_others_entries, entry_values_follow_upstream_steps | ours (`NavigationPaneHelper::updateCloudStorageRegistry` has no upstream test) |
+| — | `nc-daemon` tests/rust_only_navigation_pane.rs | ours (the CLSIDs of `FolderMan`) |
+| — | `nc-platform` tests/navigation_pane_windows.rs | ours (the real registry, Windows only) |

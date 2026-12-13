@@ -1802,6 +1802,14 @@ impl App {
             t!("advanced_external_storage").into_owned(),
         );
         self.setting_checkbox(ui, "moveToTrash", t!("advanced_move_to_trash").into_owned());
+        // Hidden elsewhere, as upstream (Windows 10 and later only).
+        if cfg!(windows) {
+            self.setting_checkbox(
+                ui,
+                "showInExplorerNavigationPane",
+                t!("advanced_navigation_pane").into_owned(),
+            );
+        }
         ui.horizontal(|ui| {
             let l = ui.label(t!("advanced_poll_interval"));
             self.setting_number(ui, "remotePollInterval", 1000, 5..=3600, " s", true)

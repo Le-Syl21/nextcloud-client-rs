@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- Windows: each sync folder has its entry in Explorer's navigation pane, as with the
+  official client (the "Show sync folders in Explorer's navigation pane" option of the
+  Advanced settings, on by default).
 - User status, as upstream's status window: the account page shows the status (online,
   away, busy, do not disturb, invisible, with its message) and "Set status…" sets it,
   with the server's predefined messages and a time to clear it.

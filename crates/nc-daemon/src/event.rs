@@ -76,6 +76,8 @@ pub enum FolderManEvent {
     /// `QTimer::singleShot(syncAgainDelay, ...)` of `scheduleFolder` for an
     /// already queued folder.
     DelayedStartSoon,
+    /// `NavigationPaneHelper::_updateCloudStorageRegistryTimer` timeout.
+    NavigationPaneTimer(u64),
 }
 
 /// `Folder` timers, engine signals and job results.
