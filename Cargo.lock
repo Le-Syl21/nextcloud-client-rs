@@ -3045,6 +3045,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tray-icon",
+ "url",
  "windows-registry 0.101.0",
  "zbus 5.19.0",
  "zip",

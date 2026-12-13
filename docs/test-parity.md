@@ -1201,3 +1201,47 @@ them in a loop instead of waiting for signals.
 | testsortedsharemodel testCorrectSort | test_correct_sort | ported |
 | — | shared_with_me_owner_and_expiry, duplicate_display_names_show_the_user_id, shares_of_other_owners_are_left_out, file_without_sharing_permission_is_not_fetched, permission_modes, generated_passwords_have_every_kind_of_character, requests_encode_the_path, placeholder_sorts_first, sharee_additional_info, empty_search_does_not_fetch | ours |
 | — | `nc-daemon` share_info tests, `nc-gui` tests/share_e2e.rs | ours (`share-info`, the capabilities; the models against a real server) |
+
+## test/testunifiedsearchlistmodel.cpp, testunifiedsearchpeoplemodel.cpp (v35.0.5) → `crates/nc-gui/src/search/tests.rs`
+
+`FakeSearchResultsStorage` is ported as `Storage` (the same providers,
+page size and special terms) and answers the requests the models return,
+as the engine's `ocs` request answers them. The two timers are deadlines on
+a virtual clock (`Harness::advance`), so "wait for the signal" becomes
+"answer the queued requests and fire the next timer".
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testunifiedsearchlistmodel initTestCase | Harness::new | adapted (the model with its providers discovered) |
+| testQmlVoidActionsAreSlots | — | n/a (Qt slot introspection) |
+| testSetSearchTermStartStopSearch | set_search_term_start_stop_search | ported (and the stopped search's late answers are ignored) |
+| testSearchTermNotifiesProgressDuringProviderDiscovery | search_term_notifies_progress_during_provider_discovery | ported |
+| testSetSearchTermResultsFound | set_search_term_results_found | ported |
+| testSetSearchTermResultsNotFound | set_search_term_results_not_found | ported |
+| testFetchMoreClicked | fetch_more_clicked | ported (no row signals: the stable keys before paging are checked) |
+| testSmallPaginatedFirstPageCanOpenAndLoadMore | small_paginated_first_page_can_open_and_load_more | ported |
+| testNonConformingProviderPageIsCapped | non_conforming_provider_page_is_capped | ported |
+| testAggregateProjectionAndKeyboardSelection | aggregate_projection_and_keyboard_selection | ported (+ the provider order) |
+| testAppsProviderUsesNavigationAppIcons | apps_provider_uses_navigation_app_icons | ported |
+| testFiltersAndRequestParameters | filters_and_request_parameters | ported (the `since`/`until` values checked in UTC) |
+| testConnectedServicesActionIsHiddenWithProviderFilter | connected_services_action_is_hidden_with_provider_filter | ported (+ the external provider searched once enabled) |
+| testSearchResultlicked | search_result_clicked | adapted (the model returns what to open) |
+| testSetSearchTermResultsError | set_search_term_results_error | ported |
+| testSearchStatePlaceholderWhenNoSearchTerm | search_state_placeholder_when_no_search_term | ported |
+| testSearchStateSkeletonWhileSearching | search_state_skeleton_while_searching | ported |
+| testSearchStateResultsWhenResultsFound | search_state_results_when_results_found | ported (+ the accessibility status) |
+| testSearchStateNothingFoundWhenNoResults | search_state_nothing_found_when_no_results | ported |
+| testSearchStateSearchErrorWhenSearchFails | search_state_search_error_when_search_fails | ported (+ "Retry" of the failed providers) |
+| testProviderDetailPreservesPartialMatchState | provider_detail_preserves_partial_match_state | ported |
+| testDisconnectAndRediscoveryResetProviderState | disconnect_and_rediscovery_reset_provider_state | ported |
+| testDefaultConstructedModelHasNoAccount | default_constructed_model_has_no_account | ported |
+| testSetAccountIdForUnknownUser | set_account_for_unknown_user | adapted (no `UserModel`: no account, then offline, then connected) |
+| testunifiedsearchpeoplemodel retry slot check | — | n/a (Qt slot introspection) |
+| emptyQueryShowsSignedInUserWithoutRequest | empty_query_shows_signed_in_user_without_request | ported |
+| parsesUsersAndUsesDocumentedParameters | parses_users_and_uses_documented_parameters | ported |
+| injectsMatchingSignedInUser | injects_matching_signed_in_user | ported |
+| queryReplacementAndFailureClearOldPeople | query_replacement_and_failure_clear_old_people | ported (+ the replaced query's late answer) |
+| accountDestructionClearsPeopleAndPointer | account_destruction_clears_people | adapted (disconnection, then no account) |
+| capsNonConformingResponses | caps_non_conforming_responses | ported |
+| — | search_waits_for_provider_discovery, date_presets_and_custom_range, file_result_opens_its_local_folder, partial_matches_header_shows_distinct_results, reveal_window_holds_back_fast_providers, icons_of_results | ours |
+| — | `nc-gui` tests/search_e2e.rs | ours (the models against a real server) |

@@ -62,13 +62,13 @@ const PLACEHOLDER_LINK_SHARE_ID: &str = "__placeholderLinkShareId__";
 const INTERNAL_LINK_SHARE_ID: &str = "__internalLinkShareId__";
 
 /// Query values: everything but the unreserved characters is encoded.
-const QUERY: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
 
-fn query(params: &[(&str, &str)]) -> String {
+pub(crate) fn query(params: &[(&str, &str)]) -> String {
     params
         .iter()
         .map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, QUERY)))

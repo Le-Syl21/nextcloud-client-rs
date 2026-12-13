@@ -20,6 +20,7 @@ pub mod ignore_editor;
 pub mod logging;
 pub mod model;
 pub mod notify;
+pub mod search;
 pub mod selective;
 pub mod share;
 pub mod theme;

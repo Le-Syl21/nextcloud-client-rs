@@ -28,6 +28,7 @@ zip.workspace = true
 jiff.workspace = true
 getrandom.workspace = true
 fastrand.workspace = true
+url.workspace = true
 env_logger.workspace = true
 log.workspace = true
 serde.workspace = true

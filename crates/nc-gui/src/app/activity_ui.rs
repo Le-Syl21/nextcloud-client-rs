@@ -361,6 +361,9 @@ impl App {
             }
             Call::Apps(a) => {
                 if v["ok"] == true {
+                    self.activities
+                        .nav_apps
+                        .insert(a.clone(), crate::search::parse_nav_apps(&v));
                     self.activities.apps.insert(a, activity::parse_apps(&v));
                     return true;
                 }

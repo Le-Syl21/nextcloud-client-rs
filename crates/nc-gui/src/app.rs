@@ -36,6 +36,7 @@ use crate::tray::{Action, Tray};
 use crate::wizard::{self, Wizard};
 
 mod activity_ui;
+mod search_ui;
 mod share_ui;
 
 /// The key of [`Prefs`] in eframe's storage.
@@ -69,6 +70,7 @@ impl Default for Prefs {
 pub enum Page {
     Status,
     Activity,
+    Search,
     Account(String),
     General,
     Advanced,
@@ -180,6 +182,8 @@ pub struct App {
     pub vfs_trees: HashMap<String, Tree>,
     /// The requests made without an engine ([`App::for_test`]).
     pub sent: Vec<Request>,
+    /// The unified search page, once shown.
+    pub search: Option<search_ui::SearchPage>,
 }
 
 impl App {
@@ -279,6 +283,7 @@ impl App {
             info: None,
             vfs_trees: HashMap::new(),
             sent: Vec::new(),
+            search: None,
         }
     }
 
@@ -708,6 +713,7 @@ impl App {
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
             Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
+            Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -912,6 +918,7 @@ impl App {
             t!("page_activity").into_owned()
         };
         ui.selectable_value(&mut self.page, Page::Activity, label);
+        ui.selectable_value(&mut self.page, Page::Search, t!("page_search"));
         ui.separator();
         let accounts = self.model.snapshot.accounts.clone();
         for a in &accounts {
@@ -2005,6 +2012,7 @@ impl App {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page.clone() {
                     Page::Status => self.status_page(ui),
                     Page::Activity => self.activity_page(ui),
+                    Page::Search => self.search_page(ui),
                     Page::Account(id) => self.account_page(ui, &id),
                     Page::General => self.general_page(ui),
                     Page::Advanced => self.advanced_page(ui),

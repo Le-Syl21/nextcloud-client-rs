@@ -218,7 +218,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 14 | Small dialogs: create folder, proxy auth, "Remove all files?", config downgrade, config access error, unsupported server / terms of service, logger messages | `foldercreationdialog.*`, `proxyauthdialog.*`, `proxyauthhandler.cpp`, `folder.cpp` l.1786, `application.cpp` l.202/l.840, `owncloudgui.cpp` l.301-324 | MUST |
 | 14b | Legacy import / account selection | `accountmanager.cpp` l.257, `legacyaccountselectiondialog.cpp` | LATER (overlaps with our takeover) |
 | 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | LATER |
-| 16 | Unified search window | `src/gui/search/*` | LATER |
+| 16 | Unified search window | `src/gui/search/*` | Done 2026-12-13 (§10 "Unified search"): a "Search" page in the window; no result thumbnails |
 | 17 | Assistant window | `AssistantWindow.qml` | LATER |
 | 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | Done 2026-12-13 (§10 "Sharing"): the share dialog from a file activity; no file details header, no E2EE |
 | 19 | File actions window, socket API shell integration, FinderSync, File Provider | `integration/FileActionsWindow.qml`, `socketapi/*`, `shellextensionsserver.cpp`, `macOS/*` | N/A in v1 (LATER with file-manager extensions) |
@@ -258,7 +258,8 @@ tooltip.
 - "User status" heading plus the current status. Only with the
   `user_status` capability (LATER for us: show it read-only, or hide it).
 - "**Local folder**" ("Reveal in Finder" on macOS).
-- "Assistant" if the server has it (LATER), "Search" (LATER).
+- "Assistant" if the server has it (LATER), "Search" (the window's
+  "Search" page here, §10 "Unified search").
 - "**Apps**" submenu: the server's navigation apps (OCS
   `ocsnavigationappsjob`) with their icons, opened in the browser. When
   there are none: a disabled "No apps available".
@@ -1735,9 +1736,48 @@ The share dialog, ported from v35.0.5 (`sharemodel.cpp`,
   (`updateFolder`), so the shared state reaches the journal at the next
   sync.
 
+### Unified search (2026-12-13)
+
+The search, ported from v35.0.5 (`unifiedsearchresultslistmodel.cpp`,
+`unifiedsearchpeoplemodel.cpp`, `unifiedsearchresult.cpp`; the QML of
+`src/gui/search/` redrawn in egui):
+
+- The models (`nc_gui::search`) do no I/O: every action returns OCS GET
+  requests (`ocs/v2.php/search/providers`, `…/providers/<id>/search`,
+  the sharees of the person filter) sent through the engine's `ocs`
+  request; an answer the model no longer waits for (a replaced term,
+  `abortSearchJobs`) is dropped. The 300 ms edit debounce and the 1 s
+  reveal window are deadlines the page fires (`tick`) and repaints for.
+- Kept from upstream: providers ordered by app then `order` then
+  discovery; the reveal order (a fast provider waits for slower ones
+  above it until the window closes); three rows per provider with a
+  "Show more" detail view and its cursor paging (10 per page, capped for
+  non-conforming servers); "Partial matches" for providers that cannot
+  apply every filter, without the URLs the full matches already show;
+  type, date (presets and custom range, local midnight to 23:59:59.999
+  sent in UTC) and person filters; connected (external) services off
+  until asked; per-provider failure, "Retry", and the
+  "all sources failed" error; keyboard selection (Up/Down/Enter in the
+  search field); a file result with `dir`/`scrollto` opens its synced
+  folder (`findFileInLocalFolders`), anything else the browser; the
+  navigation app icons of the "Apps" provider.
+- Tests: `testunifiedsearchlistmodel.cpp` (22 of 23; the Qt slot
+  introspection does not apply) and `testunifiedsearchpeoplemodel.cpp`
+  (5 of 6, same) over a port of `FakeSearchResultsStorage`, with a virtual
+  clock; a kittest walk in `tests/ui.rs`; `tests/search_e2e.rs` against
+  the itest server through a running `ncsyncd` (provider discovery, a
+  synced file found by name, the Files type and date filters, nothing
+  found, a user found by the person filter).
+- Entry point: "Search" in the window's sidebar (an account picker when
+  there are several). Upstream's tray window search field has no
+  counterpart: the tray here is a native menu.
+- Differences: icons and thumbnails are computed (as upstream) but not
+  drawn; no skeleton animation (a spinner); the accessibility status is
+  shown as a line under the results.
+
 ### LATER (after v1)
 
-User status, unified search, Assistant, the file details header, Talk
+User status, Assistant, the file details header, Talk
 (chat reply, calls), the updater, the Explorer
 navigation pane, libcloudproviders, Windows policies, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.

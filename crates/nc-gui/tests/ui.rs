@@ -243,6 +243,7 @@ fn window_pages_dialogs_theme_and_language() {
     }));
 
     share_dialog(&mut h, root);
+    search_page(&mut h);
 
     // general page, dark theme
     h.get_by_label("General").click();
@@ -560,4 +561,105 @@ fn share_dialog(h: &mut Harness<'_, App>, root: &std::path::Path) {
     h.get_by_label("Close").click();
     h.run();
     assert!(h.state().dialog.is_none());
+}
+
+/// The unified search page: providers, a debounced search, a provider's
+/// detail view with its next page, and a type filter.
+fn search_page(h: &mut Harness<'_, App>) {
+    use serde_json::json;
+    std::mem::take(&mut h.state_mut().sent);
+    h.state_mut().open_search();
+    h.run();
+    let ocs_paths = |h: &mut Harness<'_, App>| -> Vec<String> {
+        std::mem::take(&mut h.state_mut().sent)
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Ocs { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(ocs_paths(h), ["ocs/v2.php/search/providers"]);
+    let generation = h.state().search.as_ref().unwrap().generation;
+    let filters = json!({"term": {}, "since": {}, "until": {}, "person": {}});
+    h.state_mut().answer_for_test(
+        Call::Search(generation, 1),
+        json!({"ok": true, "data": {"ocs": {"data": [
+            {"id": "files", "name": "Files", "order": 5, "filters": filters},
+            {"id": "talk-message", "name": "Messages", "order": -2, "filters": filters},
+        ]}}}),
+    );
+    h.run();
+    h.get_by_label("Start typing to search the server.");
+    h.get_by_label("Search terms").click();
+    h.run();
+    h.get_by_label("Search terms").type_text("notes");
+    h.run_steps(3);
+    // The 300 ms edit debounce.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    h.run_steps(3);
+    let searches = ocs_paths(h);
+    assert_eq!(
+        searches,
+        [
+            "ocs/v2.php/search/providers/talk-message/search?term=notes&limit=10",
+            "ocs/v2.php/search/providers/files/search?term=notes&limit=10",
+        ]
+    );
+    let entry = |i: usize| {
+        json!({"title": format!("notes-{i}.md"), "subline": "/Documents",
+            "resourceUrl": format!("/index.php/f/{i}"), "icon": "icon-folder"})
+    };
+    let files: Vec<_> = (0..4).map(entry).collect();
+    h.state_mut().answer_for_test(
+        Call::Search(generation, 3),
+        json!({"ok": true, "data": {"ocs": {"data": {
+            "name": "Files", "isPaginated": true, "cursor": 4, "entries": files}}}}),
+    );
+    h.state_mut().answer_for_test(
+        Call::Search(generation, 2),
+        json!({"ok": true, "data": {"ocs": {"data": {
+            "name": "Messages", "isPaginated": false, "cursor": null, "entries": []}}}}),
+    );
+    h.run_steps(3);
+    h.get_by_label("Files");
+    h.get_by_label("notes-0.md");
+    assert!(
+        h.query_by_label("notes-3.md").is_none(),
+        "three rows per provider"
+    );
+    h.get_by_label("3 results");
+    h.get_by_label("Show more").click();
+    h.run();
+    h.get_by_label("notes-3.md");
+    h.get_by_label("Load more results").click();
+    h.run_steps(3);
+    assert_eq!(
+        ocs_paths(h),
+        ["ocs/v2.php/search/providers/files/search?term=notes&limit=10&cursor=4"]
+    );
+    h.state_mut().answer_for_test(
+        Call::Search(generation, 4),
+        json!({"ok": true, "data": {"ocs": {"data": {
+            "name": "Files", "isPaginated": true, "cursor": null, "entries": [entry(4)]}}}}),
+    );
+    h.run();
+    h.get_by_label("notes-4.md");
+    assert!(h.query_by_label("Load more results").is_none());
+    h.get_by_label("All results").click();
+    h.run();
+    assert!(h.query_by_label("notes-3.md").is_none());
+    // A type filter starts the search again, for Files only.
+    h.get_by_label("Types").click();
+    h.run();
+    h.get_by_label("Messages").click();
+    h.run_steps(3);
+    h.get_by_label("Messages ×").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Messages ×").is_none());
+    let row = &h.state().search.as_ref().unwrap().model.results();
+    assert!(
+        row.is_empty(),
+        "the results are cleared until the new search"
+    );
 }

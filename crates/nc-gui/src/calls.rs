@@ -48,6 +48,10 @@ pub enum Call {
     Share(u64, crate::share::Tag),
     /// The share dialog's sharee search.
     Sharees(u64),
+    /// A request of the search page: (page generation, op id).
+    Search(u64, u64),
+    /// A people request of the search page's person filter.
+    SearchPeople(u64, u64),
     /// Anything else: only an error is shown.
     Other,
 }
