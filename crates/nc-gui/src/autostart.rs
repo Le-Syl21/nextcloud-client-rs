@@ -31,10 +31,21 @@ pub struct Autostart {
     exe: PathBuf,
 }
 
+/// The AppImage this program runs from (`$APPIMAGE`, when that file
+/// exists).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn appimage_path(var: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var.map(PathBuf::from).filter(|p| p.is_file())
+}
+
 impl Autostart {
     /// The standard places, for the running program.
     pub fn native() -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(APP_NAME));
+        // `setLaunchOnStartup`: inside an AppImage the entry starts the
+        // AppImage, not the program of its temporary mount
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let exe = appimage_path(std::env::var_os("APPIMAGE")).unwrap_or(exe);
         #[cfg(target_os = "macos")]
         let (user_dir, system_dir) = (
             dirs::home_dir().map(|h| h.join("Library/LaunchAgents")),
@@ -239,6 +250,17 @@ mod tests {
         assert!(!a.system_enabled());
         std::fs::write(system.join(Autostart::file_name()), "").unwrap();
         assert!(a.system_enabled());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_appimage_starts_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("nc-client.AppImage");
+        assert_eq!(appimage_path(Some(image.clone().into())), None);
+        std::fs::write(&image, "").unwrap();
+        assert_eq!(appimage_path(Some(image.clone().into())), Some(image));
+        assert_eq!(appimage_path(None), None);
     }
 
     #[test]

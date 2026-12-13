@@ -6,7 +6,11 @@
 //!   `<dir>/<size>.png` for each size (the macOS iconset);
 //! - `cargo run -p nc-gui --example app_icon -- --ico <file> <size>...` writes
 //!   one Windows `.ico` holding every size as PNG (Vista and later), the
-//!   resource embedded in `nc-client.exe` (`contrib/windows/nc-client.ico`).
+//!   resource embedded in `nc-client.exe` (`contrib/windows/nc-client.ico`);
+//! - `cargo run -p nc-gui --example app_icon -- --wizard <file>` writes the
+//!   installer's wizard picture (`MUI_WELCOMEFINISHPAGE_BITMAP`, 164 × 314,
+//!   24-bit BMP): the icon in white on the sync blue
+//!   (`contrib/windows/wizard.bmp`).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -50,10 +54,72 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
     out
 }
 
+/// The wizard picture: a vertical gradient of the sync blue, the icon in
+/// white in its upper part, as a bottom-up 24-bit BMP.
+fn wizard_bmp() -> Vec<u8> {
+    const W: usize = 164;
+    const H: usize = 314;
+    const ICON: usize = 112;
+    let top = nc_gui::icons::state_color(nc_daemon::tray_status::StateIcon::Sync).map(f32::from);
+    let bottom = top.map(|c| c * 0.55);
+    let icon = nc_gui::icons::render(
+        nc_daemon::tray_status::StateIcon::Sync,
+        nc_gui::icons::Flavour::White,
+        ICON as u32,
+    );
+    let (ix, iy) = ((W - ICON) / 2, 64);
+    let mut rows = vec![[0u8; 3]; W * H];
+    for y in 0..H {
+        let t = y as f32 / (H - 1) as f32;
+        let bg: [f32; 3] = std::array::from_fn(|i| top[i] + (bottom[i] - top[i]) * t);
+        for x in 0..W {
+            let mut c = bg;
+            if (ix..ix + ICON).contains(&x) && (iy..iy + ICON).contains(&y) {
+                let p = 4 * ((y - iy) * ICON + (x - ix));
+                let a = f32::from(icon.pixels[p + 3]) / 255.0;
+                for (i, v) in c.iter_mut().enumerate() {
+                    *v = *v * (1.0 - a) + f32::from(icon.pixels[p + i]) * a;
+                }
+            }
+            rows[y * W + x] = c.map(|v| v.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    // 164 × 3 = 492 bytes a row, already a multiple of 4: no padding
+    let data_len = W * H * 3;
+    let mut out = Vec::with_capacity(54 + data_len);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&u32::try_from(54 + data_len).expect("size").to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // reserved
+    out.extend_from_slice(&54u32.to_le_bytes()); // pixel data offset
+    out.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
+    out.extend_from_slice(&(W as i32).to_le_bytes());
+    out.extend_from_slice(&(H as i32).to_le_bytes()); // positive: bottom-up
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&24u16.to_le_bytes()); // bits per pixel
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&u32::try_from(data_len).expect("size").to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes()); // 72 dpi
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // palette
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for y in (0..H).rev() {
+        for [r, g, b] in &rows[y * W..(y + 1) * W] {
+            out.extend_from_slice(&[*b, *g, *r]);
+        }
+    }
+    out
+}
+
 fn main() {
-    const USAGE: &str = "usage: app_icon <dir> <size>... | app_icon --ico <file> <size>...";
+    const USAGE: &str = "usage: app_icon <dir> <size>... | app_icon --ico <file> <size>... | app_icon --wizard <file>";
     let mut args = std::env::args().skip(1);
     let first = args.next().expect(USAGE);
+    if first == "--wizard" {
+        let target = PathBuf::from(args.next().expect(USAGE));
+        std::fs::write(&target, wizard_bmp()).expect("bmp file");
+        println!("{}", target.display());
+        return;
+    }
     let ico_mode = first == "--ico";
     let target = PathBuf::from(if ico_mode {
         args.next().expect(USAGE)

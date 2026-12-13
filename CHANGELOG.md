@@ -21,6 +21,9 @@ official Nextcloud desktop client v34.0.5.
   (`forbidden_filename_*` capabilities), checks that the server lets you rename the file,
   renames it on the server when the server has it (else locally) and refuses a name already
   taken there; "Use invalid name" keeps a name with spaces around it (except on Windows).
+- Packages: a macOS disk image (signed and notarized at a release), an AppImage of
+  `nc-client` for Linux x86_64 and aarch64 (its autostart entry starts the AppImage), and
+  the Windows installer opens on a welcome page with its own picture.
 
 ## 0.1.0-beta.6 (2026-12-13)
 

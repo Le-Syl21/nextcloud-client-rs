@@ -64,9 +64,15 @@ How close it is:
 
 | system | archive |
 |---|---|
-| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later) | `nextcloud-client-rs-linux-*.tar.gz` |
+| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later): AppImage of the desktop client, or archive with the daemon and the systemd units | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 and 11, x86_64 (signed): installer, or portable archive | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
-| macOS 11 or later, Apple silicon or Intel (signed and notarized) | `nextcloud-client-rs-macos-*.tar.gz` |
+| macOS 11 or later, Apple silicon or Intel (signed and notarized): disk image, or archive with the command line tools | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
+
+The AppImages and the disk images come with the releases after 0.1.0-beta.6.
+
+The AppImage is the desktop client alone, like the official client's: make it executable
+(`chmod +x`) and start it; its autostart entry starts the AppImage itself. For `ncsync`,
+`ncsyncd` and the systemd units, take the archive.
 
 On Linux, check them and install the programs where the systemd units expect them:
 
@@ -86,8 +92,9 @@ The units in `systemd/` start `/usr/bin/ncsyncd`; if you put it elsewhere
 On Windows, run the installer: no administrator rights are needed, it installs for the
 current user in `%LOCALAPPDATA%\Programs\nc-client` with a Start-menu shortcut, and
 "Installed apps" uninstalls it (your configuration and synced files are kept). Or unzip
-the portable archive anywhere and start `nc-client.exe`. On macOS, unpack the
-archive and move `nc-client.app` to `Applications`; `ncsync` and `ncsyncd` are next to it.
+the portable archive anywhere and start `nc-client.exe`. On macOS, open the disk image
+and drag `nc-client.app` to `Applications`; or unpack the archive and move
+`nc-client.app` to `Applications`, `ncsync` and `ncsyncd` are next to it.
 
 **From source** (Rust 1.89 or later; SQLite is built in, no system library is needed):
 
@@ -605,9 +612,15 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 
 | système | archive |
 |---|---|
-| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) | `nextcloud-client-rs-linux-*.tar.gz` |
+| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) : AppImage du client de bureau, ou archive avec le service et les unités systemd | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 et 11, x86_64 (signé) : installateur, ou archive portable | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
-| macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) | `nextcloud-client-rs-macos-*.tar.gz` |
+| macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) : image disque, ou archive avec les outils en ligne de commande | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
+
+Les AppImage et les images disque accompagnent les versions publiées après 0.1.0-beta.6.
+
+L'AppImage contient le seul client de bureau, comme celle du client officiel : rendez-la
+exécutable (`chmod +x`) et lancez-la ; son entrée de démarrage automatique lance l'AppImage
+elle-même. Pour `ncsync`, `ncsyncd` et les unités systemd, prenez l'archive.
 
 Sous Linux, vérifiez-les puis installez les programmes là où les unités systemd les
 attendent :
@@ -629,9 +642,9 @@ Sous Windows, lancez l'installateur : il ne demande pas de droits d'administrate
 installe pour l'utilisateur courant dans `%LOCALAPPDATA%\Programs\nc-client` avec un
 raccourci dans le menu Démarrer, et « Applications installées » le désinstalle (votre
 configuration et vos fichiers synchronisés sont gardés). Ou décompressez l'archive portable
-où vous voulez et lancez `nc-client.exe`. Sous macOS,
-décompressez l'archive et déplacez `nc-client.app` dans `Applications` ; `ncsync` et
-`ncsyncd` sont à côté.
+où vous voulez et lancez `nc-client.exe`. Sous macOS, ouvrez l'image disque et faites
+glisser `nc-client.app` dans `Applications` ; ou décompressez l'archive et déplacez
+`nc-client.app` dans `Applications`, `ncsync` et `ncsyncd` sont à côté.
 
 **Depuis les sources** (Rust 1.89 ou plus récent ; SQLite est intégré, aucune bibliothèque
 système n'est nécessaire) :

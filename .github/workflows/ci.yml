@@ -143,6 +143,12 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           tar tzvf "$name.tar.gz"
 
+      # The disk image: nc-client.app and a link to /Applications to drag it
+      # to. Unsigned here; sign-apple makes it again around the signed app.
+      - name: Disk image (macOS)
+        if: runner.os == 'macOS'
+        run: contrib/macos/make-dmg.sh "nextcloud-client-rs-${{ matrix.label }}/nc-client.app" "nextcloud-client-rs-${{ matrix.label }}.dmg"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -150,6 +156,7 @@ jobs:
           path: |
             nextcloud-client-rs-${{ matrix.label }}.zip
             nextcloud-client-rs-${{ matrix.label }}.tar.gz
+            nextcloud-client-rs-${{ matrix.label }}.dmg
           if-no-files-found: error
 
   # Linux packages. Built on Ubuntu 24.04, so that
@@ -226,11 +233,21 @@ jobs:
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
           tar tzvf "$name.tar.gz"
 
+      # The AppImage of nc-client (gui-plan D7), like the official client's.
+      - name: AppImage
+        run: |
+          name=nextcloud-client-rs-${{ matrix.label }}
+          contrib/linux/build-appimage.sh target/release/nc-client icons/256.png "$name.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 "./$name.AppImage" --version
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: nextcloud-client-rs-${{ matrix.label }}
-          path: nextcloud-client-rs-${{ matrix.label }}.tar.gz
+          path: |
+            nextcloud-client-rs-${{ matrix.label }}.tar.gz
+            nextcloud-client-rs-${{ matrix.label }}.AppImage
+          if-no-files-found: error
 
   # Developer ID signature and notarization of the macOS archives. Gated by
   # the `signing` environment (owner approval): a signature engages the
@@ -241,6 +258,8 @@ jobs:
     runs-on: macos-latest
     environment: signing
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download the macOS archives
         uses: actions/download-artifact@v8
         with:
@@ -306,6 +325,13 @@ jobs:
             notarize "$RUNNER_TEMP/$label.zip" || exit 1
             xcrun stapler staple "$work/$name/nc-client.app"
             tar czf "$name.tar.gz" -C "$work" "$name"
+            # the disk image around the signed, stapled app, signed,
+            # notarized and stapled itself
+            contrib/macos/make-dmg.sh "$work/$name/nc-client.app" "$name.dmg"
+            codesign --force --timestamp --sign "$identity" "$name.dmg"
+            notarize "$name.dmg" || exit 1
+            xcrun stapler staple "$name.dmg"
+            xcrun stapler validate "$name.dmg"
             echo "::endgroup::"
           done
 
@@ -313,14 +339,18 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: nextcloud-client-rs-macos-aarch64
-          path: nextcloud-client-rs-macos-aarch64.tar.gz
+          path: |
+            nextcloud-client-rs-macos-aarch64.tar.gz
+            nextcloud-client-rs-macos-aarch64.dmg
           overwrite: true
 
       - name: Re-upload the signed x86_64 archive
         uses: actions/upload-artifact@v7
         with:
           name: nextcloud-client-rs-macos-x86_64
-          path: nextcloud-client-rs-macos-x86_64.tar.gz
+          path: |
+            nextcloud-client-rs-macos-x86_64.tar.gz
+            nextcloud-client-rs-macos-x86_64.dmg
           overwrite: true
 
   # Authenticode signature of the Windows executables with ssign (Certum
@@ -412,7 +442,7 @@ jobs:
           sha256sum nextcloud-client-rs-* > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
-          [ "$(wc -l < SHA256SUMS)" -eq 6 ] || { echo "::error::expected 5 archives and the Windows installer"; exit 1; }
+          [ "$(wc -l < SHA256SUMS)" -eq 10 ] || { echo "::error::expected 5 archives, the Windows installer, 2 disk images and 2 AppImages"; exit 1; }
 
       - name: Upload the checksums
         uses: actions/upload-artifact@v7
@@ -462,10 +492,14 @@ jobs:
           |---|---|
           | Windows x86_64 installer (signed, no administrator rights needed) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
           | Windows x86_64 (signed, portable) | \`nextcloud-client-rs-windows-x86_64.zip\` |
-          | macOS Apple silicon (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.tar.gz\` |
-          | macOS Intel (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.tar.gz\` |
-          | Linux x86_64 (glibc 2.39 or later) | \`nextcloud-client-rs-linux-x86_64.tar.gz\` |
-          | Linux aarch64 (glibc 2.39 or later) | \`nextcloud-client-rs-linux-aarch64.tar.gz\` |
+          | macOS Apple silicon disk image (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.dmg\` |
+          | macOS Intel disk image (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.dmg\` |
+          | macOS Apple silicon (signed, notarized, with the command line tools) | \`nextcloud-client-rs-macos-aarch64.tar.gz\` |
+          | macOS Intel (signed, notarized, with the command line tools) | \`nextcloud-client-rs-macos-x86_64.tar.gz\` |
+          | Linux x86_64 AppImage (glibc 2.39 or later) | \`nextcloud-client-rs-linux-x86_64.AppImage\` |
+          | Linux aarch64 AppImage (glibc 2.39 or later) | \`nextcloud-client-rs-linux-aarch64.AppImage\` |
+          | Linux x86_64 (glibc 2.39 or later, with the daemon and systemd units) | \`nextcloud-client-rs-linux-x86_64.tar.gz\` |
+          | Linux aarch64 (glibc 2.39 or later, with the daemon and systemd units) | \`nextcloud-client-rs-linux-aarch64.tar.gz\` |
 
           **Verify:**
 
@@ -474,7 +508,7 @@ jobs:
           gh attestation verify nextcloud-client-rs-linux-x86_64.tar.gz -R ${GITHUB_REPOSITORY}
           \`\`\`
 
-          Install, usage and **limitations** (no end-to-end encryption, no virtual files, beta): see the README.
+          Install, usage and **limitations** (no end-to-end encryption, beta): see the README.
           Not affiliated with Nextcloud GmbH; please report problems here, not to Nextcloud.
           EOF
           prerelease=""

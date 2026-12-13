@@ -1547,8 +1547,7 @@ dismisses it and checks it is gone on the server.
 - Windows signed `.zip`, then an installer that creates the Start-menu
   shortcut with the AppUserModelID.
 - macOS signed and notarized `.app` / `.dmg`.
-- Linux tarball with `.desktop` and icon (AppImage or Flatpak: decision
-  D7).
+- Linux tarball with `.desktop` and icon, and an AppImage (decision D7).
 - README and CHANGELOG.
 
 Release order: as for our other trees, only after the engine milestones
@@ -1633,8 +1632,21 @@ its cleanup. `nc-client.exe` carries its icon and version information
 (winresource, `contrib/windows/nc-client.ico` written by the `app_icon`
 example).
 
-**Left:** a `.dmg`; AppImage or Flatpak (D7); virtual files (LATER); the
-installer's wizard picture is NSIS's default.
+**Packages (2026-12-13):**
+
+- macOS: `nextcloud-client-rs-macos-*.dmg` (`contrib/macos/make-dmg.sh`:
+  the app and a link to `/Applications`). The `portable` job makes it
+  unsigned; `sign-apple` makes it again around the signed and stapled
+  app, then signs, notarizes and staples the disk image.
+- Linux: an AppImage of `nc-client` (`contrib/linux/build-appimage.sh`,
+  appimagetool 1.9.1 and runtime 20251108 pinned by SHA-256), D7 below;
+  the autostart entry starts `$APPIMAGE`, as `setLaunchOnStartup`.
+- Windows: the installer opens on a welcome page and ends on the finish
+  page with the wizard picture (`contrib/windows/wizard.bmp`, written by
+  `app_icon --wizard`). Walked in the VM: the welcome page shows it.
+- Not walked here: the AppImage (running a downloaded appimagetool on
+  this machine was refused) and the disk image (no Mac); the manual CI
+  run builds both.
 
 ### LATER (after v1)
 
@@ -1715,7 +1727,7 @@ Taken by Sylvain on 2026-11-02.
 | D4 | macOS testing | **No Mac will be bought or rented** (revised 2026-11-03). macOS ships as **experimental**: built, signed and unit/integration-tested in CI on GitHub's macOS runners, which is the validation level. Not validated by hand on a real Mac, and said so in the README and docs: the GUI window, the menu-bar tray, the Keychain access prompt and the takeover from the sandboxed official app. No work item depends on a real Mac. |
 | D5 | Windows tray right-click | One menu on both clicks. |
 | D6 | Translations | Seed from upstream's `client_*.ts` (GPL, attribution) for the strings kept word for word. |
-| D7 | Installers | **Binaries first** (archives with the binary, plus the `.desktop` file on Linux); installers later. Without an installer, Windows toasts carry a generic origin until the AppUserModelID is registered by one. |
+| D7 | Installers | **Binaries first** (archives with the binary, plus the `.desktop` file on Linux); installers later. Without an installer, Windows toasts carry a generic origin until the AppUserModelID is registered by one. 2026-12-13, Linux: **AppImage**, not Flatpak: it is what the official client ships; a sync client must reach any folder the user picks and start at login, which a Flatpak sandbox would have to be opened up for (`--filesystem=host`, autostart portal); and the engine runs inside `nc-client`, so one binary is enough. |
 | D8 | macOS notifications | Deprecated `NSUserNotification` path for v1. |
 | D9 | MSRV | Bump to 1.89 for `File::try_lock`. |
 | D10 | Sign-out from a GUI attached to ncsyncd | Signing out forgets the stored app password (upstream's invalidateToken), so a headless daemon could only come back through a Login Flow. **When the GUI drives a remote ncsyncd, its "Sign out" action is replaced by "Pause"**; signing out stays available behind an explicit confirmation that says the daemon will need a new login. The in-process GUI keeps upstream's sign-out. |

@@ -40,12 +40,17 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-2.0-or-later"
 
 !include "MUI2.nsh"
 
-; makensis runs from this folder: the icon is found next to the script.
+; makensis runs from this folder: the icon and the wizard picture
+; (written by `cargo run -p nc-gui --example app_icon -- --wizard
+; wizard.bmp`) are found next to the script.
 !define MUI_ICON "nc-client.ico"
 !define MUI_UNICON "nc-client.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "wizard.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "wizard.bmp"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\nc-client.exe"
 
+!insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
