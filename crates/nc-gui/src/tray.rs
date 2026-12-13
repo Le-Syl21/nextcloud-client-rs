@@ -39,6 +39,13 @@ pub enum Action {
     Activity,
     /// An app, a notification or an activity of the server, in the browser.
     OpenLink(String),
+    /// A file of a folder, in the file manager (GNOME Files'
+    /// "Recently changed" menu).
+    ShowFile(String),
+    /// Signs an account out (GNOME Files' "Log out").
+    LogOut(String),
+    /// Pauses or resumes one folder (GNOME Files' "Pause synchronization").
+    SetFolderPaused(String, bool),
 }
 
 impl Action {
@@ -54,6 +61,9 @@ impl Action {
             Action::OpenFirstFolder => "first-folder".to_owned(),
             Action::Activity => "activity".to_owned(),
             Action::OpenLink(url) => format!("link:{url}"),
+            Action::ShowFile(path) => format!("show:{path}"),
+            Action::LogOut(account) => format!("logout:{account}"),
+            Action::SetFolderPaused(alias, paused) => format!("pause:{paused}:{alias}"),
         }
     }
 
@@ -68,6 +78,12 @@ impl Action {
             "first-folder" => Action::OpenFirstFolder,
             "activity" => Action::Activity,
             _ if id.starts_with("link:") => Action::OpenLink(id["link:".len()..].to_owned()),
+            _ if id.starts_with("show:") => Action::ShowFile(id["show:".len()..].to_owned()),
+            _ if id.starts_with("logout:") => Action::LogOut(id["logout:".len()..].to_owned()),
+            _ if id.starts_with("pause:") => {
+                let (paused, alias) = id["pause:".len()..].split_once(':')?;
+                Action::SetFolderPaused(alias.to_owned(), paused == "true")
+            }
             _ => Action::OpenFolder(id.strip_prefix("folder:")?.to_owned()),
         })
     }

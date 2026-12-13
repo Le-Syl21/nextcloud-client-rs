@@ -16,6 +16,7 @@ inspection = ["eframe/inspection"]
 nc-daemon.workspace = true
 nc-journal.workspace = true
 nc-platform.workspace = true
+nc-sync.workspace = true
 eframe.workspace = true
 egui.workspace = true
 tray-icon.workspace = true

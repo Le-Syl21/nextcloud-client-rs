@@ -11,6 +11,7 @@ pub mod activity;
 pub mod app;
 pub mod autostart;
 pub mod calls;
+pub mod cloud_providers;
 pub mod conflict;
 pub mod engine;
 pub mod folder_wizard;

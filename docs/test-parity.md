@@ -1298,3 +1298,11 @@ signals): the values are checked instead.
 | — | clsids_as_quuid_reads_them, entries_to_remove_keeps_the_current_folders_and_others_entries, entry_values_follow_upstream_steps | ours (`NavigationPaneHelper::updateCloudStorageRegistry` has no upstream test) |
 | — | `nc-daemon` tests/rust_only_navigation_pane.rs | ours (the CLSIDs of `FolderMan`) |
 | — | `nc-platform` tests/navigation_pane_windows.rs | ours (the real registry, Windows only) |
+
+## src/gui/cloudproviders (v35.0.5, no upstream test) → `crates/nc-gui/src/cloud_providers/tests.rs`, `crates/nc-gui/tests/cloud_providers_dbus.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| — | result_strings_as_upstream, progress_messages, views_number_folders_and_follow_their_state, recently_changed_files, actions_ask_the_application | ours (`Progress::asResultString`, `slotUpdateProgress`, `slotFolderListChanged`, `getMenuModel`, the action callbacks) |
+| — | rust_only_cloud_providers_export | ours (the D-Bus protocol on a private bus) |
+| — | rust_only_cloud_providers_hold | ours (manual check with libcloudproviders, `NCRS_CLOUDPROVIDERS_HOLD`) |

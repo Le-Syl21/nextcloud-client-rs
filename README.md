@@ -430,6 +430,9 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
+- **GNOME Files.** The sync folders appear in the sidebar with their status and a menu
+  (libcloudproviders) once `share/cloud-providers/io.github.le_syl21.nc_client.ini` from the
+  archive is copied to `/usr/share/cloud-providers/` (not possible from the AppImage).
 - **Explorer navigation pane.** On Windows, each sync folder has its entry in Explorer's
   navigation pane, as with the official client (an option of the Advanced settings).
 - **Virtual files.** On Windows, the Explorer integration (`wincfapi`, Cloud Files API):
@@ -1007,6 +1010,10 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossiers (FSEvents) n'est exercé que par la CI.
 - **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
   le client officiel quand le chiffrement de bout en bout n'est pas configuré.
+- **GNOME Fichiers.** Les dossiers synchronisés apparaissent dans le panneau latéral avec
+  leur état et un menu (libcloudproviders) une fois
+  `share/cloud-providers/io.github.le_syl21.nc_client.ini` de l'archive copié dans
+  `/usr/share/cloud-providers/` (impossible depuis l'AppImage).
 - **Volet de navigation de l'Explorateur.** Sous Windows, chaque dossier synchronisé a son
   entrée dans le volet de navigation, comme avec le client officiel (une option des
   réglages avancés).

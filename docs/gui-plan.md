@@ -227,7 +227,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 22 | Governance labels | `GovernanceLabelsDialog.qml`, `governance/*` | LATER / N/A |
 | 23 | Updater dialogs | `updater/ocupdater.cpp` (Sparkle on macOS) | LATER |
 | 24 | Remote wipe (no screen) | `remotewipe.cpp` | MUST (already ported in `nc-daemon/src/remote_wipe.rs`) |
-| 25 | libcloudproviders export (GNOME Files) | `src/gui/cloudproviders/*` | LATER |
+| 25 | libcloudproviders export (GNOME Files) | `src/gui/cloudproviders/*` | Done 2026-12-13 (§10 "libcloudproviders") |
 | — | VFS dialogs, E2EE (mnemonic, encryption token), `PasswordInputDialog`, `AuthenticationDialog` (no caller) | `vfsdownloaderrordialog.*`, `mnemonicdialog.ui`, `tray/EncryptionTokenDiscoveryDialog.qml` | N/A |
 
 ### 3.2 Tray menu and context menu (MUST)
@@ -1860,10 +1860,47 @@ in `config_file.rs` and against the real registry in
 `nc-platform/tests/policies_windows.rs` (Windows 11 VM, user and machine
 policies).
 
+### libcloudproviders (2026-12-13)
+
+`cloudprovidermanager.cpp` and `cloudproviderwrapper.cpp` (v35.0.5),
+without libcloudproviders (zbus speaks its protocol):
+
+- `nc_gui::cloud_providers` has no D-Bus: the view of each folder (name
+  `shortGuiLocalPath`, path, status idle/syncing/error and its details
+  "account state - text" with the progress line, the `pause` state), the
+  "Recently changed" files from the completed items (6 at most; upstream
+  lets the gone files pile up), the menu (5 sections, the recent files
+  submenu) and what each action asks of the application.
+- `cloud_providers::dbus::Exporter` (Linux and BSD) owns the bus name
+  `io.github.le_syl21.nc_client` (not the official client's
+  `com.nextcloudgmbh.Nextcloud`, so both can run) and exports an object
+  manager at `/io/github/le_syl21/nc_client`, the provider at
+  `…/Provider` and each folder at `…/Folder<n>` (upstream: `Folder/<n>`;
+  zbus would list an empty `Folder` node) with the `Account` interface,
+  `org.gtk.Menus` and `org.gtk.Actions` written by hand, and their change
+  signals. The GUI starts it with the tray and updates it with the tray.
+- Files finds it through `share/cloud-providers/io.github.le_syl21.nc_client.ini`
+  in the Linux archives: libcloudproviders reads only the system data
+  directories (`$XDG_DATA_DIRS`), so the file must be copied to
+  `/usr/share/cloud-providers/` (or `/usr/local/share/…`); the AppImage
+  cannot do it.
+- New tray actions for the menu: show a file (its folder opens), log out
+  without confirmation (`signOutByUi`), pause or resume one folder.
+- Tests: the views, menu and actions (`cloud_providers/tests.rs`); the
+  export on a private `dbus-daemon` read as GDBusMenuModel and
+  GDBusActionGroup read it, activations and change signals included
+  (`tests/cloud_providers_dbus.rs`); and a bench check with
+  libcloudproviders itself (Ubuntu 24.04 container,
+  `gir1.2-cloudproviders-0.3`, the key file installed): the collector
+  lists provider "nc-client" and the folder with its status and icon,
+  the menu comes out whole, `openwebsite` and `showfile` reach the
+  application, and pausing changes the status and the `pause` state.
+  GNOME Files itself was not run.
+
 ### LATER (after v1)
 
 Assistant, Talk
-(chat reply, calls), the updater, libcloudproviders, legacy import, file
+(chat reply, calls), the updater, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

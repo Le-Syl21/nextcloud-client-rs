@@ -3033,6 +3033,7 @@ dependencies = [
  "nc-daemon",
  "nc-journal",
  "nc-platform",
+ "nc-sync",
  "notify-rust",
  "opener",
  "percent-encoding",

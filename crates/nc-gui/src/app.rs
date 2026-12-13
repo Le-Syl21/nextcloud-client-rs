@@ -135,6 +135,10 @@ pub struct App {
     waker: Waker,
     pub model: Model,
     tray: Option<Tray>,
+    /// The folders as GNOME Files sees them (libcloudproviders).
+    cloud: crate::cloud_providers::CloudProviders,
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    cloud_export: Option<crate::cloud_providers::dbus::Exporter>,
     /// Whether to try the tray (off in tests).
     want_tray: bool,
     pub page: Page,
@@ -253,6 +257,9 @@ impl App {
             model,
             tray: None,
             want_tray: false,
+            cloud: Default::default(),
+            #[cfg(all(unix, not(target_vendor = "apple")))]
+            cloud_export: None,
             page: Page::Status,
             prefs,
             autostart: Autostart::native(),
@@ -303,6 +310,19 @@ impl App {
             }) {
                 Ok(t) => self.tray = Some(t),
                 Err(e) => log::warn!(target: "nextcloud.gui", "no tray icon: {e}"),
+            }
+        }
+        // CloudProviderManager: owned by the GUI, as the tray.
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        if self.want_tray {
+            let tx = self.actions_tx.clone();
+            let waker = self.waker.clone();
+            match crate::cloud_providers::dbus::Exporter::new(move |a| {
+                let _ = tx.send(a);
+                waker.wake();
+            }) {
+                Ok(e) => self.cloud_export = Some(e),
+                Err(e) => log::info!(target: "nextcloud.gui", "no cloud providers export: {e}"),
             }
         }
         if self.tray.is_none() && !self.visible {
@@ -433,6 +453,22 @@ impl App {
                 self.show_window(ctx);
             }
             Action::OpenLink(url) => Self::open_url(&url),
+            Action::ShowFile(path) => {
+                // showInFileManager: the file's folder.
+                if let Some(dir) = Path::new(&path).parent() {
+                    Self::open_path(&dir.to_string_lossy());
+                }
+            }
+            // signOutByUi: no confirmation from the file manager's menu.
+            Action::LogOut(account) => self.request(Request::SignOut { account }),
+            Action::SetFolderPaused(alias, paused) => {
+                let folder = Some(alias);
+                if paused {
+                    self.request(Request::Pause { folder });
+                } else {
+                    self.request(Request::Resume { folder });
+                }
+            }
         }
     }
 
@@ -440,6 +476,18 @@ impl App {
     /// rest).
     fn on_event(&mut self, ctx: &egui::Context, e: &UiEvent) {
         self.activity_event(e);
+        if let UiEvent::ItemCompleted { folder, item } = e
+            && let Some(f) = self
+                .model
+                .snapshot
+                .folders
+                .iter()
+                .find(|f| &f.alias == folder)
+        {
+            let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
+            self.cloud
+                .item_completed(folder, &f.local_path, item, &time);
+        }
         let home = PathBuf::from(&self.home);
         match e {
             UiEvent::LoginFinished {
@@ -862,6 +910,10 @@ impl App {
         let state = self.model.tray_state(TooltipStyle::native(), &self.home);
         if let Some(tray) = &mut self.tray {
             tray.update(state, &self.model, &self.activities);
+        }
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        if let Some(export) = &mut self.cloud_export {
+            export.update(&self.cloud.views(&self.model, &self.home));
         }
     }
 
