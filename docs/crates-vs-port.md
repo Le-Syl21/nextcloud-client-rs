@@ -116,6 +116,23 @@ All versions are the latest on crates.io on 2026-10-07 (`cargo add`).
 | SyncRootManager registry keys (`QSettings` on `HKEY_LOCAL_MACHINE`) | **windows-registry** | 0.101.0 | Same key names, values and `UserSyncRoots\<SID>` entry. |
 | `csync_vio_local_win.cpp` readdir (`FindFirstFile`) | ported (`nc-platform/src/windows.rs` `find_directory`, `nc-sync/src/filesystem/windows.rs`) | — | Needed so `statTypeVirtualFile` sees the attributes and reparse tag of the find data. |
 
+## End-to-end encryption (in the tree, docs/e2ee-plan.md)
+
+Versions checked on crates.io on 2026-12-13.
+
+| Component (upstream) | Rust | Version | Notes |
+|---|---|---|---|
+| RSA (OpenSSL `EVP_PKEY_*`: 2048-bit generation, OAEP SHA-256/MGF1-SHA-256, PKCS#1 v1.5 SHA-256 signatures) | **aws-lc-rs** | 1.20.0 | Already built for rustls on every target; constant-time. Not `rsa` 0.10.0 (a second RSA implementation; its 0.9 line had the Marvin timing advisory) nor `openssl` (a system or vendored OpenSSL on five targets). |
+| AES-GCM of strings, private key, metadata (`EVP_aes_128_gcm`/`EVP_aes_256_gcm`, 16- and 12-byte IVs) | **aes-gcm** | 0.11.1 | aws-lc-rs only takes 12-byte nonces; upstream uses 16-byte IVs for everything but the private key. |
+| Streaming AES-128-GCM of files (`fileEncryption`, `fileDecryption`, `StreamingDecryptor`) | ported (`nc-e2ee/src/gcm.rs`) on **aes** + **ghash** | 0.9.4, 0.6.0 | No streaming GCM in RustCrypto. About 120 lines, checked equal to `aes-gcm` for every length and split. |
+| PBKDF2 (`PKCS5_PBKDF2_HMAC`) | **pbkdf2** + **hmac** (sha1/sha2 already in the tree) | 0.13.0, 0.13.0 | RFC 6070 vectors in the tests. |
+| gzip of the v2 metadata (`KCompressionDevice::GZip`) | **flate2** on the zlib-rs backend | 1.1.11 | Any gzip reader reads any valid stream. |
+| X.509, CSR (`X509_REQ_*`, `QSslCertificate`) | **x509-cert** (`hazmat` for building a `Name`), **der**, **spki** | 0.3.1, 0.8.3, 0.8.1 | The CSR is verified by `openssl req -verify` in the tests. |
+| CMS (`CMS_sign`, `CMS_verify`, `CMS_SignerInfo_cert_cmp`) | **cms** (types only) + ported steps | 0.3.0-rc.2 (pinned) | The only release of `cms` on der 0.8 is a release candidate; only its ASN.1 types are used. OpenSSL verifies what we sign and we verify what OpenSSL signs (`tests/openssl_interop.rs`). |
+| `QJsonDocument::toJson` (the bytes the v2 signature covers) | ported (`nc-e2ee/src/qjson.rs`) over **serde_json** | — | Key order, escapes and number format of Qt 6's writer. |
+| Mnemonic word list (`wordlist.cpp`) | ported as data | — | Upstream draws 12 distinct words from the BIP-39 English list without BIP-39's checksum, so the `bip39` crate's generator does not apply. |
+| Wiping secrets | **zeroize** | 1.9.2 | Not upstream; no format impact. |
+
 ## Planned (later phases), from the study
 
 All of these are to be re-checked for the latest version when they are added

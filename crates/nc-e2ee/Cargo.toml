@@ -1,0 +1,36 @@
+[package]
+name = "nc-e2ee"
+description = "End-to-end encryption of nextcloud-client-rs (unofficial port of the Nextcloud desktop client's clientsideencryption and foldermetadata)"
+license = "GPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes = "0.9.4"
+aes-gcm = "0.11.1"
+aws-lc-rs = "1.20.0"
+cms = "=0.3.0-rc.2"
+der = "0.8.3"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+ghash = "0.6.0"
+hmac = "0.13.0"
+pbkdf2 = "0.13.0"
+spki = "0.8.1"
+x509-cert = { version = "0.3.1", features = ["hazmat"] }
+zeroize = "1.9.2"
+
+base64.workspace = true
+serde_json.workspace = true
+log.workspace = true
+thiserror.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

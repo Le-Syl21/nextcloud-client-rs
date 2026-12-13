@@ -4,6 +4,13 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- End-to-end encryption, first part (docs/e2ee-plan.md): the `nc-e2ee` crate with the
+  official client's cryptography (private key protected by the 12-word mnemonic, string,
+  file and metadata encryption, RSA-OAEP, certificate signing request, CMS signatures),
+  checked against the OpenSSL command line. Not used by the sync yet.
+
 ## 0.1.0-beta.7 (2026-12-13)
 
 - Fixes from a Windows desktop test pass: the `User-Agent` names the real system (it always said

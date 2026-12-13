@@ -1377,3 +1377,33 @@ signals): the values are checked instead.
 | — | rust_only_socket_api_for_the_file_manager_extensions (registered path, `VERSION`, `GET_STRINGS`, statuses, menus, window action with the internal link, pushes to watched directories, unknown command, `UNREGISTER_PATH`) | ours |
 | — | rust_only_nautilus_extension_against_the_socket_api (`contrib/linux/file-manager/syncstate.py` with `tests/data/fake_nautilus.py`) | ours |
 | — | `socket_api` unit test paths_and_lines; nc-gui `tests/ui.rs` (`ShellAction` opens the file's details) | ours |
+
+## test/testclientsideencryption.cpp → `crates/nc-e2ee/src/helper/tests.rs`
+
+E2EE (docs/e2ee-plan.md). The fixtures `e2etestsfakecert*.pem` are copied
+from upstream with their licence files into `crates/nc-e2ee/testdata`.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | init_test_case | ported (logging setup only) |
+| shouldEncryptPrivateKeys | should_encrypt_private_keys | ported |
+| shouldDecryptPrivateKeys | should_decrypt_private_keys | ported |
+| shouldDecryptPrivateKeysInOldStorageFormat | should_decrypt_private_keys_in_old_storage_format | ported |
+| shouldSymmetricEncryptStrings | should_symmetric_encrypt_strings | ported (also checks the 16-byte IV) |
+| shouldSymmetricDecryptStrings | should_symmetric_decrypt_strings | ported |
+| shouldSymmetricDecryptStringsInOldStorageFormat | should_symmetric_decrypt_strings_in_old_storage_format | ported |
+| testStreamingDecryptor (+ _data) | test_streaming_decryptor | ported (the four rows) |
+| testGzipThenEncryptDataAndBack | test_gzip_then_encrypt_data_and_back | ported |
+
+The upstream tests pass the 3-byte key "foo" where OpenSSL reads 16 or 32
+bytes (past the buffer); the port zero-pads short keys, which keeps the
+round trips the tests check.
+
+rust_only: `streaming_decryptor_any_split_and_bad_tag`, `pbkdf2_vectors`,
+`from_b64_is_lenient_like_qt`, `random_filename_is_a_uuid_v4_in_hex`,
+`mnemonic_passphrase_strips_spaces_and_lowercases`; `gcm` tests (the
+streaming GCM equals `aes-gcm` for every length and split, NIST case 2);
+`keys` tests (fixture PEMs re-encoded byte for byte, OAEP round trip, CSR,
+PKCS#1 keys); `cms` and `qjson` tests; `tests/openssl_interop.rs` (the
+OpenSSL command line verifies our CMS and CSR and decrypts our OAEP, we
+verify OpenSSL's CMS and decrypt its OAEP).

@@ -524,13 +524,18 @@ in a browser against the docker stack is listed for E7.
 
 ### E0. Plan (this document)
 
-### E1. `nc-e2ee` crypto primitives (offline)
+### E1. `nc-e2ee` crypto primitives (offline) — done
 
 `EncryptionHelper` complete (§3.1–3.3, 3.7), `E2eKeys`, word list,
 certificate/key parsing, CSR, CMS sign/verify, Qt JSON writer. Port
 `testclientsideencryption.cpp` (10). Proofs: OpenSSL CLI on the host
 (`openssl cms -verify`, `openssl req -verify`, `openssl pkeyutl` OAEP
 SHA-256) on what we produce; upstream test vectors.
+
+Done: `crates/nc-e2ee` (helper, gcm, keys, cms, qjson, wordlist); the 8
+upstream functions ported, OpenSSL interop in both directions
+(`tests/openssl_interop.rs`). The `E2eKeys` holder landed with E2
+(`metadata.rs`).
 
 ### E2. `FolderMetadata` (offline)
 
@@ -613,6 +618,11 @@ CHANGELOG, test-parity tables.
 - **D9 — Stale lock token.** Decoded before the unlock (§3.8).
 - **D10 — Keychain names identical to upstream**, so a takeover keeps E2EE
   and a handback leaves the official client set up.
+- **D12 — 1.2 `metadataKey` written readable.** Upstream 34.0.5 writes
+  `base64(base64(RSA(key)))` but reads RSA, then three base64 decodes,
+  i.e. it expects `base64(RSA(base64(base64(key))))`, which is what the
+  older clients wrote. We write the readable form; the format oracle
+  checks which of the two upstream itself reads (E2).
 - **D11 — Headless servers.** `ncsyncd` reads the mnemonic from the
   keychain or a systemd credential; it never generates keys (generation
   needs a human to write the mnemonic down).
