@@ -219,7 +219,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 14b | Legacy import / account selection | `accountmanager.cpp` l.257, `legacyaccountselectiondialog.cpp` | Done 2026-12-13 as an import from the official client through the takeover (§10 "Import from the official client") |
 | 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | Done 2026-12-13 (§10 "User status"): from the account page; no emoji picker |
 | 16 | Unified search window | `src/gui/search/*` | Done 2026-12-13 (§10 "Unified search"): a "Search" page in the window; no result thumbnails |
-| 17 | Assistant window | `AssistantWindow.qml` | LATER |
+| 17 | Assistant window | `AssistantWindow.qml` | Done 2026-12-13 as a page of the window (§10 "Assistant") |
 | 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | Done 2026-12-13 (§10 "Sharing"): the share dialog from a file activity; no file details header, no E2EE |
 | 19 | File actions window, socket API shell integration, FinderSync, File Provider | `integration/FileActionsWindow.qml`, `socketapi/*`, `shellextensionsserver.cpp`, `macOS/*` | N/A in v1 (LATER with file-manager extensions) |
 | 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | Done 2026-12-13 (§10 "Talk") |
@@ -259,7 +259,8 @@ tooltip.
   `user_status` capability (here on the account page, with "Set
   status…", §10 "User status").
 - "**Local folder**" ("Reveal in Finder" on macOS).
-- "Assistant" if the server has it (LATER), "Search" (the window's
+- "Assistant" if the server has it (here on the account page, §10
+  "Assistant"), "Search" (the window's
   "Search" page here, §10 "Unified search").
 - "**Apps**" submenu: the server's navigation apps (OCS
   `ocsnavigationappsjob`) with their icons, opened in the browser. When
@@ -2008,9 +2009,45 @@ official client's `nextcloud.cfg`, imported through our takeover:
   the wizard, running client, Check again, one folder unchecked, two
   `take-over`, the message, offered once, a refusal shown, Skip).
 
+### Assistant (2026-12-13)
+
+`src/gui/assistant/` (v35.0.5: `AssistantController`, its four models,
+`AssistantUtils`, `AssistantClient` and `OcsAssistantConnector`):
+
+- `nc_gui::assistant::Controller` has no I/O: each user action starts a
+  request generation (`beginRequest`), the requests are queued as `Op`s
+  (one running per kind, as the client's jobs) and sent as `ocs`
+  requests; the answers of an older generation are dropped. Task types
+  (chat, translations and single text → text types; chat first), tasks
+  (the Assistant's, of the selected type; statuses mapped), the chat
+  conversations and messages, the 2 s task poll (60 at most) and the 4 s
+  chat poll (30 at most, then "No response yet" and "Retry response
+  generation"), `417` as "still generating".
+- Requests: `taskprocessing/tasktypes`, `tasks?taskType=`, `schedule`
+  (JSON body where upstream posts a form; the chat type gets the system
+  prompt and the first history entry), `task/<id>` DELETE;
+  `apps/assistant/chat/sessions`, `messages`, `new_session` and
+  `new_message` (PUT), `generate`, `check_generation`, `check_session`.
+- `Capabilities::ncAssistantEnabled()` (enabled, 1.0.9 or later) in the
+  account snapshot; the account page shows "Assistant" when connected and
+  enabled, which opens the Assistant page of that account: the task type,
+  then the conversations and messages (chat) or the tasks with Retry and
+  Delete, the errors and states, and the input.
+- Tests: testassistantmodels.cpp (4) and testassistantcontroller.cpp
+  (13, the fake client being the queue of ops) plus task polling,
+  "not available" and "busy" (`assistant/tests.rs`); the capability
+  (`nc-dav`); a kittest walk of the chat workflow; and
+  `tools/itest/run-assistant.sh`: Nextcloud 34 with the assistant app and
+  no provider: the types it offers are all filtered out (sticker,
+  audio chat, context agent), a session and its message are created,
+  `generate` answers 400 (no provider: shown as the error), the session
+  is listed again with its message and its title (`assistant_e2e.rs`).
+- Not verified: a real answer from a language model (no provider on the
+  bench), the non-chat task workflow against a server.
+
 ### LATER (after v1)
 
-Assistant, file
+File
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

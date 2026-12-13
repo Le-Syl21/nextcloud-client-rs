@@ -34,6 +34,7 @@ fn snapshot(local: &str) -> Snapshot {
                 emoji: true,
                 busy: true,
             },
+            assistant: true,
         }],
         folders: vec![FolderSnapshot {
             alias: "1".into(),
@@ -276,6 +277,7 @@ fn window_pages_dialogs_theme_and_language() {
     search_page(&mut h);
     user_status(&mut h);
     talk(&mut h);
+    assistant(&mut h);
 
     // general page, dark theme
     h.get_by_label("General").click();
@@ -305,6 +307,100 @@ fn window_pages_dialogs_theme_and_language() {
     h.run();
     h.get_by_label("Pause");
     h.get_by_label("Synchroniser");
+}
+
+/// The Assistant page: the chat workflow through the account's `ocs`
+/// requests (testassistantcontroller.cpp's new-chat workflow, on screen).
+fn assistant(h: &mut Harness<'_, App>) {
+    use nc_gui::assistant::OpKind;
+    use serde_json::json;
+    let answer = |data: serde_json::Value| json!({"ok": true, "http_status": 200, "ocs_status": 200, "data": {"ocs": {"meta": {}, "data": data}}});
+    let deliver = |h: &mut Harness<'_, App>, kind: OpKind, data: serde_json::Value| {
+        let g = h.state().assistants["0"].controller.generation();
+        h.state_mut()
+            .answer_for_test(Call::Assistant("0".into(), kind, g), answer(data));
+        h.run_steps(3);
+    };
+    h.state_mut().page = Page::Account("0".into());
+    h.run_steps(3);
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Assistant").click();
+    h.run_steps(3);
+    let ocs = |method: &str, path: &str, body: Option<serde_json::Value>| Request::Ocs {
+        account: "0".into(),
+        method: method.into(),
+        path: path.into(),
+        body,
+    };
+    assert_eq!(
+        h.state().sent.last(),
+        Some(&ocs("GET", "ocs/v2.php/taskprocessing/tasktypes", None))
+    );
+    deliver(
+        h,
+        OpKind::TaskTypes,
+        json!({"types": {
+            "core:text2text:chat": {"name": "Chat with AI", "description": "A conversation"},
+            "core:text2text:summary": {"name": "Summarize", "inputShape": {"input": {"type": "Text"}},
+                "outputShape": {"output": {"type": "Text"}}},
+        }}),
+    );
+    h.get_by_label("A conversation");
+    assert!(
+        h.state()
+            .sent
+            .contains(&ocs("GET", "ocs/v2.php/apps/assistant/chat/sessions", None))
+    );
+    deliver(h, OpKind::ChatConversations, json!([]));
+    h.get_by_label("No conversations yet.");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Ask Assistant…")
+        .click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Ask Assistant…")
+        .type_text("Hello");
+    h.run_steps(3);
+    h.get_by_label("Send").click();
+    h.run_steps(3);
+    let last = h.state().sent.last().cloned().unwrap();
+    assert!(
+        matches!(&last, Request::Ocs { method, path, body: Some(b), .. }
+            if method == "PUT" && path == "ocs/v2.php/apps/assistant/chat/new_session" && b["title"] == "Hello"),
+        "{last:?}"
+    );
+    deliver(
+        h,
+        OpKind::CreateConversation,
+        json!({"session": {"id": 5, "title": "Hello", "timestamp": 1}}),
+    );
+    deliver(
+        h,
+        OpKind::CreateMessage,
+        json!({"id": 1, "sessionId": 5, "role": "human", "content": "Hello", "timestamp": 1}),
+    );
+    assert!(h.state().sent.contains(&ocs(
+        "GET",
+        "ocs/v2.php/apps/assistant/chat/generate?sessionId=5",
+        None
+    )));
+    deliver(h, OpKind::Generate, json!({"taskId": 77}));
+    h.get_by_label("Thinking…");
+    deliver(
+        h,
+        OpKind::CheckGeneration,
+        json!({"id": 2, "sessionId": 5, "role": "assistant", "content": "Hi! How can I help?", "timestamp": 2}),
+    );
+    h.get_by_label("Hi! How can I help?");
+    assert!(h.query_by_label("Thinking…").is_none());
+    // a refused request shows its status
+    h.get_by_label("New conversation").click();
+    h.run_steps(3);
+    let g = h.state().assistants["0"].controller.generation();
+    h.state_mut().answer_for_test(
+        Call::Assistant("0".into(), OpKind::ChatConversations, g),
+        json!({"ok": false, "http_status": 0, "ocs_status": 0, "data": null}),
+    );
+    h.run_steps(3);
+    h.get_by_label("Assistant request failed (0).");
 }
 
 /// Talk: the reply field of a chat notification (testtalkreply.cpp's

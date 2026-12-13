@@ -1336,3 +1336,26 @@ signals): the values are checked instead.
 | Upstream | Rust | Status |
 |---|---|---|
 | — | `takeover/tests.rs` rust_only_importable_folders, `operations.rs` rust_only_import_from_the_official_client, `tests/ui.rs` first_start_import_from_the_official_client | ours (import from the official client through the takeover) |
+
+## test/testassistantmodels.cpp, test/testassistantcontroller.cpp (v35.0.5) → `crates/nc-gui/src/assistant/tests.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| taskTypesFilterSortAndExposeMetadata | task_types_filter_sort_and_expose_metadata | ported |
+| tasksFilterFlattenAndMapStatuses | tasks_filter_flatten_and_map_statuses | ported |
+| conversationsSelectRenamePrependAndClear | conversations_select_rename_prepend | ported (no Qt model signals) |
+| messagesNormalizeRolesAndSessionKeys | messages_normalize_roles_and_session_keys | ported |
+| loadDataLoadsChatTypeAndWrappedConversations | load_data_loads_chat_type_and_wrapped_conversations | ported |
+| loadDataRejectsMalformedTaskTypes | load_data_rejects_malformed_task_types | ported |
+| wrappedMessagesUpdateConversationState | wrapped_messages_update_conversation_state | ported |
+| reloadClearsConversationMissingFromServer | reload_clears_conversation_missing_from_server | ported |
+| selectingConversationClearsPreviousError | selecting_conversation_clears_previous_error | ported |
+| wrappedResponsesCompleteNewChatWorkflow | wrapped_responses_complete_new_chat_workflow | ported (+ request bodies and the poll timer) |
+| nonChatTaskWorkflowSchedulesAndLoadsResult | non_chat_task_workflow_schedules_and_loads_result | ported (+ retry, delete) |
+| clearRejectsLateMessageReply | clear_rejects_late_message_reply | ported |
+| newerConversationRejectsSupersededReply | newer_conversation_rejects_superseded_reply | ported |
+| chatGenerationPollingStopsAtLimit | chat_generation_polling_stops_at_limit | ported (+ retry) |
+| pendingChatGenerationKeepsRequestActive | pending_chat_generation_keeps_request_active | ported |
+| unexpectedChatGenerationStatusFailsRequest | unexpected_chat_generation_status_fails_request | ported |
+| successfulGenerationRequiresAssistantMessage (3 rows) | successful_generation_requires_assistant_message | ported |
+| — | running_task_is_polled_until_done, not_enabled_and_busy; `nc-dav` nc_assistant_enabled_needs_1_0_9; `assistant_e2e.rs` | ours |

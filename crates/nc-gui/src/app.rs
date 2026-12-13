@@ -36,6 +36,7 @@ use crate::tray::{Action, Tray};
 use crate::wizard::{self, Wizard};
 
 mod activity_ui;
+mod assistant_ui;
 mod legacy_ui;
 mod search_ui;
 mod share_ui;
@@ -79,6 +80,8 @@ pub enum Page {
     Activity,
     Search,
     Account(String),
+    /// The Assistant of an account.
+    Assistant(String),
     General,
     Advanced,
     Info,
@@ -210,6 +213,8 @@ pub struct App {
     ringtones: HashMap<(String, i64), nc_platform::ringtone::Ringtone>,
     /// Play the ringtone ([`Self::new`]; not in tests).
     ring: bool,
+    /// The Assistant pages, by account.
+    pub assistants: HashMap<String, assistant_ui::AssistantPage>,
     /// The update checks (`UpdaterScheduler`, `OCUpdater`).
     pub updater: crate::updater::Updater,
     update_replies: (mpsc::Sender<UpdateReply>, mpsc::Receiver<UpdateReply>),
@@ -359,6 +364,7 @@ impl App {
             sent: Vec::new(),
             search: None,
             updater: crate::updater::Updater::new(Instant::now(), env!("CARGO_PKG_VERSION")),
+            assistants: HashMap::new(),
             talk_drafts: HashMap::new(),
             talk_sent: HashMap::new(),
             call_dialogs: Vec::new(),
@@ -838,6 +844,7 @@ impl App {
             Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
             Call::UserStatus(_) | Call::UserStatusOp(..) => self.user_status_answer(call, &v),
             Call::OfficialFolders | Call::TakeOver(_) => return self.legacy_answer(call, &v),
+            Call::Assistant(..) => return self.assistant_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -1490,6 +1497,10 @@ impl App {
             ));
         }
         self.user_status_line(ui, &account);
+        // assistantShortcutButton: connected and ncAssistantEnabled
+        if account.connected && account.assistant && ui.button(t!("assistant")).clicked() {
+            self.open_assistant(&account);
+        }
         ui.add_space(8.0);
 
         // big folders waiting for a decision
@@ -2260,6 +2271,7 @@ impl App {
                     Page::Activity => self.activity_page(ui),
                     Page::Search => self.search_page(ui),
                     Page::Account(id) => self.account_page(ui, &id),
+                    Page::Assistant(id) => self.assistant_page(ui, &id),
                     Page::General => self.general_page(ui),
                     Page::Advanced => self.advanced_page(ui),
                     Page::Info => self.info_page(ui),
@@ -2269,6 +2281,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.confirm_ui(&ctx);
         self.calls_ui(&ctx);
+        self.assistant_timers(&ctx);
     }
 
     /// Applies an engine event as if it came from the engine (tests).

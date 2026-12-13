@@ -383,6 +383,32 @@ impl Capabilities {
         to_bool(self.get("user_status", "enabled"))
     }
 
+    /// `ncAssistantEnabled()`: the Assistant app, version 1.0.9 or later
+    /// (`QVersionNumber` comparison: missing parts count as 0, a suffix
+    /// after the numbers is ignored).
+    pub fn nc_assistant_enabled(&self) -> bool {
+        if !to_bool(self.get("assistant", "enabled")) {
+            return false;
+        }
+        let version = self
+            .get("assistant", "version")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let parts: Vec<u64> = version
+            .split('.')
+            .map_while(|p| {
+                let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            })
+            .collect();
+        let at = |i: usize| parts.get(i).copied().unwrap_or(0);
+        if (at(0), at(1), at(2)) >= (1, 0, 9) {
+            return true;
+        }
+        log::info!(target: "nextcloud.sync.server.capabilities", "The NC Assistant app only provides a direct link starting at 1.0.9.");
+        false
+    }
+
     /// `userStatusSupportsEmoji()`.
     pub fn user_status_supports_emoji(&self) -> bool {
         if !self.user_status() {
@@ -566,6 +592,20 @@ impl Capabilities {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `ncAssistantEnabled()` (capabilities.cpp): enabled and 1.0.9 or
+    /// later.
+    #[test]
+    fn nc_assistant_enabled_needs_1_0_9() {
+        let caps = |v: Value| Capabilities::from_json(json!({ "assistant": v }));
+        assert!(caps(json!({"enabled": true, "version": "1.0.9"})).nc_assistant_enabled());
+        assert!(caps(json!({"enabled": true, "version": "2.1"})).nc_assistant_enabled());
+        assert!(caps(json!({"enabled": true, "version": "1.1.0-beta"})).nc_assistant_enabled());
+        assert!(!caps(json!({"enabled": true, "version": "1.0.8"})).nc_assistant_enabled());
+        assert!(!caps(json!({"enabled": false, "version": "2.0.0"})).nc_assistant_enabled());
+        assert!(!caps(json!({"enabled": true})).nc_assistant_enabled());
+        assert!(!Capabilities::from_json(json!({})).nc_assistant_enabled());
+    }
 
     #[test]
     fn derived_capability_accessors() {

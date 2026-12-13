@@ -64,6 +64,7 @@ pub(super) fn model(folders: Vec<FolderSnapshot>) -> Model {
             server_version: "34.0.0.0".to_owned(),
             forbidden_names: Default::default(),
             user_status: Default::default(),
+            assistant: false,
         }],
         folders,
     })

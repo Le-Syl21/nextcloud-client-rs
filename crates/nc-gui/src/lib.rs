@@ -9,6 +9,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 pub mod activity;
 pub mod app;
+pub mod assistant;
 pub mod autostart;
 pub mod calls;
 pub mod cloud_providers;

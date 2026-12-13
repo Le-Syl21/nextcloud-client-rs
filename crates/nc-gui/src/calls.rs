@@ -38,6 +38,8 @@ pub enum Call {
     User(String),
     /// A notification's action or dismissal: (account).
     NotificationAction(String),
+    /// An Assistant request: (account, kind, request generation).
+    Assistant(String, crate::assistant::OpKind, u64),
     /// The first-start import's `official-folders`.
     OfficialFolders,
     /// The import's `take-over` of a folder: (its official alias).

@@ -353,6 +353,7 @@ mod tests {
             server_version: "34.0.0.0".into(),
             forbidden_names: Default::default(),
             user_status: Default::default(),
+            assistant: false,
         }
     }
 

@@ -162,6 +162,9 @@ pub struct AccountSnapshot {
     /// The server's `user_status` capabilities.
     #[serde(default)]
     pub user_status: UserStatusCaps,
+    /// `Capabilities::ncAssistantEnabled()`.
+    #[serde(default)]
+    pub assistant: bool,
 }
 
 /// `Capabilities::userStatus{,SupportsEmoji,SupportsBusy}()`.
@@ -216,6 +219,7 @@ impl AccountSnapshot {
                     busy: caps.user_status_supports_busy(),
                 }
             },
+            assistant: account.capabilities().nc_assistant_enabled(),
         }
     }
 }
