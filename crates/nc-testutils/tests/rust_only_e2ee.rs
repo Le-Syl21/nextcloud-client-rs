@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // rust_only: the engine side of end-to-end encryption (docs/e2ee-plan.md,
-// phase E4). Upstream has no FakeServer test for it: the fake server here
-// serves an encrypted folder written with nc-e2ee (the format proven
-// against the official client by tools/e2ee/run-format-oracle.sh): mangled
-// names, `nc:is-encrypted`, the OCS metadata endpoint with its signature
-// header, and encrypted file bodies.
+// phases E4 and E5). Upstream has no FakeServer test for it: the fake
+// server here serves an encrypted folder written with nc-e2ee (the format
+// proven against the official client by tools/e2ee/run-format-oracle.sh):
+// mangled names, `nc:is-encrypted`, the OCS metadata endpoint with its
+// signature header, encrypted file bodies, and for the write side the
+// folder locks (token, counter) and the metadata uploads. The proof against
+// the official engine is tools/e2ee/run-engine-interop.sh.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +20,6 @@ use nc_e2ee::metadata::{
     ocs_wrap,
 };
 use nc_journal::journal::SelectiveSyncListType;
-use nc_sync::Status;
-use nc_sync::propagator::E2EE_READ_ONLY_ERROR;
 use nc_testutils::server::{get_with_data_reply, json_reply};
 use nc_testutils::{FakeFolder, FakeReply, FileInfo, FileModifier, ItemCompletedSpy};
 use serde_json::json;
@@ -279,38 +279,351 @@ fn rust_only_encrypted_folder_is_blacklisted_without_keys() {
     assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
 }
 
-/// Phase E4 only reads: a local change inside an encrypted folder fails
-/// instead of reaching the server unencrypted.
+/// The server side of the write path: folder metadata by numeric file id,
+/// locks, encrypted bodies, and what the client sent.
+#[derive(Default)]
+struct E2eeServer {
+    /// (metadata JSON, signature) by numeric folder id.
+    metadata: HashMap<String, (String, String)>,
+    /// Encrypted bodies by server path.
+    bodies: HashMap<String, Vec<u8>>,
+    /// Lock token by folder id.
+    locks: HashMap<String, String>,
+    /// Counter sent with each lock.
+    counters: Vec<(String, u64)>,
+    /// Writes under `Enc` without the token of a held lock.
+    writes_without_token: Vec<String>,
+    /// Folder ids flagged encrypted through OCS.
+    flagged: Vec<String>,
+    next_token: u32,
+}
+
+/// `(int)$id` of the server app: the leading digits, without zeros.
+fn normalized_id(id: &str) -> String {
+    let digits: String = id.chars().take_while(char::is_ascii_digit).collect();
+    digits.trim_start_matches('0').to_owned()
+}
+
+fn find_by_numeric_id(info: &FileInfo, id: &str, path: &str) -> Option<String> {
+    if normalized_id(&info.numeric_file_id()) == id {
+        return Some(path.to_owned());
+    }
+    info.children.values().find_map(|c| {
+        let p = if path.is_empty() {
+            c.name.clone()
+        } else {
+            format!("{path}/{}", c.name)
+        };
+        find_by_numeric_id(c, id, &p)
+    })
+}
+
+fn form_value(body: &[u8], key: &str) -> String {
+    let body = String::from_utf8_lossy(body).replace('+', " ");
+    body.split('&')
+        .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+        .map(|v| {
+            percent_encoding::percent_decode_str(v)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Serves `tree` with the write endpoints of end_to_end_encryption.
+fn serve_writable(folder: &FakeFolder, tree: EncryptedTree) -> Arc<Mutex<E2eeServer>> {
+    let remote = folder.current_remote_state();
+    let mut server = E2eeServer {
+        bodies: tree.bodies,
+        ..E2eeServer::default()
+    };
+    for (path, m) in tree.metadata {
+        let id = remote
+            .find(path.as_str())
+            .expect("folder")
+            .numeric_file_id();
+        server.metadata.insert(id, m);
+    }
+    let server = Arc::new(Mutex::new(server));
+    let shared = server.clone();
+    folder.set_server_override(move |req, state| {
+        let mut srv = shared.lock().unwrap();
+        let path = req.uri().path().to_owned();
+        let method = req.method().as_str().to_owned();
+        let token = req
+            .headers()
+            .get("e2e-token")
+            .map(|v| v.to_str().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        let ok = |data: serde_json::Value| {
+            let body = json!({"ocs": {"meta": {"status": "ok", "statuscode": 200}, "data": data}});
+            Some(FakeReply::Response(json_reply(200, &body.to_string())))
+        };
+        let api = "/owncloud/ocs/v2.php/apps/end_to_end_encryption/api/v2/";
+        if let Some(rest) = path.strip_prefix(api) {
+            let (kind, id) = rest.split_once('/').unwrap_or((rest, ""));
+            // The server reads the id as an integer: "00000123oc…" is 123.
+            let id = &normalized_id(id);
+            match (kind, method.as_str()) {
+                ("meta-data", "GET") => {
+                    let Some((json, sig)) = srv.metadata.get(id) else {
+                        return Some(FakeReply::Response(json_reply(404, "{}")));
+                    };
+                    let body = json!({"ocs": {"meta": {"status": "ok", "statuscode": 200}, "data": {"meta-data": json}}});
+                    let mut reply = json_reply(200, &body.to_string());
+                    reply.headers_mut().insert(
+                        "X-NC-E2EE-SIGNATURE",
+                        http::HeaderValue::from_str(sig).expect("signature header"),
+                    );
+                    return Some(FakeReply::Response(reply));
+                }
+                ("meta-data", "POST" | "PUT") => {
+                    assert_eq!(srv.locks.get(id), Some(&token), "metadata of {id} sent without its lock");
+                    assert_eq!(method == "POST", !srv.metadata.contains_key(id), "POST is for the first metadata");
+                    let body = req.body().as_bytes().map(|b| b.to_vec()).unwrap_or_default();
+                    let sig = req
+                        .headers()
+                        .get("X-NC-E2EE-SIGNATURE")
+                        .map(|v| v.to_str().unwrap().to_owned())
+                        .expect("v2 metadata is signed");
+                    srv.metadata.insert(id.to_owned(), (form_value(&body, "metaData"), sig));
+                    return ok(json!({}));
+                }
+                ("lock", "POST") => {
+                    assert!(!srv.locks.contains_key(id), "{id} locked twice");
+                    let counter: u64 = req
+                        .headers()
+                        .get("X-NC-E2EE-COUNTER")
+                        .and_then(|v| v.to_str().ok()?.parse().ok())
+                        .expect("v2 lock has a counter");
+                    srv.counters.push((id.to_owned(), counter));
+                    srv.next_token += 1;
+                    let t = format!("token-{}", srv.next_token);
+                    srv.locks.insert(id.to_owned(), t.clone());
+                    return ok(json!({"e2e-token": t}));
+                }
+                ("lock", "DELETE") => {
+                    assert_eq!(srv.locks.remove(id), Some(token), "unlock of {id} with the wrong token");
+                    return ok(json!({}));
+                }
+                ("encrypted", "PUT") => {
+                    let p = find_by_numeric_id(&state.remote_root, id, "").expect("folder of the id");
+                    state.remote_root.set_e2ee(&p, true);
+                    srv.flagged.push(id.to_owned());
+                    return ok(json!({}));
+                }
+                _ => panic!("unexpected {method} {path}"),
+            }
+        }
+        let file = nc_testutils::server::file_path_from_url(req.uri());
+        if let Some(file) = file.clone().filter(|f| f.starts_with("Enc"))
+            && !matches!(method.as_str(), "GET" | "PROPFIND" | "HEAD")
+        {
+            if !srv.locks.values().any(|t| *t == token) {
+                srv.writes_without_token.push(format!("{method} {file}"));
+            }
+            if method == "PUT" {
+                let body = req.body().as_bytes().map(|b| b.to_vec()).unwrap_or_default();
+                srv.bodies.insert(file, body);
+            }
+            return None;
+        }
+        if method == "GET"
+            && let Some(name) = file
+            && let Some(body) = srv.bodies.get(&name)
+        {
+            return Some(FakeReply::Response(get_with_data_reply(
+                &state.remote_root,
+                body,
+                req,
+            )));
+        }
+        None
+    });
+    server
+}
+
+/// The metadata of the folder at `folder_path` (server path) as stored on
+/// the fake server, read back.
+fn read_metadata(folder: &FakeFolder, srv: &E2eeServer, folder_path: &str) -> FolderMetadata {
+    let ctx = folder.account().e2e_context();
+    let id = folder
+        .current_remote_state()
+        .find(folder_path)
+        .expect("folder")
+        .numeric_file_id();
+    let (json, sig) = srv.metadata.get(&id).expect("metadata stored");
+    let root_id = folder
+        .current_remote_state()
+        .find("Enc")
+        .unwrap()
+        .numeric_file_id();
+    let (root_json, root_sig) = srv.metadata.get(&root_id).unwrap();
+    let root = FolderMetadata::from_existing(
+        ctx.clone(),
+        &ocs_wrap(root_json),
+        &RootEncryptedFolderInfo::make_default(),
+        root_sig.as_bytes(),
+        FolderType::Root,
+    );
+    assert!(root.is_valid());
+    if folder_path == "Enc" {
+        return root;
+    }
+    let mut info = RootEncryptedFolderInfo::new("Enc");
+    info.apply_fetched_root(Some(&root), &ocs_wrap(json));
+    let m = FolderMetadata::from_existing(
+        ctx,
+        &ocs_wrap(json),
+        &info,
+        sig.as_bytes(),
+        FolderType::Nested,
+    );
+    assert!(m.is_valid(), "metadata of {folder_path}");
+    m
+}
+
+/// The plain bytes of `name` in the folder at `folder_path` (server path)
+/// on the fake server.
+fn decrypt_on_server(
+    folder: &FakeFolder,
+    srv: &E2eeServer,
+    folder_path: &str,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let m = read_metadata(folder, srv, folder_path);
+    let f = m.files().iter().find(|f| f.original_filename == name)?;
+    let body = srv
+        .bodies
+        .get(&format!("{folder_path}/{}", f.encrypted_filename))?;
+    assert_eq!(
+        &body[body.len() - 16..],
+        &f.authentication_tag[..],
+        "tag of {name}"
+    );
+    let mut out = Vec::new();
+    nc_e2ee::helper::file_decryption(
+        &f.encryption_key,
+        &f.initialization_vector,
+        &mut &body[..],
+        body.len() as u64,
+        &mut out,
+    )
+    .ok()?;
+    Some(out)
+}
+
+/// The server path of an encrypted folder (`Enc/<mangled>/...`).
+fn mangled_path(folder: &FakeFolder, srv: &E2eeServer, plain: &str) -> String {
+    let mut parts = plain.split('/');
+    let mut server = parts.next().unwrap().to_owned();
+    for part in parts {
+        let entry = read_metadata(folder, srv, &server)
+            .files()
+            .iter()
+            .find(|f| f.original_filename == part)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {part} in {server}: {:?}",
+                    read_metadata(folder, srv, &server)
+                        .files()
+                        .iter()
+                        .map(|f| f.original_filename.clone())
+                        .collect::<Vec<_>>()
+                )
+            });
+        server = format!("{server}/{}", entry.encrypted_filename);
+    }
+    server
+}
+
+/// With the keys, local changes inside an encrypted folder are uploaded
+/// encrypted, the metadata changed under the folder lock, every write
+/// carrying the lock token; the next sync has nothing to do.
 #[test]
-fn rust_only_local_changes_in_encrypted_folder_are_not_uploaded() {
+fn rust_only_local_changes_in_encrypted_folder_are_uploaded_encrypted() {
     let mut folder = FakeFolder::with_options(FileInfo::A12_B12_C12_S12(), None, "", false);
     folder.set_capabilities(e2ee_capabilities());
     folder.account().set_e2e(Some(keys()));
     let tree = build_encrypted_tree(&folder);
-    let writes = serve(&folder, tree);
+    let srv = serve_writable(&folder, tree);
     assert!(folder.sync_once());
-    assert!(writes.lock().unwrap().is_empty());
 
     folder.local_modifier().insert("Enc/new.txt", 10, b'n');
     folder.local_modifier().append_byte("Enc/a.txt");
-    folder.local_modifier().mkdir("Enc/newdir");
     folder.local_modifier().remove("Enc/sub/b.txt");
-    let spy = ItemCompletedSpy::new(&mut folder);
-    assert!(!folder.sync_once());
-    for path in ["Enc/new.txt", "Enc/a.txt", "Enc/newdir", "Enc/sub/b.txt"] {
-        let item = spy.find_item(path);
-        assert_eq!(item.status, Status::NormalError, "{path}");
-        assert_eq!(item.error_string, E2EE_READ_ONLY_ERROR, "{path}");
-    }
+    folder.local_modifier().mkdir("Enc/newdir");
+    folder.local_modifier().insert("Enc/newdir/c.txt", 5, b'c');
+    assert!(folder.sync_once());
+
+    let s = srv.lock().unwrap();
+    assert!(s.locks.is_empty(), "locks left: {:?}", s.locks);
     assert!(
-        writes.lock().unwrap().is_empty(),
+        s.writes_without_token.is_empty(),
         "{:?}",
-        writes.lock().unwrap()
+        s.writes_without_token
     );
-    // The other files still sync.
-    folder.local_modifier().insert("A/plain.txt", 10, b'p');
-    assert!(!folder.sync_once());
-    assert!(folder.current_remote_state().find("A/plain.txt").is_some());
+    assert!(!s.flagged.is_empty(), "the new folder is flagged encrypted");
+    // Plain names never reach the server.
+    let remote = folder.current_remote_state();
+    let enc = remote.find("Enc").unwrap();
+    for plain in ["new.txt", "a.txt", "newdir"] {
+        assert!(!enc.children.contains_key(plain), "{plain} on the server");
+    }
+    assert_eq!(
+        decrypt_on_server(&folder, &s, "Enc", "new.txt"),
+        Some(local_contents(&folder, "Enc/new.txt"))
+    );
+    assert_eq!(
+        decrypt_on_server(&folder, &s, "Enc", "a.txt"),
+        Some(local_contents(&folder, "Enc/a.txt"))
+    );
+    assert_eq!(
+        decrypt_on_server(&folder, &s, "Enc", "a.txt")
+            .unwrap()
+            .len(),
+        A_TXT.len() + 1
+    );
+    let sub = read_metadata(&folder, &s, &mangled_path(&folder, &s, "Enc/sub"));
+    assert!(sub.files().iter().all(|f| f.original_filename != "b.txt"));
+    let newdir = mangled_path(&folder, &s, "Enc/newdir");
+    assert_eq!(
+        decrypt_on_server(&folder, &s, &newdir, "c.txt"),
+        Some(local_contents(&folder, "Enc/newdir/c.txt"))
+    );
+    // Each lock of a folder sends the next counter of its metadata.
+    let mut last: HashMap<&str, u64> = HashMap::new();
+    for (id, c) in &s.counters {
+        if let Some(prev) = last.insert(id, *c) {
+            assert!(*c > prev, "counter of {id} did not grow: {:?}", s.counters);
+        }
+    }
+    drop(s);
+
+    // The journal knows the mangled names; nothing to do on the next sync.
+    let rec = folder
+        .sync_journal_handle()
+        .get_file_record(b"Enc/new.txt")
+        .unwrap()
+        .expect("record");
+    assert!(rec.is_e2e_encrypted());
+    assert!(String::from_utf8_lossy(&rec.e2e_mangled_name).starts_with("Enc/"));
+    // The next sync transfers nothing (the new files only get the remote
+    // permissions a PUT does not return, as for any upload).
+    let spy = ItemCompletedSpy::new(&mut folder);
+    assert!(folder.sync_once());
+    assert!(
+        spy.items()
+            .iter()
+            .all(|i| format!("{:?}", i.instruction) == "UpdateMetadata"),
+        "{:?}",
+        spy.items()
+    );
+    assert_eq!(local_contents(&folder, "Enc/newdir/c.txt").len(), 5);
+    let spy = ItemCompletedSpy::new(&mut folder);
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
 }
 
 /// A failed metadata request (not a 404) leaves the folder alone: upstream

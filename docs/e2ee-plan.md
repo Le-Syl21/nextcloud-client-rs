@@ -1,11 +1,11 @@
 # End-to-end encryption (E2EE) plan
 
-Status, 2026-12-13: E0–E4 done (crypto, folder metadata, account keys,
-engine read path), each proven against the official client's own code;
-E5–E7 remain. With keys, encrypted folders are synced down; a change made
-inside one fails without reaching the server until E5 (the write path).
-Without keys they stay blacklisted as before. Phases are marked done in §9
-as they land.
+Status, 2026-12-14: E0–E5 done (crypto, folder metadata, account keys,
+engine read and write paths), each proven against the official client's
+own code; E6–E7 remain, and of E5 the `UPDATE_ENCRYPTION_METADATA` jobs
+(1.x → 2.x migration, file drop) are left for E6 with the sharing work.
+With keys, encrypted folders are synced both ways; without keys they stay
+blacklisted as before. Phases are marked done in §9 as they land.
 
 Goal: end-to-end encryption the way the official client does it, so that a
 folder encrypted by `nc-client`/`ncsyncd` is readable by the official
@@ -649,12 +649,61 @@ row 4 cannot be produced by the official engine against this server app
 covered by the format oracle (E2). FakeServer tests:
 `nc-testutils/tests/rust_only_e2ee.rs`.
 
-### E5. Engine write path
+### E5. Engine write path — done (migration and file drop moved to E6)
 
 Upload (lock kept, token header, unlock, rollback), mkdir, delete (file,
 folder, top-level), E2EE moves, `EncryptFolderJob`, stale lock recovery,
 `UPDATE_ENCRYPTION_METADATA` (1.x → 2.x migration, file drop). Proof:
 matrix rows 3–6, 8.
+
+Done: `nc_sync::e2ee::MetadataHandler` (the write side of
+`EncryptedFolderMetadataHandler`: lock with the next counter, POST the
+first metadata and PUT the next ones with the token and the signature,
+unlock), `lock_encrypt_folder`/`unlock_encrypt_folder` with the
+`e2EeLockedFolders` bookkeeping, `encrypt_folder` (`EncryptFolderJob`);
+in the propagator (`propagator/encrypted.rs`) `PropagateUploadEncrypted`
+(v1 and chunked uploads, the `e2e-token` header), the encrypted
+`PropagateRemoteMkdir` (MKCOL under the parent lock, then
+`EncryptFolderJob` for the new folder), `PropagateRemoteDeleteEncrypted`
+and `…RootFolder`; moves stay the removal + upload of discovery
+(`isE2eeMove`), and a server MOVE touching an encrypted tree is refused
+(never produced). The sync start lifts the locks left in the journal
+(`SyncEngine::startSync`). `ncsync sync --e2ee-encrypt PATH` is the
+settings' "Encrypt" (`canEncryptOrDecrypt` checks: synced, keys, empty).
+The read-only guard of E4 is gone.
+
+Deviations, on the safe side: every exit of an encrypted upload unlocks
+the folder (upstream unlocks on some failures only and leaves the others
+to the lock timeout); a stored lock token is decoded before the unlock
+(D9; upstream's unlock with the base64 text is refused, so its recovery
+never works) and an unreadable one is dropped (upstream then never starts
+the sync); a failed metadata setup unlocks before reporting. The MIME type
+of a new file comes from its extension (`mime_guess`), upstream's
+`QMimeDatabase` also sniffs the content; the type is only informative.
+Not ported: `UpdateE2eeFolderMetadataJob` / `UpdateMigratedE2eeMetadataJob`
+(`UPDATE_ENCRYPTION_METADATA`: 1.x → 2.x migration and file drop), whose
+instruction is still skipped; with sharing in E6.
+
+Proof (`tools/e2ee/run-engine-interop.sh`, 2026-12-14, NC 34.0.7 +
+end_to_end_encryption 2.6.0, metadata 2.x, 23 checks, 0 failure): after
+the E4 read checks, ncsync changed the official client's folder (new
+file, edit, delete, rename, removal of a nested folder, a new nested
+folder with a non-ASCII file, a 25 MB chunked upload): the server listed
+only mangled names and the official engine produced the identical tree.
+ncsync encrypted an empty folder of its own (`--e2ee-encrypt`; the server
+flags it), filled it, the official engine read it, then ncsync followed
+the official client's edit, new file and delete there. ncsync killed
+during an upload left its token in the journal; the next run lifted the
+lock and uploaded, the official engine read the result. ncsync deleted its
+top-level encrypted folder (gone for the server and the official client);
+both trees identical at the end. Windows (VM, `ncsync.exe` built for
+x86_64-pc-windows-gnu, same server): a fresh sync read the whole tree
+both clients wrote (76 files, names and SHA-256 identical to the official
+engine's tree), then its new file, edit, delete, nested folder rename and
+new folder with a 3 MB file were read identically by the official engine.
+FakeServer: `rust_only_local_changes_in_encrypted_folder_are_uploaded_encrypted`
+(token on every write and metadata upload, growing counters, all locks
+released, uploads decrypt with the stored metadata).
 
 ### E6. Sharing and GUI
 

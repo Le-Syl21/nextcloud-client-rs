@@ -22,8 +22,12 @@ official Nextcloud desktop client v34.0.5.
   setup`, or `ncsync sync --e2ee-mnemonic-file`), the sync reads the folder metadata, shows
   the real names, follows nested folders and decrypts the files, as the official client
   does; folders that were skipped while the keys were missing are synced once they are
-  there. Writing is not there yet: a change made inside an encrypted folder fails with an
-  error and never reaches the server unencrypted.
+  there.
+- End-to-end encrypted folders are written too: new and changed files are encrypted and
+  uploaded, folders created, files and folders deleted, renames done, all under the folder
+  lock with the folder metadata updated as the official client does; `ncsync sync
+  --e2ee-encrypt PATH` encrypts an empty folder. A lock left behind by an interrupted sync
+  is lifted at the next sync (the official client cannot, its stored token is unreadable).
 
 ## 0.1.0-beta.7 (2026-12-13)
 

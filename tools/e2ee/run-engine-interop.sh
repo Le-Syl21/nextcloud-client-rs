@@ -9,9 +9,14 @@
 # folder with EncryptFolderJob and uploads files, nested folders, a large
 # file and a non-ASCII name into it; `ncsync sync --e2ee-mnemonic-file`
 # must download the same names and bytes, then follow the official
-# client's changes (edit, delete, rename, new file). Then the phase E4
-# safety: ncsync's own changes inside the encrypted folder must fail
-# without reaching the server, and without keys the folder is skipped.
+# client's changes (edit, delete, rename, new file). Then the other way
+# (phase E5, rows 3 and the write side of row 4): ncsync changes the
+# official client's folder (new, edit, delete, rename, nested folders, a
+# chunked upload), encrypts an empty folder of its own and fills it, and
+# the official engine must read the same names and bytes, and ncsync must
+# follow the official client's changes there; ncsync killed during an
+# upload leaves a lock that its next run lifts (D9); ncsync deletes its
+# top-level encrypted folder. Without keys the folder is skipped.
 #
 #   tools/e2ee/run-engine-interop.sh [URL] [CONTAINER] [API...]
 #
@@ -80,6 +85,11 @@ same_tree() { # a b: same names and bytes, journals aside
 dav() { # user password depth path -> PROPFIND XML
     curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$1:$2" -X PROPFIND -H "Depth: $3" "$url/remote.php/dav/files/$1/$4"
 }
+is_encrypted() { # user password path -> PROPFIND of nc:is-encrypted
+    curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$1:$2" -X PROPFIND -H "Depth: 0" \
+        --data '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns"><d:prop><nc:is-encrypted/></d:prop></d:propfind>' \
+        "$url/remote.php/dav/files/$1/$3"
+}
 mkdir -p "$work/home"
 # Test stack only: the end_to_end_encryption app rate limits the server key
 # (6 per 10 minutes) and `ncsync sync --e2ee-mnemonic-file` fetches the
@@ -141,21 +151,94 @@ for api in "${apis[@]}"; do
         ko "ncsync follow-up"; head -20 "$work/diff"
     fi
 
-    # Phase E4 is read-only: our changes inside Enc fail and stay local.
+    # ---- E5: ncsync writes, the official client reads.
     printf 'mine\n' > "$rs/Enc/mine.txt"
     printf 'local edit\n' >> "$rs/Enc/a.txt"
     rm -f "$rs/Enc/sub/new.txt"
-    if ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic"; then
-        ko "ncsync reported success for changes it cannot upload"
+    mv "$rs/Enc/sub/b2.txt" "$rs/Enc/sub/b3.txt"
+    rm -rf "$rs/Enc/sub/deeper"
+    mkdir -p "$rs/Enc/made-by-ncsync/inner"
+    printf 'deep\n' > "$rs/Enc/made-by-ncsync/inner/d.txt"
+    printf 'àéîõü\n' > "$rs/Enc/made-by-ncsync/Ça marche ✓.txt"
+    # above the initial chunk size: a chunked (NG) upload with the lock token
+    head -c $((25 * 1024 * 1024 + 5)) /dev/urandom > "$rs/Enc/big2.bin"
+    if retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic"; then ok "ncsync uploaded its changes in Enc/"; else ko "ncsync upload"; grep -E "WARN|ERROR" "$work/ours.log" | tail -15; fi
+    listing="$(dav "$user" "$pass" infinity Enc)"
+    if grep -q "mine.txt\|made-by-ncsync\|big2.bin\|b3.txt\|inner" <<<"$listing"; then ko "ncsync put plain names on the server"; else ok "the server only has mangled names (ncsync's uploads)"; fi
+    retry official "$up" "$user" "$pass" || ko "official sync of ncsync's changes"
+    if same_tree "$up" "$rs"; then
+        ok "the official client read what ncsync wrote (new, edit, delete, rename, nested folders, 25 MB chunked file)"
     else
-        grep -q "read-only in this version" "$work/ours.log" && ok "ncsync refused to upload into the encrypted folder" || ko "no read-only error"
+        ko "official read of ncsync's changes"; head -20 "$work/diff"
     fi
-    retry official "$up" "$user" "$pass" || ko "official sync after our attempt"
-    if [[ ! -e "$up/Enc/mine.txt" && -e "$up/Enc/sub/new.txt" ]] && ! grep -q "local edit" "$up/Enc/a.txt"; then
-        ok "the server did not change (the official client sees none of it)"
+
+    # A folder encrypted by ncsync (EncryptFolderJob), filled by ncsync.
+    mkdir -p "$rs/Mine"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync: upload of the empty folder"
+    if ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" --e2ee-encrypt Mine && grep -q "encrypted Mine" "$work/ours.log"; then
+        ok "ncsync encrypted the empty folder Mine/"
     else
-        ko "our changes reached the server"
+        ko "ncsync --e2ee-encrypt"; grep -E "encrypt|WARN|ERROR" "$work/ours.log" | tail -10
     fi
+    if grep -q "<nc:is-encrypted>1</nc:is-encrypted>" <<<"$(is_encrypted "$user" "$pass" Mine)"; then ok "the server flags Mine/ encrypted"; else ko "Mine/ not flagged encrypted"; fi
+    printf 'x\n' > "$rs/Mine/x.txt"
+    mkdir -p "$rs/Mine/n"
+    printf 'y\n' > "$rs/Mine/n/y.txt"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync upload into Mine/"
+    retry official "$up" "$user" "$pass" || ko "official sync of Mine/"
+    if same_tree "$up" "$rs"; then ok "the official client read the folder ncsync encrypted"; else ko "official read of Mine/"; head -20 "$work/diff"; fi
+    # The official client changes ncsync's folder; ncsync follows.
+    printf 'x edited by the official client\n' > "$up/Mine/x.txt"
+    printf 'z\n' > "$up/Mine/z.txt"
+    rm "$up/Mine/n/y.txt"
+    retry official "$up" "$user" "$pass" || ko "official changes in Mine/"
+    if retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" && same_tree "$up" "$rs"; then
+        ok "ncsync followed the official changes in the folder it encrypted"
+    else
+        ko "ncsync follow-up in Mine/"; head -20 "$work/diff"
+    fi
+
+    # Stale lock (D9): ncsync dies during an upload, the folder stays locked;
+    # the next run lifts the lock it recorded, then uploads.
+    head -c $((20 * 1024 * 1024)) /dev/urandom > "$rs/Mine/slow.bin"
+    : > "$work/killed.log"
+    ( env DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus" HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" \
+        XDG_STATE_HOME="$work/home/.local/state" XDG_DATA_HOME="$work/home/.local/share" \
+        ${api_env:+NCRS_E2EE_API_VERSION=$api_env} "$ncsync" sync --logdebug --non-interactive -u "$user" \
+        --password-file "$work/pw-$user" --e2ee-mnemonic-file "$keys/mnemonic" --uplimit 300 "$rs" "$url" \
+        >> "$work/killed.log" 2>&1 & echo $! > "$work/killed.pid"; wait ) &
+    sleep 1
+    kpid="$(cat "$work/killed.pid")"
+    if timeout 120 bash -c "until grep -q 'Locked Successfully' '$work/killed.log'; do sleep 1; done"; then
+        sleep 2
+        kill -9 "$kpid" 2>/dev/null || true
+        wait 2>/dev/null || true
+        db="$(ls "$rs"/.sync_*.db | head -1)"
+        locks="$(sqlite3 "$db" 'select count(*) from e2EeLockedFolders')"
+        [[ "$locks" == 1 ]] && ok "killed during the upload: the lock token is in the journal" || ko "no lock recorded ($locks)"
+        if retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" && grep -q "start unlock job for folderId" "$work/ours.log"; then
+            ok "the next ncsync run lifted the stale lock and uploaded"
+        else
+            ko "stale lock recovery"; grep -E "unlock|lock folder|WARN" "$work/ours.log" | tail -10
+        fi
+        [[ "$(sqlite3 "$db" 'select count(*) from e2EeLockedFolders')" == 0 ]] && ok "no lock left in the journal" || ko "locks left in the journal"
+        retry official "$up" "$user" "$pass" || ko "official after the stale lock"
+        if same_tree "$up" "$rs"; then ok "the official client read the upload done after the recovery"; else ko "official read after recovery"; head -5 "$work/diff"; fi
+    else
+        kill -9 "$kpid" 2>/dev/null || true
+        ko "no lock seen before the kill"
+    fi
+
+    # ncsync deletes the top-level encrypted folder it made.
+    rm -rf "$rs/Mine"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync delete of Mine/"
+    retry official "$up" "$user" "$pass" || ko "official sync after the delete"
+    if [[ ! -e "$up/Mine" ]] && ! grep -q "<d:status>HTTP/1.1 200" <<<"$(dav "$user" "$pass" 0 Mine)"; then
+        ok "ncsync deleted the top-level encrypted folder (server and official client)"
+    else
+        ko "top-level encrypted folder delete"
+    fi
+    if same_tree "$up" "$rs"; then ok "both trees identical at the end"; else ko "final trees differ"; head -10 "$work/diff"; fi
 
     # Without keys the folder is skipped, like nextcloudcmd does.
     nokeys="$work/nokeys-$user"; mkdir -p "$nokeys"

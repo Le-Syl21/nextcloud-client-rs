@@ -652,6 +652,8 @@ impl SyncEngine {
                     return false;
                 }
             }
+            // TODO: We need to rollback changes done to metadata in case we have an active lock, this needs to be implemented on the server first
+            crate::e2ee::unlock_stale_folders(&self.account, &self.journal).await;
         }
         self.another_sync_needed = AnotherSyncNeeded::NoFollowUpSync;
         let state = Rc::new(RefCell::new(SyncState {

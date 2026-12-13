@@ -1452,7 +1452,7 @@ rust_only: `nc-e2ee/src/account.rs` (`private_key_round_trip_through_the_server_
 itself is proven against the official client and a real server by
 `tools/e2ee/run-keys-interop.sh` (docs/e2ee-plan.md, E3).
 
-## E2EE sync engine, read path (`discoveryphase.cpp` metadata fetch, `encryptedfoldermetadatahandler.cpp`, `propagatedownloadencrypted.cpp`; no upstream unit test)
+## E2EE sync engine (`discoveryphase.cpp` metadata fetch, `encryptedfoldermetadatahandler.cpp`, `propagatedownloadencrypted.cpp`; no upstream unit test)
 
 rust_only: `nc-testutils/tests/rust_only_e2ee.rs` (the fake server serves
 an encrypted folder written with `nc-e2ee`: mangled names,
@@ -1460,9 +1460,15 @@ an encrypted folder written with `nc-e2ee`: mangled names,
 encrypted bodies): `rust_only_encrypted_folder_is_read_with_keys` (real
 names, nested folder whose keys come from the root, journal records),
 `rust_only_encrypted_folder_is_blacklisted_without_keys` (blacklist, then
-`E2eFoldersToRemoveFromBlacklist`), and
-`rust_only_local_changes_in_encrypted_folder_are_not_uploaded` (the
-read-only guard of phase E4); `nc-sync/src/e2ee.rs`
-(`encryption_status_from_metadata_version`). The read path is proven
-against the official engine on a real server by
-`tools/e2ee/run-engine-interop.sh` (docs/e2ee-plan.md, E4).
+`E2eFoldersToRemoveFromBlacklist`),
+`rust_only_metadata_error_keeps_local_files` (a failed metadata request
+leaves the folder alone), and, for the write path
+(`propagateuploadencrypted.cpp`, `propagateremotemkdir.cpp`,
+`propagateremotedeleteencrypted*.cpp`, `encryptfolderjob.cpp`),
+`rust_only_local_changes_in_encrypted_folder_are_uploaded_encrypted` (the
+fake server checks the lock token on every write and on the metadata
+upload, POST for a new folder, growing counters, unlock with the right
+token; the uploads decrypt with the metadata stored on the server);
+`nc-sync/src/e2ee.rs` (`encryption_status_from_metadata_version`). Both
+paths are proven against the official engine on a real server by
+`tools/e2ee/run-engine-interop.sh` (docs/e2ee-plan.md, E4 and E5).

@@ -7,7 +7,7 @@
 // (PropagateUploadFileCommon, UploadDevice, PUTFileJob, PollJob),
 // `propagateuploadv1.cpp` (PropagateUploadFileV1) and
 // `propagateuploadng.cpp` (PropagateUploadFileNG, chunked upload v2) of
-// nextcloud/desktop v34.0.5, without the end-to-end encryption paths.
+// nextcloud/desktop v34.0.5; the encryption itself is in `encrypted.rs`.
 
 //! Uploads: a plain PUT (v1, optionally with the old `-chunking-` scheme)
 //! or a chunked upload v2 (MKCOL an upload folder, PUT the chunks, MOVE
@@ -137,6 +137,8 @@ pub(super) fn adjust_last_job_timeout(opts: &mut JobOptions, file_size: i64) {
 /// State of an upload (`PropagateUploadFileCommon` members).
 struct Upload<'a> {
     ctx: &'a JobCtx,
+    /// `_uploadEncryptedHelper` once `finalized` (`_uploadingEncrypted`).
+    encrypted: Option<super::encrypted::EncryptedUpload<'a>>,
     file_to_upload: UploadFileInfo,
     transmission_checksum_header: Vec<u8>,
     finished: bool,
@@ -203,6 +205,11 @@ impl Upload<'_> {
             if !conflict_record.base_etag.is_empty() {
                 headers.push(("OC-ConflictBaseEtag", conflict_record.base_etag.clone()));
             }
+        }
+        if let Some(e) = &self.encrypted
+            && !e.token().is_empty()
+        {
+            headers.push(("e2e-token", e.token().as_bytes().to_vec()));
         }
         headers
     }
@@ -543,11 +550,22 @@ fn trim(b: &[u8]) -> &[u8] {
 pub(super) async fn upload(ctx: JobCtx, ng: bool) -> Outcome {
     let mut up = Upload {
         ctx: &ctx,
+        encrypted: None,
         file_to_upload: UploadFileInfo::default(),
         transmission_checksum_header: Vec::new(),
         finished: false,
     };
-    let outcome = upload_common(&mut up, ng).await;
+    let mut outcome = upload_common(&mut up, ng).await;
+    if let Some(encrypted) = up.encrypted.take() {
+        // finalize() / slotOnErrorStartFolderUnlock() + slotFolderUnlocked.
+        // Upstream unlocks on some failures only (the others leave the lock
+        // to expire or to the next sync start); here every exit unlocks.
+        let status = encrypted.finish().await;
+        if outcome.is_none() && status != 200 {
+            log::debug!(target: LOG, "Failed to unlock encrypted folder");
+            outcome = done(Status::FatalError, "Failed to unlock encrypted folder.");
+        }
+    }
     // Make sure no stale entries of this job stay in the active list.
     while ctx
         .shared
@@ -597,20 +615,37 @@ async fn upload_common(up: &mut Upload<'_>, ng: bool) -> Outcome {
         Some(i) => file[..i].to_owned(),
         None => String::new(),
     };
-    if ctx
-        .shared
-        .journal
-        .get_file_record(parent_path.as_bytes())
-        .is_err()
-    {
+    let Ok(parent_rec) = ctx.shared.journal.get_file_record(parent_path.as_bytes()) else {
         return done(Status::NormalError, "");
-    }
-    // setupUnencryptedFile
-    up.file_to_upload = UploadFileInfo {
-        file: file.clone(),
-        size: ctx.item.borrow().size,
-        path: ctx.shared.full_local_path(&file),
     };
+    let parent_rec = parent_rec.unwrap_or_default();
+    if let Some(remote_parent_path) =
+        super::encrypted::encrypted_remote_parent(ctx, &parent_path, &parent_rec)
+    {
+        let Some(encrypted) =
+            super::encrypted::setup_encrypted_upload(ctx, &remote_parent_path).await
+        else {
+            log::warn!(target: LOG, "Error setting up encryption.");
+            return done(Status::FatalError, "Failed to upload encrypted file.");
+        };
+        // setupEncryptedFile
+        log::debug!(target: LOG, "Starting to upload encrypted file {:?} {} {}", encrypted.temp_file, encrypted.remote_file, encrypted.size);
+        ctx.item.borrow_mut().e2e_encryption_status =
+            nc_journal::csync::ItemEncryptionStatus::EncryptedMigratedV2_0;
+        up.file_to_upload = UploadFileInfo {
+            file: encrypted.remote_file.clone(),
+            size: encrypted.size,
+            path: encrypted.temp_file.clone().unwrap_or_default(),
+        };
+        up.encrypted = Some(encrypted);
+    } else {
+        // setupUnencryptedFile
+        up.file_to_upload = UploadFileInfo {
+            file: file.clone(),
+            size: ctx.item.borrow().size,
+            path: ctx.shared.full_local_path(&file),
+        };
+    }
     // startUploadFile
     if ctx.shared.abort_requested.get() {
         return None;

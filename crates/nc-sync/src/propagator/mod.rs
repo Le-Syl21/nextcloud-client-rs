@@ -31,6 +31,7 @@ pub mod bandwidth;
 mod bulk;
 mod bulk_download;
 mod download;
+mod encrypted;
 pub use bandwidth::{BandwidthManager, NetworkLimits};
 pub use download::{
     CUSTOM_DECOMPRESSED_SAFETY_CHECK_THRESHOLD, GetFileDevice, GetFileJob, GetFileResult,
@@ -75,10 +76,9 @@ pub(crate) const LOG: &str = "nextcloud.sync.propagator";
 /// discovery's message for a symbolic link.
 pub const SYMLINK_NOT_SUPPORTED: &str = "Symbolic links are not supported in syncing.";
 
-/// The error of a change to an end-to-end encrypted folder that this
-/// version cannot write yet (docs/e2ee-plan.md, phase E5).
-pub const E2EE_READ_ONLY_ERROR: &str =
-    "End-to-end encrypted folders are read-only in this version: the change was not uploaded.";
+/// The error of a server move that would touch an end-to-end encrypted
+/// folder (discovery never makes one; see `is_unsupported_e2ee_write`).
+pub const E2EE_MOVE_ERROR: &str = "A move in an end-to-end encrypted folder must be a removal and a new upload: the change was not uploaded.";
 
 /// The outcome of a job refused because its path goes through a link.
 pub(crate) fn symlink_ignored() -> Outcome {
@@ -1124,9 +1124,9 @@ impl Propagator {
         let delete_existing = instruction == Instruction::TypeChange;
         if self.is_unsupported_e2ee_write(item) {
             let mut i = item.borrow_mut();
-            log::warn!(target: "nextcloud.sync.propagator", "Not changing {} on the server: end-to-end encrypted folders are read-only", i.file);
+            log::warn!(target: "nextcloud.sync.propagator", "Not moving {} on the server: a move in an end-to-end encrypted folder", i.file);
             i.instruction = Instruction::Error;
-            i.error_string = E2EE_READ_ONLY_ERROR.to_owned();
+            i.error_string = E2EE_MOVE_ERROR.to_owned();
             drop(i);
             return Some(self.add_node(NodeKind::Item(ItemJob {
                 item: item.clone(),
@@ -1203,11 +1203,11 @@ impl Propagator {
         })))
     }
 
-    /// Whether the item changes the server inside an end-to-end encrypted
-    /// folder (or moves something into one). Writing encrypted folders
-    /// (encrypting uploads, updating their metadata under the folder lock)
-    /// is not ported yet: such changes fail with [`E2EE_READ_ONLY_ERROR`]
-    /// instead of reaching the server unencrypted.
+    /// A move on the server into, out of or inside an end-to-end encrypted
+    /// tree. Discovery turns those into a removal and a new upload
+    /// (`isE2eeMove`), so this does not happen; should one get here, a
+    /// plain MOVE would leave the folder metadata wrong, so it fails with
+    /// [`E2EE_MOVE_ERROR`] instead.
     fn is_unsupported_e2ee_write(&self, item: &SyncFileItemPtr) -> bool {
         let (instruction, direction, is_encrypted, file, rename_target) = {
             let i = item.borrow();
@@ -1219,17 +1219,7 @@ impl Propagator {
                 i.rename_target.clone(),
             )
         };
-        let writes_server = direction == Direction::Up
-            && matches!(
-                instruction,
-                Instruction::New
-                    | Instruction::TypeChange
-                    | Instruction::Conflict
-                    | Instruction::Sync
-                    | Instruction::Remove
-                    | Instruction::Rename
-            );
-        if !writes_server {
+        if direction != Direction::Up || instruction != Instruction::Rename {
             return false;
         }
         let in_encrypted_tree = |path: &str| {

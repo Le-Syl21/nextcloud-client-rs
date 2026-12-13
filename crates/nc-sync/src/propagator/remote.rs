@@ -4,7 +4,7 @@
 //
 // Port of upstream `src/libsync/propagateremotedelete.cpp`,
 // `propagateremotemkdir.cpp` and `propagateremotemove.cpp`
-// (nextcloud/desktop v34.0.5), without the end-to-end encryption paths.
+// (nextcloud/desktop v34.0.5); the encrypted parts are in `encrypted.rs`.
 
 //! The jobs that act on the server: DELETE, MKCOL (+ PROPFIND of the new
 //! folder's permissions) and MOVE.
@@ -40,6 +40,14 @@ fn lock_if_header(ctx: &JobCtx, file: &str, lock_token: &str) -> Vec<u8> {
 pub(super) async fn remote_delete(ctx: JobCtx) -> Outcome {
     if ctx.shared.abort_requested.get() {
         return None;
+    }
+    let encrypted = {
+        let i = ctx.item.borrow();
+        log::info!(target: "nextcloud.sync.propagator.remotedelete", "Start propagate remote delete job for {}", i.file);
+        !i.encrypted_file_name.is_empty() || i.is_encrypted()
+    };
+    if encrypted {
+        return super::encrypted::remote_delete_encrypted(&ctx).await;
     }
     let (file, original_file, locked, lock_token, wants, is_dir) = {
         let i = ctx.item.borrow();
@@ -127,6 +135,15 @@ pub(super) async fn remote_delete(ctx: JobCtx) -> Outcome {
     Some(Done::ok())
 }
 
+/// `PropagateItemJob::hasEncryptedAncestor`.
+fn has_encrypted_ancestor(ctx: &JobCtx) -> bool {
+    let file = ctx.item.borrow().file.clone();
+    matches!(
+        ctx.shared.journal.find_encrypted_ancestor_for_record(&file),
+        Ok(Some(rec)) if rec.is_valid() && rec.is_e2e_encrypted()
+    )
+}
+
 /// `PropagateRemoteMkdir::start` .. `success`.
 pub(super) async fn remote_mkdir(ctx: JobCtx) -> Outcome {
     if ctx.shared.abort_requested.get() {
@@ -167,21 +184,67 @@ pub(super) async fn remote_mkdir(ctx: JobCtx) -> Outcome {
         ctx.shared
             .emit(super::PropagatorEvent::TouchedFile(target_file));
     }
-    // slotStartMkcolJob
+    let parent_path = file.rfind('/').map_or("", |p| &file[..p]).to_owned();
+    let Ok(parent_rec) = ctx.shared.journal.get_file_record(parent_path.as_bytes()) else {
+        ctx.shared.active_remove(ctx.id);
+        return Some(Done::new(
+            Status::NormalError,
+            "",
+            ErrorCategory::GenericError,
+        ));
+    };
+    let parent_rec = parent_rec.unwrap_or_default();
+    // hasEncryptedAncestor(): we should be encrypted as well since our
+    // parent is.
+    let mut encrypted_upload = None;
+    if has_encrypted_ancestor(&ctx) {
+        let remote_parent_path = if parent_rec.e2e_mangled_name.is_empty() {
+            parent_path.clone()
+        } else {
+            String::from_utf8_lossy(&parent_rec.e2e_mangled_name).into_owned()
+        };
+        match super::encrypted::setup_encrypted_upload(&ctx, &remote_parent_path).await {
+            Some(u) => encrypted_upload = Some(u),
+            None => {
+                log::warn!(target: "nextcloud.sync.propagator.remotemkdir", "Error setting up encryption.");
+                ctx.shared.active_remove(ctx.id);
+                return Some(Done::new(
+                    Status::FatalError,
+                    "Failed to create encrypted folder.",
+                    ErrorCategory::GenericError,
+                ));
+            }
+        }
+    }
+    // slotStartMkcolJob / slotStartEncryptedMkcolJob
     if ctx.shared.abort_requested.get() {
         ctx.shared.active_remove(ctx.id);
+        if let Some(u) = encrypted_upload {
+            u.finish().await;
+        }
         return None;
     }
-    let dav_path = ctx.shared.full_remote_path(&file);
+    let (dav_path, headers) = match &encrypted_upload {
+        Some(u) => (
+            ctx.shared.full_remote_path(&u.remote_file),
+            vec![("e2e-token", u.token().as_bytes().to_vec())],
+        ),
+        None => (ctx.shared.full_remote_path(&file), Vec::new()),
+    };
     let reply = nc_dav::jobs::mkcol(
         &ctx.shared.account,
         &Target::Dav(dav_path.clone()),
-        &[],
+        &headers,
         &opts(&ctx),
     )
     .await;
     // slotMkcolJobFinished
     ctx.shared.active_remove(ctx.id);
+    let uploaded_encrypted = encrypted_upload.is_some();
+    if let Some(u) = encrypted_upload {
+        // since we are done, we need to unlock a folder in case it was locked
+        u.finish().await;
+    }
     let err = reply.error;
     {
         let mut i = ctx.item.borrow_mut();
@@ -251,6 +314,53 @@ pub(super) async fn remote_mkdir(ctx: JobCtx) -> Outcome {
                 "",
                 error_category_from_network_error(reply.error),
             ));
+        }
+    }
+    if uploaded_encrypted || ctx.item.borrow().is_encrypted() {
+        // We still need to mark that folder encrypted in case we were uploading it as encrypted one
+        // Another scenario, is we are creating a new folder because of move operation on an encrypted folder that works via remove + re-upload
+        ctx.shared.active_add(ctx.id, false);
+        let file_id = String::from_utf8_lossy(&ctx.item.borrow().file_id).into_owned();
+        let create_record = |status| {
+            ctx.item.borrow_mut().e2e_encryption_status = status;
+            let item = ctx.item.borrow().clone();
+            ctx.shared.update_metadata(&item).is_ok()
+        };
+        let result = crate::e2ee::encrypt_folder(
+            &ctx.shared.account,
+            &ctx.shared.journal,
+            dav_path.strip_prefix('/').unwrap_or(&dav_path),
+            &file,
+            &ctx.shared.remote_folder,
+            &file_id,
+            Some(&create_record),
+        )
+        .await;
+        // slotEncryptFolderFinished
+        match result {
+            crate::e2ee::EncryptFolderResult::Success(status) => {
+                ctx.shared.active_remove(ctx.id);
+                let mut i = ctx.item.borrow_mut();
+                i.e2e_encryption_status = status;
+                i.e2e_encryption_status_remote = status;
+                if i.is_encrypted() {
+                    i.e2e_encryption_server_capability =
+                        crate::item::from_end_to_end_encryption_api_version(
+                            ctx.shared
+                                .account
+                                .capabilities()
+                                .client_side_encryption_version(),
+                        );
+                }
+            }
+            crate::e2ee::EncryptFolderResult::Error(_) => {
+                ctx.shared.active_remove(ctx.id);
+                return Some(Done::new(
+                    Status::FatalError,
+                    format!("Failed to encrypt a folder {file}"),
+                    ErrorCategory::GenericError,
+                ));
+            }
         }
     }
     // success(): Never save the etag on first mkdir.

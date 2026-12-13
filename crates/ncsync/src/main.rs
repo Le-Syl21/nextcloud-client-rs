@@ -150,6 +150,16 @@ struct SyncArgs {
     /// Without it encrypted folders are skipped, like nextcloudcmd does.
     #[arg(long = "e2ee-mnemonic-file", value_name = "FILE")]
     e2ee_mnemonic_file: Option<String>,
+    /// Encrypt the empty folder PATH (relative to the sync folder, already
+    /// synced) before the sync, as "Encrypt" in the official client's
+    /// settings does; needs --e2ee-mnemonic-file. Can be repeated (not in
+    /// nextcloudcmd).
+    #[arg(
+        long = "e2ee-encrypt",
+        value_name = "PATH",
+        requires = "e2ee_mnemonic_file"
+    )]
+    e2ee_encrypt: Vec<String>,
     /// Use netrc(5) for login.
     #[arg(short = 'n')]
     netrc: bool,
@@ -328,6 +338,46 @@ fn init_logging(silent: bool, logdebug: bool) {
 
 /// `selectiveSyncFixup`: when the selective sync list changed, rediscover
 /// the affected folders.
+/// `AccountSettings::slotMarkSubfolderEncrypted` for one folder: the
+/// checks of `canEncryptOrDecrypt` (synced, keys set up, empty), then
+/// `EncryptFolderJob`.
+async fn encrypt_folder(
+    account: &nc_dav::account::Account,
+    journal: &SyncJournalDb,
+    source_dir: &str,
+    remote_folder: &str,
+    path: &str,
+) -> Result<(), String> {
+    let path = path.trim_matches('/');
+    let rec = journal
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid() && r.is_directory() && !r.file_id.is_empty())
+        .ok_or("Please wait for the folder to sync before trying to encrypt it.")?;
+    if account.e2e().is_none() {
+        return Err("the end-to-end encryption is not set-up yet on this device.".to_owned());
+    }
+    if rec.is_e2e_encrypted() {
+        return Err("the folder is already encrypted.".to_owned());
+    }
+    let local = std::path::Path::new(source_dir).join(path);
+    let has_entries = std::fs::read_dir(&local)
+        .map_err(|e| e.to_string())?
+        .next()
+        .is_some();
+    if has_entries {
+        return Err("You cannot encrypt a folder with contents, please remove the files.\nWait for the new sync, then encrypt it.".to_owned());
+    }
+    let file_id = String::from_utf8_lossy(&rec.file_id).into_owned();
+    match nc_sync::e2ee::encrypt_folder(account, journal, path, path, remote_folder, &file_id, None)
+        .await
+    {
+        nc_sync::e2ee::EncryptFolderResult::Success(_) => Ok(()),
+        nc_sync::e2ee::EncryptFolderResult::Error(e) => Err(e),
+    }
+}
+
 fn selective_sync_fixup(journal: &SyncJournalDb, new_list: &[String]) {
     let Ok(old) = journal.get_selective_sync_list(SelectiveSyncListType::BlackList) else {
         return;
@@ -638,6 +688,16 @@ async fn sync_main(
         }
         if account.e2e().is_some() {
             nc_daemon::selective_sync::unblacklist_e2ee_folders(&journal);
+        }
+        if restart_count == 0 {
+            for path in &args.e2ee_encrypt {
+                if let Err(e) = encrypt_folder(&account, &journal, &source_dir, &folder, path).await
+                {
+                    eprintln!("Could not encrypt {path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+                println!("encrypted {path}");
+            }
         }
         let mut sync_options = SyncOptions::default();
         sync_options.fill_from_environment_variables();
