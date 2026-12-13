@@ -540,7 +540,9 @@ impl App {
         let folders = self.model.snapshot.folders.clone();
         let conflicted: Vec<_> = folders.iter().filter(|f| f.unresolved_conflicts).collect();
         for f in &conflicted {
-            ui.horizontal(|ui| {
+            // wrapped: a long local path must not widen the page (the
+            // rows below would be cut at the window's edge)
+            ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     t!("activity_conflicts_in", folder = f.local_path),

@@ -165,6 +165,10 @@ pub struct App {
     config_file: String,
     textures: HashMap<StateIcon, egui::TextureHandle>,
     started: bool,
+    /// Started in the background with a tray: eframe shows the window
+    /// once its first frame is painted, whatever the viewport's `visible`
+    /// says, so the window is hidden again on the next frame.
+    hide_after_first_frame: bool,
     pub dialog: Option<Dialog>,
     pub confirm: Option<Confirm>,
     /// The last failed request.
@@ -344,6 +348,7 @@ impl App {
             config_file: String::new(),
             textures: HashMap::new(),
             started: false,
+            hide_after_first_frame: false,
             dialog: None,
             confirm: None,
             banner: None,
@@ -410,6 +415,9 @@ impl App {
         if self.tray.is_none() && !self.visible {
             // Without a tray the window is the only way in.
             self.show_window(ctx);
+        } else if !self.visible {
+            self.hide_after_first_frame = true;
+            ctx.request_repaint();
         }
         if let (Some(engine), Some(tx)) = (&self.engine, &self.notices_tx) {
             crate::engine::pump(engine.subscribe(), tx.clone(), self.waker.clone());
@@ -442,6 +450,7 @@ impl App {
 
     fn show_window(&mut self, ctx: &egui::Context) {
         self.visible = true;
+        self.hide_after_first_frame = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -2322,6 +2331,10 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain(ctx);
+        if self.hide_after_first_frame && ctx.cumulative_frame_nr() >= 1 {
+            self.hide_after_first_frame = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.tray.is_some() && !self.quitting {
                 // hide to the tray

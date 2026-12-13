@@ -80,6 +80,13 @@ official Nextcloud desktop client v34.0.5.
 - macOS: notifications go through the system's notification center
   (`UNUserNotificationCenter`) when `nc-client.app` runs, as upstream: permission asked at
   start, banners shown even while the app is in front.
+- Fixed: `nc-client --background` (the autostart entry) showed the window at start; it
+  now starts in the tray only, as upstream.
+- Fixed: nothing was ever copied to the clipboard (internal link from the file managers'
+  menu and the share dialog, share links, passwords), and pasting into the window did not
+  work: the clipboard support of the GUI toolkit was not built in.
+- Fixed: on the Activity page, "There are unresolved conflicts in <long path>" widened the
+  page, which cut the rows and the "Resolve conflicts" button at the window's edge.
 
 ## 0.1.0-beta.6 (2026-12-13)
 
