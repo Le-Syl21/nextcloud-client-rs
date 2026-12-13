@@ -889,7 +889,7 @@ through the official engine, is `tools/itest/run-vfs.sh`.
 | Upstream | Rust | Status |
 |---|---|---|
 | initTestCase, cleanup | — | n/a (test setup) |
-| testAccountFromUserId_asciiDomain_matchesByExactId | — | n/a (`accountFromUserId` serves the `nc://` URI handler and the File Provider, not the daemon) |
+| testAccountFromUserId_asciiDomain_matchesByExactId | — | n/a here: the `nc://open` handler compares `Account::user_id_at_host_with_port()` (`nc_daemon::edit_locally::start`), walked against the itest server; the rows below are not ported |
 | testAccountFromUserId_unknownId_returnsNull | — | n/a (idem) |
 | testAccountFromUserId_idnDomain (+_data) | — | n/a (idem) |
 | testAccountFromUserId_idnDomainWithPort (+_data) | — | n/a (idem) |
@@ -1147,3 +1147,13 @@ round trip: the other client never had anything to do after a takeover
 not reproduce (3 more runs of each client, and the same sequence again,
 all 288002): both clients copy the server's `quota-used-bytes` of the
 PROPFIND, which the server had not updated yet at that moment.
+
+## test/testurischemehandler.cpp (v35.0.5) → `crates/nc-gui/src/uri_scheme.rs` (tests)
+
+| Upstream | Rust | Status |
+|---|---|---|
+| parseUri (+_data) | parse_uri | ported (the rows that need no server restriction) |
+| parseUriHonoursForcedSingleServerOverride | — | n/a (no `overrideServerUrl` in this port) |
+| parseUriHonoursConfiguredServerOverride | — | n/a (idem) |
+| — | parse_edit_locally_url, job_answers_become_upstream_messages | ours (`parseEditLocallyUrl`, the messages of `EditLocallyJob`) |
+| — | `nc-daemon` edit_locally tests, `nc-testutils` testsingleitemdiscovery | ours (no upstream test for `EditLocallyVerificationJob` nor `SingleItemDiscoveryOptions`) |

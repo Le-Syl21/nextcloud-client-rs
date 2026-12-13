@@ -23,6 +23,7 @@ pub mod notify;
 pub mod selective;
 pub mod theme;
 pub mod tray;
+pub mod uri_scheme;
 pub mod wizard;
 
 use std::process::ExitCode;
@@ -43,6 +44,9 @@ pub struct RunOptions {
     /// Virtual files to open (`name.nextcloud`, a double click in the file
     /// manager): hydrated, then opened (`Application::openVirtualFile`).
     pub virtual_files: Vec<std::path::PathBuf>,
+    /// `nc://` links ([`uri_scheme`]): "Edit locally" of the web interface
+    /// and the login links.
+    pub links: Vec<String>,
 }
 
 /// Runs the GUI until the user quits.
@@ -60,20 +64,41 @@ pub fn run(options: RunOptions) -> ExitCode {
     let waker = engine::Waker::default();
     let (notices_tx, notices_rx) = std::sync::mpsc::channel();
     let socket = nc_daemon::control::default_socket_path(&location);
-    let show = options.virtual_files.is_empty();
+    // Application::parseOptions and handleUriSchemeRequest
+    let mut edits = Vec::new();
+    let mut logins = Vec::new();
+    for link in &options.links {
+        match uri_scheme::parse(link) {
+            Ok(uri_scheme::Action::Login { server_url }) => logins.push(server_url),
+            Ok(edit) => edits.push(edit),
+            Err(e) => {
+                log::warn!(target: "nextcloud.gui.urischemehandler", "Could not handle URI scheme request: {e}");
+                uri_scheme::show_warning(&e);
+            }
+        }
+    }
+    // Opening a file does not show the window; a login link does.
+    let show = (options.virtual_files.is_empty() && edits.is_empty()) || !logins.is_empty();
     let engine = match engine::connect(&location, notices_tx.clone(), waker.clone(), show) {
         Ok(e) => e,
-        Err(engine::StartError::AlreadyRunning) if !show => {
-            // The running instance hydrates; this launch waits and opens.
-            return if open_virtual_files(&socket, &options.virtual_files) {
+        Err(engine::StartError::AlreadyRunning) => {
+            // The running instance syncs; this launch waits and opens.
+            use nc_daemon::client::EngineClient;
+            let client = nc_daemon::client::Remote::new(&socket);
+            let mut ok = open_virtual_files(&socket, &options.virtual_files);
+            ok &= open_links(&client, &edits);
+            for server_url in logins {
+                let r = client.request(nc_daemon::control::Request::LoginLink { server_url });
+                ok &= r.blocking_recv().is_ok_and(|r| r["ok"] == true);
+            }
+            if show {
+                log::info!(target: "nextcloud.gui", "{}", engine::StartError::AlreadyRunning);
+            }
+            return if ok {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
             };
-        }
-        Err(engine::StartError::AlreadyRunning) => {
-            log::info!(target: "nextcloud.gui", "{}", engine::StartError::AlreadyRunning);
-            return ExitCode::SUCCESS;
         }
         Err(e) => {
             eprintln!("nc-client: {e}");
@@ -105,12 +130,28 @@ pub fn run(options: RunOptions) -> ExitCode {
     let config_file = location.config_file.to_string_lossy().into_owned();
     // Opening a virtual file does not show the window.
     let background = options.background || !show;
-    if !show {
+    for server_url in logins {
+        let _ = notices_tx.send(engine::Notice::Login(server_url));
+    }
+    // macOS sends the links as Apple events (QFileOpenEvent upstream).
+    #[cfg(target_os = "macos")]
+    {
+        let (socket, notices, waker) = (socket.clone(), notices_tx.clone(), waker.clone());
+        nc_platform::macos_url_events::install(move |url| {
+            handle_link_event(&url, &socket, &notices, &waker)
+        });
+    }
+    // FolderMan's constructor
+    let _ = std::thread::Builder::new()
+        .name("nc-uri-handler".to_owned())
+        .spawn(uri_scheme::register_uri_handler_for_local_editing);
+    if !options.virtual_files.is_empty() || !edits.is_empty() {
         let files = options.virtual_files.clone();
         let spawned = std::thread::Builder::new()
             .name("nc-open-virtual-files".to_owned())
             .spawn(move || {
                 open_virtual_files(&socket, &files);
+                open_links(&nc_daemon::client::Remote::new(&socket), &edits);
             });
         if let Err(e) = spawned {
             log::error!(target: "nextcloud.gui", "cannot open the virtual files: {e}");
@@ -139,6 +180,54 @@ pub fn run(options: RunOptions) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A link the system sent the running GUI (macOS): `handleUriSchemeRequest`.
+#[cfg(target_os = "macos")]
+fn handle_link_event(
+    url: &str,
+    socket: &std::path::Path,
+    notices: &std::sync::mpsc::Sender<engine::Notice>,
+    waker: &engine::Waker,
+) {
+    let socket = socket.to_owned();
+    match uri_scheme::parse(url) {
+        Ok(uri_scheme::Action::Login { server_url }) => {
+            let _ = notices.send(engine::Notice::Login(server_url));
+            waker.wake();
+        }
+        parsed => {
+            // The job waits for a sync: not on the event loop's thread.
+            let _ = std::thread::Builder::new()
+                .name("nc-open-link".to_owned())
+                .spawn(move || match parsed {
+                    Ok(edit) => {
+                        open_links(&nc_daemon::client::Remote::new(&socket), &[edit]);
+                    }
+                    Err(e) => {
+                        log::warn!(target: "nextcloud.gui.urischemehandler", "Could not handle URI scheme request: {e}");
+                        uri_scheme::show_warning(&e);
+                    }
+                });
+        }
+    }
+}
+
+/// The "Edit locally" links ([`uri_scheme::edit_locally`]), one after the
+/// other. False when one of them failed.
+fn open_links(client: &dyn nc_daemon::client::EngineClient, edits: &[uri_scheme::Action]) -> bool {
+    let mut ok = true;
+    for edit in edits {
+        if let uri_scheme::Action::OpenLocalEdit {
+            user_id,
+            rel_path,
+            token,
+        } = edit
+        {
+            ok &= uri_scheme::edit_locally(client, user_id, rel_path, token);
+        }
+    }
+    ok
 }
 
 /// `Application::openVirtualFile(filename)` (`application.cpp:1375-1395`)

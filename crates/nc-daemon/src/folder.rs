@@ -300,6 +300,10 @@ pub struct Folder {
     /// When the user switches vfs on or off but a sync is currently running
     /// the switch is deferred until the sync is done.
     vfs_on_off_switch_pending: bool,
+    /// The files whose `SyncEngine::itemDiscovered` is posted as
+    /// [`FolderEvent::ItemDiscovered`] (the edit-locally job connects to
+    /// the signal; posting every item would flood the queue).
+    watched_discovered: Rc<RefCell<std::collections::HashSet<String>>>,
 }
 
 impl Folder {
@@ -365,6 +369,7 @@ impl Folder {
             vfs,
             save_in_folders_with_placeholders: false,
             vfs_on_off_switch_pending: false,
+            watched_discovered: Rc::default(),
         };
         // check if the local path exists
         let folder_ok = folder.check_local_path();
@@ -708,6 +713,13 @@ impl Folder {
             p(FolderEvent::ItemCompleted(item.clone(), cat))
         }));
         let p = post(&self.tx);
+        let watched = self.watched_discovered.clone();
+        cbs.item_discovered = Some(Box::new(move |item| {
+            if watched.borrow().contains(&item.borrow().file) {
+                p(FolderEvent::ItemDiscovered(item.clone()))
+            }
+        }));
+        let p = post(&self.tx);
         cbs.transmission_progress = Some(Box::new(move |pi| {
             p(FolderEvent::TransmissionProgress(Box::new(pi.clone())))
         }));
@@ -827,6 +839,17 @@ impl Folder {
     /// The engine (`None` while it syncs).
     pub fn sync_engine(&mut self) -> Option<&mut SyncEngine> {
         self.engine.as_mut()
+    }
+
+    /// Posts (or stops posting) the engine's `itemDiscovered` of `file`
+    /// as [`FolderEvent::ItemDiscovered`].
+    pub fn watch_discovered(&self, file: &str, watch: bool) {
+        let mut w = self.watched_discovered.borrow_mut();
+        if watch {
+            w.insert(file.to_owned());
+        } else {
+            w.remove(file);
+        }
     }
 
     pub fn progress(&self) -> Option<&ProgressInfo> {
@@ -1687,7 +1710,16 @@ impl Folder {
                 .time_since_last_full_local_discovery
                 .is_none_or(|t| t.elapsed() > interval),
         };
-        if reliable_watcher && has_done_full_local_discovery && !periodic_full_local_discovery_now {
+        let single = engine.single_item_discovery_options();
+        if single.is_valid() && single.discovery_path != "/" {
+            log::info!(target: LOG, "Going to sync just one file");
+            let path = single.discovery_path.clone();
+            engine.set_local_discovery_options(LocalDiscoveryStyle::DatabaseAndFilesystem, [path]);
+            self.local_discovery_tracker.start_sync_partial_discovery();
+        } else if reliable_watcher
+            && has_done_full_local_discovery
+            && !periodic_full_local_discovery_now
+        {
             log::info!(target: LOG, "Allowing local discovery to read from the database");
             engine.set_local_discovery_options(
                 LocalDiscoveryStyle::DatabaseAndFilesystem,

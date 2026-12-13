@@ -57,6 +57,9 @@ impl Waker {
 pub enum Notice {
     /// A second launch asked to raise the window.
     Show,
+    /// An `nc://login/server:<url>` link: the account wizard on that
+    /// server.
+    Login(String),
     /// An event of the engine.
     Ui(Box<UiEvent>),
     /// The event stream ended (the engine stopped or the connection broke).
@@ -157,6 +160,12 @@ impl DaemonHooks for GuiHooks {
     ) {
         if request == Request::Show {
             let _ = self.notices.send(Notice::Show);
+            self.waker.wake();
+            let _ = reply.send(serde_json::json!({"ok": true}));
+            return;
+        }
+        if let Request::LoginLink { server_url } = request {
+            let _ = self.notices.send(Notice::Login(server_url));
             self.waker.wake();
             let _ = reply.send(serde_json::json!({"ok": true}));
             return;

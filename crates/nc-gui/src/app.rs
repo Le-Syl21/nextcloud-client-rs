@@ -364,6 +364,14 @@ impl App {
         }
     }
 
+    /// `OwncloudSetupWizard::runWizardForLoginFlow(serverUrl)`: a running
+    /// wizard is restarted on the server's login page.
+    pub fn open_login_wizard(&mut self, server_url: &str) {
+        let (w, start) = Wizard::login(server_url, self.used_folders());
+        self.dialog = Some(Dialog::Wizard(Box::new(w)));
+        self.wizard_out(vec![start]);
+    }
+
     fn open_reauth(&mut self, account: &str) {
         if self.dialog.is_some() {
             return;
@@ -480,6 +488,10 @@ impl App {
         while let Ok(n) = self.notices.try_recv() {
             match n {
                 Notice::Show => self.show_window(ctx),
+                Notice::Login(server_url) => {
+                    self.open_login_wizard(&server_url);
+                    self.show_window(ctx);
+                }
                 Notice::Ui(e) => {
                     self.on_event(ctx, &e);
                     let a = self.model.apply(*e);

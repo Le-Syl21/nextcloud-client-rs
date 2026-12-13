@@ -68,6 +68,19 @@ pub const TO_PERCENT_ENCODING_SLASH: &AsciiSet = &percent_encoding::NON_ALPHANUM
     .remove(b'~')
     .remove(b'/');
 
+/// Characters `QUrl::toPercentEncoding(s)` leaves alone: unreserved
+/// (`ALPHA DIGIT - . _ ~`).
+pub const TO_PERCENT_ENCODING: &AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// `QUrl::toPercentEncoding(s)`.
+pub fn to_percent_encoding(s: &str) -> String {
+    utf8_percent_encode(s, TO_PERCENT_ENCODING).to_string()
+}
+
 /// `QUrl::toPercentEncoding(s, "/")`.
 pub fn to_percent_encoding_keep_slash(s: &str) -> String {
     utf8_percent_encode(s, TO_PERCENT_ENCODING_SLASH).to_string()
@@ -546,6 +559,12 @@ impl Account {
     /// credentials' user.
     pub fn display_name(&self) -> String {
         display_name(&self.credentials().user, self.url())
+    }
+
+    /// `userIdAtHostWithPort()` (`account.cpp:214-223`): `davUser@host[:port]`,
+    /// the account of the `nc://open/` links.
+    pub fn user_id_at_host_with_port(&self) -> String {
+        display_name(&self.dav_user(), self.url())
     }
 
     /// `prettyName()` (`account.cpp:235-245`): the DAV display name, else

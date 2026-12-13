@@ -14,6 +14,7 @@ pub mod connection_validator;
 pub mod control;
 pub mod credentials;
 pub mod daemon;
+pub mod edit_locally;
 pub mod event;
 pub mod flow2auth;
 pub mod folder;

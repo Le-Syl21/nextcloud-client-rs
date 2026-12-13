@@ -18,6 +18,7 @@ inspection = ["nc-gui/inspection"]
 [dependencies]
 nc-gui.workspace = true
 clap.workspace = true
+percent-encoding.workspace = true
 
 # The executable icon and version information (build.rs), native Windows
 # builds only: winresource drives the Windows SDK resource compiler.

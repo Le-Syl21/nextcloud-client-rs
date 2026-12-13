@@ -26,7 +26,9 @@ struct Cli {
     logdebug: bool,
     /// Virtual files to open (`name.nextcloud`): they are downloaded by
     /// the running client, then opened with their default application.
-    #[arg(value_name = "FILE")]
+    /// Also `nc://` links: "Edit locally" of the server's web interface
+    /// (`nc://open/...`) and `nc://login/server:<url>`.
+    #[arg(value_name = "FILE|LINK")]
     files: Vec<PathBuf>,
 }
 
@@ -34,9 +36,28 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     nc_gui::logging::init(cli.logdebug);
     // Application::parseOptions: an argument ending in the virtual file
-    // suffix is a virtual file to open; other arguments are ignored.
-    let virtual_files = cli
+    // suffix is a virtual file to open, an `nc://` one a link; other
+    // arguments are ignored.
+    // The desktop entry passes URLs (%U): a local file may come as file://.
+    let (links, files): (Vec<PathBuf>, Vec<PathBuf>) = cli
         .files
+        .into_iter()
+        .map(
+            |f| match f.to_str().and_then(|s| s.strip_prefix("file://")) {
+                Some(path) => PathBuf::from(
+                    percent_encoding::percent_decode_str(path)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                ),
+                None => f,
+            },
+        )
+        .partition(|f| nc_gui::uri_scheme::is_link(&f.to_string_lossy()));
+    let links = links
+        .into_iter()
+        .map(|l| l.to_string_lossy().into_owned())
+        .collect();
+    let virtual_files = files
         .into_iter()
         .filter(|f| f.to_string_lossy().ends_with(nc_gui::VIRTUAL_FILE_SUFFIX))
         .collect();
@@ -44,5 +65,6 @@ fn main() -> ExitCode {
         background: cli.background,
         config: cli.config,
         virtual_files,
+        links,
     })
 }

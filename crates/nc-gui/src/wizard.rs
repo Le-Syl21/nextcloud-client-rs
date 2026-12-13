@@ -149,6 +149,20 @@ impl Wizard {
         (w, Out::StartLogin(server.to_owned()))
     }
 
+    /// The wizard of an `nc://login/server:<url>` link
+    /// (`startQmlWizardForLoginFlow`): the browser page for that server,
+    /// started at once.
+    pub fn login(server: &str, used: Vec<String>) -> (Self, Out) {
+        let mut w = Self::new(used);
+        w.server = server.to_owned();
+        w.step = Step::Browser {
+            login: None,
+            url: None,
+        };
+        w.busy = true;
+        (w, Out::StartLogin(server.to_owned()))
+    }
+
     /// The answer to `start-login`.
     pub fn on_login_started(&mut self, v: &Value) -> Vec<Out> {
         self.busy = false;

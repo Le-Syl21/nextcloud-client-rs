@@ -105,6 +105,12 @@ Section "nc-client"
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+  ; The nc:// links of the server's web interface ("Edit locally"), as
+  ; upstream's Nextcloud.wxs (for this user only, like the rest).
+  WriteRegStr HKCU "Software\Classes\nc" "" "URL:${APP} Protocol"
+  WriteRegStr HKCU "Software\Classes\nc" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\nc\DefaultIcon" "" "$INSTDIR\nc-client.exe"
+  WriteRegStr HKCU "Software\Classes\nc\shell\open\command" "" '"$INSTDIR\nc-client.exe" "%1"'
   SectionGetSize 0 $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
@@ -132,4 +138,8 @@ Section "Uninstall"
   RMDir "$LOCALAPPDATA\nc-client"
 
   DeleteRegKey HKCU "${UNINST_KEY}"
+  ; Only our own handler: another client may have registered nc:// since.
+  ReadRegStr $0 HKCU "Software\Classes\nc\shell\open\command" ""
+  StrCmp $0 '"$INSTDIR\nc-client.exe" "%1"' 0 +2
+    DeleteRegKey HKCU "Software\Classes\nc"
 SectionEnd

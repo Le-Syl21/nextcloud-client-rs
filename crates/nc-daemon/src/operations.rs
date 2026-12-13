@@ -195,6 +195,9 @@ pub fn handle(
             body,
         } => ocs(fm, &account, &method, path, body, reply),
         Request::CheckRename { folder, file } => check_rename(fm, &folder, &file, reply),
+        Request::EditLocally { user, path, token } => {
+            crate::edit_locally::start(fm, &user, &path, &token, reply)
+        }
         Request::RenameInvalid {
             folder,
             file,
@@ -221,7 +224,9 @@ pub fn handle(
                 Err(e) => answer(reply, error(e.to_string())),
             }
         }
-        Request::Show => answer(reply, error("this program has no window to show")),
+        Request::Show | Request::LoginLink { .. } => {
+            answer(reply, error("this program has no window to show"))
+        }
         r => answer(
             reply,
             error(format!("{} is not available here", r.command())),

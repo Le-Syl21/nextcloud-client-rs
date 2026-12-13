@@ -33,6 +33,8 @@ pub enum Event {
         crate::control::Request,
         tokio::sync::oneshot::Sender<crate::control::Response>,
     ),
+    /// A step of an edit-locally job ([`crate::edit_locally`]).
+    EditLocally(crate::edit_locally::Step),
     /// An operation of the hooks changed the configuration (it ran as a
     /// task, without the folder manager): reload it, then answer.
     Completed(Box<Completion>),
@@ -95,6 +97,9 @@ pub enum FolderEvent {
     LockFileDetected(String),
     /// `SyncEngine::started()`.
     EngineStarted,
+    /// `SyncEngine::itemDiscovered(item)`, for the files of
+    /// [`crate::folder::Folder::watch_discovered`].
+    ItemDiscovered(SyncFileItemPtr),
     /// `SyncEngine::itemCompleted(item, category)`.
     ItemCompleted(SyncFileItemPtr, ErrorCategory),
     /// `SyncEngine::transmissionProgress(progress)`.

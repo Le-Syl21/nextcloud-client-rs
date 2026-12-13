@@ -223,7 +223,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | LATER |
 | 19 | File actions window, socket API shell integration, FinderSync, File Provider | `integration/FileActionsWindow.qml`, `socketapi/*`, `shellextensionsserver.cpp`, `macOS/*` | N/A in v1 (LATER with file-manager extensions) |
 | 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | LATER |
-| 21 | Edit locally (`nc://open/…`) | `editlocally*.cpp`, `urischemehandler.cpp`, `tray/EditFileLocallyLoadingDialog.qml` | LATER (the `nc://login` URI is close to MUST: §3.4) |
+| 21 | Edit locally (`nc://open/…`) | `editlocally*.cpp`, `urischemehandler.cpp`, `tray/EditFileLocallyLoadingDialog.qml` | Done 2026-12-13 (§10 "Edit locally"), without the loading dialog; `nc://login/server:` too |
 | 22 | Governance labels | `GovernanceLabelsDialog.qml`, `governance/*` | LATER / N/A |
 | 23 | Updater dialogs | `updater/ocupdater.cpp` (Sparkle on macOS) | LATER |
 | 24 | Remote wipe (no screen) | `remotewipe.cpp` | MUST (already ported in `nc-daemon/src/remote_wipe.rs`) |
@@ -1042,8 +1042,9 @@ the handle in the `App`.
 There is no separate crate. Use the guard lock and the control endpoint
 from §2.3:
 
-- a second launch connects and sends `Show` (later also `OpenUri(nc://…)`
-  and command-line arguments, like KDSingleApplication's message);
+- a second launch connects and sends `Show` (with an `nc://login` link,
+  `login-link`; an `nc://open` link or a virtual file is handled by the
+  second launch itself through the engine's endpoint);
 - if the connection fails while the lock is held, report the process named
   in the lock file.
 
@@ -1651,10 +1652,50 @@ example).
   this machine was refused) and the disk image (no Mac); the manual CI
   run builds both.
 
+### Edit locally (2026-12-13)
+
+`nc://` links, ported from v35.0.5 (`urischemehandler.cpp`,
+`editlocallymanager.cpp`, `editlocallyverificationjob.cpp`,
+`editlocallyjob.cpp`):
+
+- `nc-client` takes `nc://` arguments (`uri_scheme::parse`, the
+  `parseUri` rows of `testurischemehandler.cpp` without the server
+  restriction, which this port does not have). A link given to a second
+  launch is handled by that launch through the running engine; the first
+  launch runs it on its own engine without showing the window.
+- `nc://open/<user@host[:port]>/<path>?token=…`: the engine
+  (`nc_daemon::edit_locally`, request `edit-locally`) checks the token and
+  the path, finds the account by `userIdAtHostWithPort`, asks the server
+  (`POST …/openlocaleditor/<token>`), finds the folder, lists the parent
+  (`LsColJob`), terminates a running sync, wipes the parent's blacklist
+  entry, syncs the file alone (`SyncEngine::SingleItemDiscoveryOptions`,
+  now in `nc-sync`, with `Folder::startSync`'s "Going to sync just one
+  file") and token-locks it when the server has `files_lock`. The GUI
+  opens the file and shows the lock notification, or the error as a
+  notification plus a message box, with upstream's messages.
+- `nc://login/server:<url>`: the account wizard, restarted on that
+  server's login page.
+- Registration: `x-scheme-handler/nc` in the desktop entry (`Exec=… %U`,
+  `file://` arguments are turned back into paths), `xdg-mime default`
+  inside an AppImage (`registerUriHandlerForLocalEditing`), and
+  `HKCU\Software\Classes\nc` written by the installer (removed at
+  uninstall only while it is still ours).
+- Differences: no "Opening file…" loading dialog; a sync that ends
+  without the file fails with "Could not find a file for local editing"
+  where upstream waits forever; the lock failure title names the file
+  (upstream misses its `.arg`). Walked against the itest Nextcloud
+  (files_lock enabled): a file in a folder not synced yet (the parent is
+  created, the file alone comes down), a root file, a file already locked,
+  a removed file, and the refusals (token, path, user, token of another
+  file). On macOS the scheme is declared in `Info.plist`
+  (`CFBundleURLTypes`) and the "get URL" Apple event (Qt's
+  `QFileOpenEvent` upstream) is handled through `NSAppleEventManager`
+  (`nc_platform::macos_url_events`); built by CI, not tried on a Mac.
+
 ### LATER (after v1)
 
 User status, unified search, Assistant, file details and sharing, Talk
-(chat reply, calls), edit locally (`nc://open`), the updater, the Explorer
+(chat reply, calls), the updater, the Explorer
 navigation pane, libcloudproviders, Windows policies, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 

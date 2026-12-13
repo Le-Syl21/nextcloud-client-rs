@@ -39,7 +39,7 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std", "all
 # UNUserNotificationCenter (`systray_mac_usernotifications.mm`)
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString", "NSObject", "NSDate"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString", "NSObject", "NSDate", "NSAppleEventDescriptor", "NSAppleEventManager", "objc2-core-services"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [dev-dependencies]

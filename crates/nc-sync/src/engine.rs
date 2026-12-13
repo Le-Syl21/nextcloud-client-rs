@@ -169,6 +169,31 @@ impl EngineAbortHandle {
 }
 
 /// The sync engine (`SyncEngine`).
+/// `SyncEngine::SingleItemDiscoveryOptions`: a sync that discovers one
+/// file only, from its parent folder (the edit-locally job).
+#[derive(Clone, Debug, Default)]
+pub struct SingleItemDiscoveryOptions {
+    /// The folder discovery starts from (`/` for the root).
+    pub discovery_path: String,
+    /// The file, relative to the sync root.
+    pub file_path_relative: String,
+    /// The parent folder's item (none for the root).
+    pub discovery_dir_item: Option<SyncFileItemPtr>,
+}
+
+impl SingleItemDiscoveryOptions {
+    /// `isValid()`.
+    pub fn is_valid(&self) -> bool {
+        !self.file_path_relative.is_empty()
+            && !self.discovery_path.is_empty()
+            && (self
+                .discovery_dir_item
+                .as_ref()
+                .is_some_and(|d| !d.borrow().is_empty())
+                || self.discovery_path == "/")
+    }
+}
+
 pub struct SyncEngine {
     account: Arc<Account>,
     /// Ends with '/'.
@@ -180,6 +205,7 @@ pub struct SyncEngine {
     ignore_hidden_files: bool,
     local_discovery_style: LocalDiscoveryStyle,
     local_discovery_paths: Vec<String>,
+    single_item_discovery_options: SingleItemDiscoveryOptions,
     last_local_discovery_style: LocalDiscoveryStyle,
     another_sync_needed: AnotherSyncNeeded,
     /// `_uploadLimit` / `_downloadLimit`, shared with the propagator.
@@ -307,6 +333,7 @@ impl SyncEngine {
             ignore_hidden_files: false,
             local_discovery_style: LocalDiscoveryStyle::FilesystemOnly,
             local_discovery_paths: Vec::new(),
+            single_item_discovery_options: SingleItemDiscoveryOptions::default(),
             last_local_discovery_style: LocalDiscoveryStyle::FilesystemOnly,
             another_sync_needed: AnotherSyncNeeded::NoFollowUpSync,
             network_limits: Arc::new(crate::propagator::NetworkLimits::default()),
@@ -540,6 +567,16 @@ impl SyncEngine {
         self.abort_handle().abort();
     }
 
+    /// `setSingleItemDiscoveryOptions(options)`: for the next sync only.
+    pub fn set_single_item_discovery_options(&mut self, options: SingleItemDiscoveryOptions) {
+        self.single_item_discovery_options = options;
+    }
+
+    /// `singleItemDiscoveryOptions()`.
+    pub fn single_item_discovery_options(&self) -> &SingleItemDiscoveryOptions {
+        &self.single_item_discovery_options
+    }
+
     /// `setLocalDiscoveryOptions(style, paths)`: normalizes the paths so that
     /// no path is contained in another.
     pub fn set_local_discovery_options(
@@ -583,6 +620,7 @@ impl SyncEngine {
         self.touched_files.borrow_mut().stop_clear_timer();
         let success = self.start_sync().await;
         // finalize(success)
+        self.single_item_discovery_options = SingleItemDiscoveryOptions::default();
         self.local_discovery_paths.clear();
         self.local_discovery_style = LocalDiscoveryStyle::FilesystemOnly;
         self.leading_and_trailing_spaces_files_allowed.clear();
@@ -852,13 +890,60 @@ impl SyncEngine {
             }));
         }
 
-        let root = discovery.create_root_job(RootJobSpec {
-            base_pin_state: nc_journal::pinstate::PinState::AlwaysLocal,
-            path: PathTuple::default(),
-            dir_item: None,
-            query_local: QueryMode::NormalQuery,
-            last_sync_timestamp: self.journal.key_value_store_get_int("last_sync", 0),
-        });
+        let single = self.single_item_discovery_options.clone();
+        if single.is_valid() {
+            discovery.list_exclusive_files = vec![single.file_path_relative.clone()];
+        }
+        let last_sync_timestamp = self.journal.key_value_store_get_int("last_sync", 0);
+        let single_valid = single.is_valid();
+        let root = match single.discovery_dir_item.filter(|_| single_valid) {
+            Some(dir_item) => {
+                discovery.data_fingerprint = self.journal.data_fingerprint();
+                let path = PathTuple {
+                    original: single.discovery_path.clone(),
+                    target: single.discovery_path.clone(),
+                    server: single.discovery_path.clone(),
+                    local: single.discovery_path.clone(),
+                };
+                let dir_file = dir_item.borrow().file.clone();
+                let rec = self
+                    .journal
+                    .get_file_record(dir_file.as_bytes())
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.is_valid());
+                let query_local = if rec.is_some() {
+                    QueryMode::NormalQuery
+                } else {
+                    QueryMode::ParentDontExist
+                };
+                use nc_journal::pinstate::PinState;
+                let base_pin_state = if self.sync_options.vfs.mode() == crate::vfs::VfsMode::Off {
+                    PinState::AlwaysLocal
+                } else if rec.is_none() {
+                    PinState::OnlineOnly
+                } else {
+                    self.journal
+                        .internal_pin_states()
+                        .raw_for_path(dir_file.as_bytes())
+                        .unwrap_or(PinState::Unspecified)
+                };
+                discovery.create_root_job(RootJobSpec {
+                    base_pin_state,
+                    path,
+                    dir_item: Some(dir_item),
+                    query_local,
+                    last_sync_timestamp,
+                })
+            }
+            None => discovery.create_root_job(RootJobSpec {
+                base_pin_state: nc_journal::pinstate::PinState::AlwaysLocal,
+                path: PathTuple::default(),
+                dir_item: None,
+                query_local: QueryMode::NormalQuery,
+                last_sync_timestamp,
+            }),
+        };
         let abort = self.discovery_abort.clone();
         let result = discovery.run(root, &abort).await;
         self.remote_root_etag = remote_root_etag.borrow().clone();

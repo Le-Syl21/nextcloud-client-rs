@@ -106,6 +106,12 @@ pub enum Request {
     /// Raise the main window (a second GUI launch, like
     /// KDSingleApplication's message).
     Show,
+    /// An `nc://login/server:<url>` link given to a second GUI launch: the
+    /// running GUI starts the account wizard on that server
+    /// (`OwncloudSetupWizard::runWizardForLoginFlow`).
+    LoginLink {
+        server_url: String,
+    },
     /// Add an account with an app password, or replace the credentials of
     /// the account with the same server and login name (`ncsync account
     /// add --app-password-file`).
@@ -244,6 +250,19 @@ pub enum Request {
     AcceptInvalidName {
         folder: String,
         file: String,
+    },
+    /// "Edit locally" of the server's web interface
+    /// (`nc://open/<user>/<path>?token=<token>`, `EditLocallyManager`):
+    /// the server confirms the token, the file is synced (one file only,
+    /// `SingleItemDiscoveryOptions`) and locked when the server supports
+    /// locks; answered with the local `path` to open, or `ok` false with
+    /// an `error` id ([`crate::edit_locally`]).
+    EditLocally {
+        /// `userIdAtHostWithPort` of the account (`user@host[:port]`).
+        user: String,
+        /// The file, relative to the user's root on the server.
+        path: String,
+        token: String,
     },
     /// The client-wide settings the GUI edits ([`crate::gui_settings`]).
     GetSettings,
@@ -581,8 +600,13 @@ async fn stream_events(
 pub fn request(path: &Path, request: &Request) -> std::io::Result<Response> {
     use std::io::{BufRead, Write};
     let mut stream = crate::transport::connect(path)?;
-    // A reload waits for the syncs of removed folders to stop.
-    stream.set_read_timeout(Some(crate::daemon::SHUTDOWN_GRACE * 2))?;
+    // A reload waits for the syncs of removed folders to stop; "edit
+    // locally" waits for the file's sync.
+    let timeout = match request {
+        Request::EditLocally { .. } => crate::client::HYDRATION_TIMEOUT,
+        _ => crate::daemon::SHUTDOWN_GRACE * 2,
+    };
+    stream.set_read_timeout(Some(timeout))?;
     let mut text = serde_json::to_string(request).map_err(std::io::Error::other)?;
     text.push('\n');
     stream.write_all(text.as_bytes())?;

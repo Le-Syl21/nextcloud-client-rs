@@ -24,6 +24,12 @@ official Nextcloud desktop client v34.0.5.
 - Packages: a macOS disk image (signed and notarized at a release), an AppImage of
   `nc-client` for Linux x86_64 and aarch64 (its autostart entry starts the AppImage), and
   the Windows installer opens on a welcome page with its own picture.
+- "Edit locally" from the server's web interface (`nc://open/…` links), as upstream: the
+  server confirms the link, the file is synced alone (its folder too if needed) and locked
+  when the server has file locks, then opened; `nc://login/server:<url>` opens the account
+  wizard on that server. Linux registers the links in the desktop entry (and with
+  `xdg-mime` inside the AppImage), the Windows installer for the user, macOS in the app
+  bundle.
 - macOS: notifications go through the system's notification center
   (`UNUserNotificationCenter`) when `nc-client.app` runs, as upstream: permission asked at
   start, banners shown even while the app is in front.

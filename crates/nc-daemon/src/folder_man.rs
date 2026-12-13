@@ -146,6 +146,8 @@ pub struct FolderMan {
     pending_vfs_switches: HashMap<FolderId, bool>,
     /// The events for a GUI ([`Self::subscribe`]).
     ui: tokio::sync::broadcast::Sender<UiEvent>,
+    /// The edit-locally jobs waiting for a folder's sync.
+    edit_locally: crate::edit_locally::Jobs,
 }
 
 impl FolderMan {
@@ -184,12 +186,23 @@ impl FolderMan {
             remote_wipes: HashMap::new(),
             unloading: HashMap::new(),
             ui: tokio::sync::broadcast::channel(UI_EVENT_CAPACITY).0,
+            edit_locally: Default::default(),
         };
         fm.etag_poll_timer
             .start(tx, |g| Event::FolderMan(FolderManEvent::EtagPollTimer(g)));
         fm.time_scheduler
             .start(tx, |g| Event::FolderMan(FolderManEvent::TimeScheduler(g)));
         fm
+    }
+
+    /// The edit-locally jobs ([`crate::edit_locally`]).
+    pub(crate) fn edit_locally_jobs(&mut self) -> &mut crate::edit_locally::Jobs {
+        &mut self.edit_locally
+    }
+
+    /// The queue of the daemon's events.
+    pub(crate) fn sender(&self) -> &UnboundedSender<Event> {
+        &self.tx
     }
 
     /// The requests for the owner accumulated since the last call.
@@ -690,11 +703,11 @@ impl FolderMan {
         self.folder_map.get_mut(alias)
     }
 
-    fn folder_by_id(&self, id: FolderId) -> Option<&Folder> {
+    pub(crate) fn folder_by_id(&self, id: FolderId) -> Option<&Folder> {
         self.aliases.get(&id).and_then(|a| self.folder_map.get(a))
     }
 
-    fn folder_by_id_mut(&mut self, id: FolderId) -> Option<&mut Folder> {
+    pub(crate) fn folder_by_id_mut(&mut self, id: FolderId) -> Option<&mut Folder> {
         let alias = self.aliases.get(&id)?;
         self.folder_map.get_mut(alias)
     }
@@ -1736,6 +1749,7 @@ impl FolderMan {
             Event::Folder(id, e) => self.handle_folder_event(id, e),
             Event::Watcher(id, e) => self.handle_watcher_event(id, e),
             Event::Push(account_id, e) => self.handle_push_event(&account_id, e),
+            Event::EditLocally(step) => crate::edit_locally::handle(self, step),
             Event::Control(..)
             | Event::Completed(_)
             | Event::Shutdown
@@ -1858,9 +1872,19 @@ impl FolderMan {
                 }
                 return;
             }
+            FolderEvent::ItemDiscovered(item) => {
+                crate::edit_locally::item_discovered(self, id, &item);
+                return;
+            }
             e => e,
         };
         let ui = self.ui_event_of(id, &event);
+        // The edit-locally jobs watch these once the folder handled them.
+        let edit_locally = match &event {
+            FolderEvent::ItemCompleted(item, _) => Some(Some(item.clone())),
+            FolderEvent::EngineFinished(..) => Some(None),
+            _ => None,
+        };
         let Some(f) = self.folder_by_id_mut(id) else {
             return;
         };
@@ -1868,7 +1892,8 @@ impl FolderMan {
             FolderEvent::EtagJobFinished(..)
             | FolderEvent::ScheduledSyncTimer(_)
             | FolderEvent::LockFileStateFinished(_)
-            | FolderEvent::LockFileDetected(_) => Vec::new(),
+            | FolderEvent::LockFileDetected(_)
+            | FolderEvent::ItemDiscovered(_) => Vec::new(),
             FolderEvent::ScheduleSelfTimer(g) => {
                 if f.schedule_self_timer_fired(g) {
                     vec![FolderAction::Schedule]
@@ -1918,6 +1943,11 @@ impl FolderMan {
             self.emit(|| ui.resolve());
         }
         self.run_actions(id, actions);
+        match edit_locally {
+            Some(Some(item)) => crate::edit_locally::item_completed(self, id, &item),
+            Some(None) => crate::edit_locally::sync_finished(self, id),
+            None => {}
+        }
     }
 
     /// The [`UiEvent`] of an engine signal. A completed item is read once

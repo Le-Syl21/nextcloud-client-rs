@@ -31,6 +31,14 @@ pub fn show(title: &str, body: &str) {
     });
 }
 
+/// [`show`] from the calling thread: a launch that ends right after
+/// (a second launch handing over an `nc://` link) must not lose it.
+pub fn show_now(title: &str, body: &str) {
+    if let Err(e) = send(title, body) {
+        log::info!(target: "nextcloud.gui.notify", "notification not shown: {e}");
+    }
+}
+
 #[cfg(not(windows))]
 fn send(title: &str, body: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
