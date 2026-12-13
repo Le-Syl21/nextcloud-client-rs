@@ -18,6 +18,7 @@ pub mod account;
 pub mod capabilities;
 pub mod client_status;
 pub mod decompress;
+pub mod e2ee_jobs;
 pub mod http_client;
 pub mod jobs;
 pub mod push_notifications;

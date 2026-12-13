@@ -12,6 +12,12 @@ official Nextcloud desktop client v34.0.5.
   checked against the OpenSSL command line, and the encrypted folder metadata (versions
   1.0 to 2.1, sharing, file drop, signatures) checked against the official client's own
   code in both directions. Not used by the sync yet.
+- `ncsync e2ee status|setup|show-mnemonic|forget`: set up an account's end-to-end
+  encryption keys, reading them from the server with the 12-word mnemonic or generating
+  them on a first device; keys made by the official client are read and the official
+  client reads ours. They are kept in the keyring (or 0600 files without one).
+- The end-to-end encryption capability follows the official client (a disabled app means
+  version 0, a version needs a minor number).
 
 ## 0.1.0-beta.7 (2026-12-13)
 

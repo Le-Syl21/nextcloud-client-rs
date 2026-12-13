@@ -3082,6 +3082,7 @@ dependencies = [
  "log",
  "md-5",
  "nc-dav",
+ "nc-e2ee",
  "nc-journal",
  "nc-platform",
  "nc-shellext",
@@ -3103,6 +3104,7 @@ dependencies = [
  "uuid",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]

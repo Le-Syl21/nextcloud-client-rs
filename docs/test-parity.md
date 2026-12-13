@@ -1441,3 +1441,13 @@ checksum and its skip switch), `rust_only_v1_2_migrates_to_v2`,
 |---|---|---|
 | initTestCase | securefiledrop_init_test_case (`secure_file_drop_fixture`) | ported; its `QEXPECT_FAIL(Abort)` check passes and is asserted |
 | testMoveFileDropMetadata | test_move_file_drop_metadata | ported (upstream aborts at `QEXPECT_FAIL`); also checks the file drop is gone from the new document |
+
+## E2EE account keys (`clientsideencryption.cpp` key flow, `clientsideencryptionjobs.cpp`; no upstream unit test)
+
+rust_only: `nc-e2ee/src/account.rs` (`private_key_round_trip_through_the_server_format`,
+`deprecated_derivations_are_tried`), `nc-dav/src/e2ee_jobs.rs`
+(`form_body_is_percent_encoded_like_qt`), `nc-dav/src/capabilities.rs`
+(`end_to_end_encryption_capability`), `nc-daemon/src/e2ee.rs`
+(`keyring_items_use_upstream_names`, `files_without_keyring`). The flow
+itself is proven against the official client and a real server by
+`tools/e2ee/run-keys-interop.sh` (docs/e2ee-plan.md, E3).

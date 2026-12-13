@@ -1,6 +1,9 @@
 # End-to-end encryption (E2EE) plan
 
-Status: study, 2026-12-13. Phases are marked done in §9 as they land.
+Status, 2026-12-13: E0–E3 done (crypto, folder metadata, account keys),
+each proven against the official client's own code; E4–E7 remain (the
+sync engine does not use E2EE yet, encrypted folders stay blacklisted as
+before). Phases are marked done in §9 as they land.
 
 Goal: end-to-end encryption the way the official client does it, so that a
 folder encrypted by `nc-client`/`ncsyncd` is readable by the official
@@ -556,11 +559,35 @@ in both directions, a third user cannot read it, and the 2.0 documents
 have the same keys in the same order. Upstream cannot read its own 1.2
 output (D12, confirmed); we read it.
 
-### E3. Account keys on a real server
+### E3. Account keys on a real server — done
 
 OCS jobs (§3.6) in `nc-dav`, capability fixes, `ClientSideEncryption`
 init in `nc-daemon` (keychain, server, generation, mnemonic), `ncsync e2ee`
 subcommands, control requests. Proof: matrix rows 1–2 on the docker stack.
+
+Done: `nc_dav::e2ee_jobs` (every call of §3.6, the `e2e-token` placement
+copied from the jobs: query on v1, header on v2), the capability rules
+(`enabled=false` → 0.0, minor version required, `NCRS_E2EE_API_VERSION`
+override), `nc_e2ee::account` (private key for the server, the three
+derivations, `checkEncryptionIsWorking`), `nc_daemon::e2ee`
+(`initialize_from_server`: fetch or generate; `E2eeVault`: keyring items
+`<user>_e2e-private|certificate|mnemonic:<url>/:<id>` of service `ncsyncd`,
+or 0600 files in the state directory, plus a read-only systemd credential
+`<credential>-e2e-mnemonic`), `ncsync e2ee status|setup|show-mnemonic|forget`.
+Not done in E3: control requests to a running daemon (the daemon does not
+use the keys before E4), the takeover of the official client's E2EE
+keychain items (E6).
+
+Proof (`tools/e2ee/run-keys-interop.sh`, 2026-12-13, NC 34.0.7 +
+end_to_end_encryption 2.6.0): the official `ClientSideEncryption`
+(`e2ee-oracle server-init`: `getPublicKeyFromServer` with a gnome-keyring
+in its container and its passphrase dialog answered) generated a user's
+keys and `ncsync e2ee setup --mnemonic-file` read them (same certificate);
+`ncsync e2ee setup --generate` created another user's keys (CSR signed by
+the server, private key stored) and the official client read them with the
+printed mnemonic, including its `checkEncryptionIsWorking`. The server app
+refuses clients whose User-Agent is not a Nextcloud client's (403); ours
+(`mirall/…`) passes.
 
 ### E4. Engine read path
 
@@ -568,6 +595,17 @@ Discovery metadata fetch, mangled names, nested folders (root lookup),
 download + decrypt, unblacklisting when E2EE becomes ready, `--e2ee-…` for
 `ncsync sync`; FakeServer E2EE endpoints; build `nextcloudcmd-e2ee`. Proof:
 matrix row 4 (read side).
+
+Starting points left by E3: the account needs `Account::e2e()` (an
+`Option<Arc<E2eKeys>>` the daemon fills from `E2eeVault::load` at start
+and after `ncsync e2ee setup`, with `keys_still_on_server` as upstream's
+`checkServerHasSavedKeys`), then `nc_e2ee::metadata::E2eContext` is built
+from it. The engine oracle can reuse `e2ee-oracle server-init` (it already
+sets up an upstream `Account` with real keys against the server): patching
+nextcloudcmd the way `nextcloudcmd-vfs.patch` does, call
+`account->e2e()->getPublicKeyFromServer()` with the same dialog answer
+before the sync starts, with a gnome-keyring in the container
+(`dbus-run-session`, as `run-keys-interop.sh` does).
 
 ### E5. Engine write path
 

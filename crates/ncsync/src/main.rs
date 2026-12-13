@@ -15,6 +15,7 @@
 
 mod config_cmds;
 mod control_cmds;
+mod e2ee_cmds;
 mod netrc;
 mod provisioning;
 mod vfs_cmds;
@@ -70,6 +71,13 @@ enum Command {
     Handback {
         #[command(flatten)]
         args: config_cmds::HandbackArgs,
+        #[command(flatten)]
+        config: config_cmds::ConfigArgs,
+    },
+    /// End-to-end encryption keys of an account.
+    E2ee {
+        #[command(subcommand)]
+        cmd: e2ee_cmds::E2eeCommand,
         #[command(flatten)]
         config: config_cmds::ConfigArgs,
     },
@@ -237,6 +245,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Sync(args) => run_sync(args),
         Command::Account { cmd, config } => config_cmds::run_account(cmd, config),
+        Command::E2ee { cmd, config } => e2ee_cmds::run(cmd, config),
         Command::Folder { cmd, config } => config_cmds::run_folder(cmd, config),
         Command::Takeover { args, config } => config_cmds::run_takeover(args, config),
         Command::Handback { args, config } => config_cmds::run_handback(args, config),

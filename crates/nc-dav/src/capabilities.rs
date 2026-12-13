@@ -555,9 +555,8 @@ impl Capabilities {
         file_actions_by_mime_type
     }
 
-    /// `clientSideEncryptionAvailable()`. E2EE is not supported by this port;
-    /// the capability is still read so encrypted folders are handled like the
-    /// official client does without E2EE set up.
+    /// `clientSideEncryptionAvailable()`: enabled, and an `api-version`
+    /// whose major and minor parts are numbers (major ≥ 1).
     pub fn client_side_encryption_available(&self) -> bool {
         let Some(props) = self.section("end-to-end-encryption") else {
             return false;
@@ -569,22 +568,56 @@ impl Capabilities {
             .get("api-version")
             .map(|v| to_byte_array(Some(v)))
             .unwrap_or_else(|| "1.0".to_owned());
-        version
-            .split('.')
-            .next()
-            .is_some_and(|m| m.parse::<i32>().is_ok())
+        let mut parts = version.split('.');
+        // QByteArray::toInt: optional surrounding spaces, sign, digits.
+        let int = |p: Option<&str>| p.and_then(|p| p.trim().parse::<i32>().ok());
+        let Some(major) = int(parts.next()) else {
+            log::warn!(target: "nextcloud.sync.server.capabilities", "Didn't understand version scheme (major), E2EE disabled {version}");
+            return false;
+        };
+        let minor = match parts.next() {
+            None => {
+                log::warn!(target: "nextcloud.sync.server.capabilities", "Didn't understand version scheme (minor), E2EE disabled {version}");
+                return false;
+            }
+            Some(p) => match int(Some(p)) {
+                Some(m) => m,
+                None => {
+                    log::warn!(target: "nextcloud.sync.server.capabilities", "Didn't understand version scheme (minor), E2EE disabled {version}");
+                    return false;
+                }
+            },
+        };
+        let available = major >= 1 && minor >= 0;
+        if !available {
+            log::info!(target: "nextcloud.sync.server.capabilities", "Incompatible E2EE API version: {version}");
+        }
+        available
     }
 
-    /// `clientSideEncryptionVersion()`.
+    /// `clientSideEncryptionVersion()`: 1.0 without the capability, 0.0
+    /// when it is disabled. `NCRS_E2EE_API_VERSION` overrides the server's
+    /// value (tests of the 1.2 format against a 2.x server).
     pub fn client_side_encryption_version(&self) -> f64 {
         let Some(props) = self.section("end-to-end-encryption") else {
             return 1.0;
         };
+        if !to_bool(props.get("enabled")) {
+            return 0.0;
+        }
+        if let Some(v) = std::env::var("NCRS_E2EE_API_VERSION")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            return v;
+        }
         props
             .get("api-version")
             .map(|v| to_byte_array(Some(v)))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1.0)
+            .unwrap_or_else(|| "1.0".to_owned())
+            .trim()
+            .parse()
+            .unwrap_or(0.0)
     }
 }
 
@@ -592,6 +625,36 @@ impl Capabilities {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `clientSideEncryptionAvailable()` / `clientSideEncryptionVersion()`.
+    #[test]
+    fn end_to_end_encryption_capability() {
+        let caps = |v: Value| Capabilities::from_json(json!({ "end-to-end-encryption": v }));
+        let c = caps(json!({"enabled": true, "api-version": "2.1"}));
+        assert!(c.client_side_encryption_available());
+        assert_eq!(c.client_side_encryption_version(), 2.1);
+        let c = caps(json!({"enabled": false, "api-version": "2.1"}));
+        assert!(!c.client_side_encryption_available());
+        assert_eq!(c.client_side_encryption_version(), 0.0);
+        let c = caps(json!({"enabled": true}));
+        assert!(c.client_side_encryption_available());
+        assert_eq!(c.client_side_encryption_version(), 1.0);
+        // No minor version, or a non-numeric one: not available.
+        assert!(
+            !caps(json!({"enabled": true, "api-version": "2"})).client_side_encryption_available()
+        );
+        assert!(
+            !caps(json!({"enabled": true, "api-version": "2.x"}))
+                .client_side_encryption_available()
+        );
+        assert!(
+            !caps(json!({"enabled": true, "api-version": "0.9"}))
+                .client_side_encryption_available()
+        );
+        let none = Capabilities::from_json(json!({}));
+        assert!(!none.client_side_encryption_available());
+        assert_eq!(none.client_side_encryption_version(), 1.0);
+    }
 
     /// `ncAssistantEnabled()` (capabilities.cpp): enabled and 1.0.9 or
     /// later.

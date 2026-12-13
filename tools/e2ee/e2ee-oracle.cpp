@@ -16,9 +16,15 @@
  *   e2ee-oracle read METADATA.json SIGNATURE_FILE [DATADIR OUTDIR]
  *       prints {"valid":…, "version":…, "files":[…]}; with DATADIR, decrypts
  *       every file found there into OUTDIR/<original name>.
+ *   e2ee-oracle server-init URL USER PASSWORD [MNEMONIC]
+ *       runs ClientSideEncryption's server flow (getPublicKeyFromServer:
+ *       fetch and decrypt the keys, or generate them when the user has none)
+ *       against a real server, answering the passphrase dialog with
+ *       MNEMONIC; prints {"initialized":…, "mnemonic":…, "fingerprint":…}.
  */
 
-#include <QCoreApplication>
+#include <QApplication>
+#include <QInputDialog>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -31,6 +37,7 @@
 #define private public
 #define protected public
 #include "account.h"
+#include "creds/httpcredentials.h"
 #include "clientsideencryption.h"
 #include "foldermetadata.h"
 #include "rootencryptedfolderinfo.h"
@@ -185,17 +192,77 @@ int read(const AccountPtr &account, const QStringList &args)
     return metadata.isValid() ? 0 : 1;
 }
 
+// HttpCredentials with askFromUser() (nextcloudcmd's HttpCredentialsText).
+class OracleCredentials : public HttpCredentials
+{
+public:
+    OracleCredentials(const QString &user, const QString &password)
+        : HttpCredentials(user, password)
+    {
+    }
+    void askFromUser() override
+    {
+        _ready = true;
+        Q_EMIT asked();
+    }
+};
+
+int serverInit(const QStringList &args)
+{
+    auto account = Account::create();
+    account->setCredentials(new OracleCredentials(args.value(1), args.value(2)));
+    account->setUrl(QUrl(args.value(0)));
+    QVariantMap caps;
+    caps[QStringLiteral("end-to-end-encryption")] = QVariantMap{{QStringLiteral("enabled"), true}, {QStringLiteral("api-version"), qEnvironmentVariable("ORACLE_API", "2.0")}};
+    account->setCapabilities(caps);
+    account->setAskUserForMnemonic(true);
+    account->setE2eEncryptionKeysGenerationAllowed(true);
+    const auto mnemonic = args.value(3);
+    // The passphrase dialog of decryptPrivateKey(), answered like a user.
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, [mnemonic]() {
+        if (auto dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+            dialog->setTextValue(mnemonic);
+            dialog->accept();
+        }
+    });
+    answer.start(100);
+    auto e2e = account->e2e();
+    QEventLoop loop;
+    bool finished = false;
+    QObject::connect(e2e, &ClientSideEncryption::initializationFinished, &loop, [&]() {
+        finished = true;
+        loop.quit();
+    });
+    QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+    e2e->getPublicKeyFromServer();
+    loop.exec();
+    const auto &cert = e2e->getCertificateInformation();
+    const bool working = !e2e->getPrivateKey().isEmpty() && e2e->checkEncryptionIsWorking(cert);
+    const QJsonObject result{
+        {QStringLiteral("finished"), finished},
+        {QStringLiteral("initialized"), working},
+        {QStringLiteral("mnemonic"), e2e->getMnemonic()},
+        {QStringLiteral("fingerprint"), QString::fromUtf8(e2e->certificateSha256Fingerprint())},
+    };
+    std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << "\n";
+    return working ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
     auto args = app.arguments().mid(1);
     if (args.isEmpty()) {
         std::cerr << "usage: e2ee-oracle write|read ...\n";
         return 2;
     }
     const auto command = args.takeFirst();
+    if (command == QStringLiteral("server-init")) {
+        return serverInit(args);
+    }
     FakeQNAM qnam({});
     const auto account = makeAccount(&qnam);
     if (command == QStringLiteral("write")) {

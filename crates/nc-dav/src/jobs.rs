@@ -673,18 +673,50 @@ pub async fn json_api_request(
         }
         _ => Body::empty(),
     };
-    // The query is kept out of the percent-encoded path.
     let (base, query) = p.split_once('?').unwrap_or((&p, ""));
-    let path = account.account_path_for(base);
-    let uri_str = format!(
-        "{}?{}",
-        account
-            .uri(&path)
-            .map(|u| u.to_string())
-            .unwrap_or_default(),
-        query
-    );
-    let reply = match uri_str.parse::<http::Uri>() {
+    let reply = account_request(account, verb, base, query, headers, body, opts).await;
+    if !reply.is_ok() {
+        let status = reply.http_status as i32;
+        return (None, status, reply);
+    }
+    let text = String::from_utf8_lossy(&reply.body).into_owned();
+    let mut status_code = 0;
+    if text.contains("<?xml version=\"1.0\"?>") {
+        if let Some(code) = capture_number(&text, "<statuscode>") {
+            status_code = code;
+        }
+    } else if text.is_empty() && reply.http_status == 304 {
+        status_code = 304;
+    } else if let Some(code) = capture_number(&text, "\"statuscode\":") {
+        status_code = code;
+    }
+    let json = serde_json::from_str(&text).ok();
+    (json, status_code, reply)
+}
+
+/// A request to `makeAccountUrl(path)` with a raw (already encoded)
+/// query, which is kept out of the percent-encoded path; the OCS jobs that
+/// are not plain JSON calls (E2EE metadata, keys, locks) use it.
+pub async fn account_request(
+    account: &Account,
+    verb: Method,
+    path: &str,
+    query: &str,
+    headers: HeaderMap,
+    body: Body,
+    opts: &JobOptions,
+) -> Reply {
+    let path = account.account_path_for(path);
+    let base = account
+        .uri(&path)
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    let uri_str = if query.is_empty() {
+        base
+    } else {
+        format!("{base}?{query}")
+    };
+    match uri_str.parse::<http::Uri>() {
         Ok(uri) => {
             let url = uri.to_string();
             let (mut req, request_id) = account.build_request(verb, uri, headers, body);
@@ -713,24 +745,7 @@ pub async fn json_api_request(
             String::new(),
             &TransportError::Other(e.to_string()),
         ),
-    };
-    if !reply.is_ok() {
-        let status = reply.http_status as i32;
-        return (None, status, reply);
     }
-    let text = String::from_utf8_lossy(&reply.body).into_owned();
-    let mut status_code = 0;
-    if text.contains("<?xml version=\"1.0\"?>") {
-        if let Some(code) = capture_number(&text, "<statuscode>") {
-            status_code = code;
-        }
-    } else if text.is_empty() && reply.http_status == 304 {
-        status_code = 304;
-    } else if let Some(code) = capture_number(&text, "\"statuscode\":") {
-        status_code = code;
-    }
-    let json = serde_json::from_str(&text).ok();
-    (json, status_code, reply)
 }
 
 fn capture_number(text: &str, prefix: &str) -> Option<i32> {

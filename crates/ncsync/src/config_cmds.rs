@@ -220,7 +220,7 @@ pub(crate) fn context(config: &ConfigArgs, http: Option<&HttpArgs>) -> Result<Co
     Ok(Context { location, http })
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -278,7 +278,7 @@ async fn login_in_terminal(
     manage::finish_login(ctx, &flow, |e| eprintln!("Warning: {e}")).await
 }
 
-fn keyring(ctx: &Context) -> Option<Box<dyn SecretStore>> {
+pub(crate) fn keyring(ctx: &Context) -> Option<Box<dyn SecretStore>> {
     ctx.secret_store()
         .map(|s| Box::new(s) as Box<dyn SecretStore>)
 }

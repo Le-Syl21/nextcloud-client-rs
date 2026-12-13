@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account;
 pub mod cms;
 pub mod gcm;
 pub mod helper;

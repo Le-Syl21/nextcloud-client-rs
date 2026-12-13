@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 nc-journal.workspace = true
 nc-dav.workspace = true
+nc-e2ee.workspace = true
+zeroize = "1.9.2"
 nc-sync.workspace = true
 nc-platform.workspace = true
 nc-shellext.workspace = true
