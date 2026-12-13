@@ -200,6 +200,17 @@ pub fn handle(
         Request::CreateRemoteFolder { account, path } => {
             create_remote_folder(fm, &account, path, reply)
         }
+        Request::ShellCustomStates { path } => crate::shellext::custom_states(
+            fm,
+            &path,
+            reply,
+            crate::shellext::IS_SHARED_INVALIDATION_INTERVAL_MS,
+        ),
+        Request::ShellThumbnail {
+            path,
+            width,
+            height,
+        } => crate::shellext::thumbnail(fm, &path, width, height, reply),
         Request::Ocs {
             account,
             method,

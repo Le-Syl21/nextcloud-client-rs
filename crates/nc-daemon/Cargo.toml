@@ -13,6 +13,7 @@ nc-journal.workspace = true
 nc-dav.workspace = true
 nc-sync.workspace = true
 nc-platform.workspace = true
+nc-shellext.workspace = true
 interprocess.workspace = true
 dirs.workspace = true
 log.workspace = true

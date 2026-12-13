@@ -277,6 +277,92 @@ fn rust_only_registration_keys() {
     );
 }
 
+/// `registerShellExtension` / `unregisterShellExtensions`, and the sync
+/// root values that name the classes.
+#[test]
+fn rust_only_shell_extension_registration() {
+    let classes = ShellExtensionClasses {
+        app_id: "{00000000-0000-4000-8000-00000000AA01}".to_owned(),
+        app_id_name: "ncrs test shellext".to_owned(),
+        classes: vec![
+            (
+                "thumb".to_owned(),
+                "{00000000-0000-4000-8000-00000000AA02}".to_owned(),
+            ),
+            (
+                "state".to_owned(),
+                "{00000000-0000-4000-8000-00000000AA03}".to_owned(),
+            ),
+        ],
+    };
+    assert!(register_shell_extension(&classes, r"C:\x\nc_shellext.dll"));
+    let hkcu = windows_registry::CURRENT_USER;
+    let app = hkcu
+        .open(format!(r"Software\Classes\AppID\{}", classes.app_id))
+        .unwrap();
+    assert_eq!(app.get_string("DllSurrogate").unwrap(), "");
+    for (name, clsid) in &classes.classes {
+        let class = hkcu
+            .open(format!(r"Software\Classes\CLSID\{clsid}"))
+            .unwrap();
+        assert_eq!(class.get_string("AppID").unwrap(), classes.app_id);
+        assert_eq!(&class.get_string("").unwrap(), name);
+        let server = hkcu
+            .open(format!(r"Software\Classes\CLSID\{clsid}\InprocServer32"))
+            .unwrap();
+        assert_eq!(server.get_string("").unwrap(), r"C:\x\nc_shellext.dll");
+        assert_eq!(server.get_string("ThreadingModel").unwrap(), "Apartment");
+    }
+    unregister_shell_extensions(&classes);
+    assert!(
+        hkcu.open(format!(r"Software\Classes\AppID\{}", classes.app_id))
+            .is_err()
+    );
+    assert!(
+        hkcu.open(format!(r"Software\Classes\CLSID\{}", classes.classes[0].1))
+            .is_err()
+    );
+
+    // a sync root registered with the classes names them; the values go
+    // with `unregisterSyncRootShellExtensions`
+    let root = TestRoot::new("shx");
+    let sid = retrieve_windows_sid().unwrap();
+    let id = sync_root_id(PROVIDER, &sid, ACCOUNT, "shx");
+    let mut reg = SyncRootRegistration {
+        provider_name: PROVIDER.to_owned(),
+        provider_version: "1.0".to_owned(),
+        folder_alias: "shx".to_owned(),
+        navigation_pane_clsid: "{00000000-0000-0000-0000-000000000000}".to_owned(),
+        display_name: "ncrs test shx".to_owned(),
+        account_display_name: ACCOUNT.to_owned(),
+        flags: SYNC_ROOT_FLAGS_FULL,
+        icon_resource: None,
+        shell_extension_clsids: None,
+    };
+    reg.shell_extension_clsids = Some((classes.classes[1].1.clone(), classes.classes[0].1.clone()));
+    assert!(create_sync_root_registry_keys(
+        &reg,
+        &format!("{}\\", native(&root.root))
+    ));
+    let key = hklm()
+        .open(format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}"))
+        .unwrap();
+    assert_eq!(
+        key.get_string("CustomStateHandler").unwrap(),
+        classes.classes[1].1
+    );
+    assert_eq!(
+        key.get_string("ThumbnailProvider").unwrap(),
+        classes.classes[0].1
+    );
+    unregister_sync_root_shell_extensions(PROVIDER, "shx", ACCOUNT);
+    let key = hklm()
+        .open(format!(r"{SYNC_ROOT_MANAGER_REG_KEY}\{id}"))
+        .unwrap();
+    assert!(key.get_string("CustomStateHandler").is_err());
+    assert!(key.get_string("ThumbnailProvider").is_err());
+}
+
 #[test]
 fn rust_only_placeholders_and_pin_states() {
     let root = TestRoot::new("ph");

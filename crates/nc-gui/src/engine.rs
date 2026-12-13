@@ -212,6 +212,7 @@ fn build(
     }
     nc_daemon::control::serve(&socket, tx.clone(), fm.ui_sender())
         .map_err(|e| format!("control endpoint {}: {e}", socket.display()))?;
+    nc_daemon::shellext::start(&socket, tx);
     let hooks = GuiHooks {
         inner: ReloadHooks::new(options),
         notices,

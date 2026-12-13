@@ -35,6 +35,9 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- Windows virtual files: the shell extensions (`nc_shellext.dll`) show the locked and
+  shared states in Explorer's "Status" column and the server's thumbnails of files that
+  are not on the disk.
 - Assistant: when the server has the Assistant app, the account page opens an Assistant
   page (chat conversations, or the other text tasks the server offers).
 - First start: the folders of the official Nextcloud client can be imported with their

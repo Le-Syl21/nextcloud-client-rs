@@ -55,7 +55,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y nsis
           src=$(mktemp -d)
-          touch "$src"/{nc-client,ncsync,ncsyncd}.exe "$src"/{README.md,CHANGELOG.md,LICENSE}
+          touch "$src"/{nc-client,ncsync,ncsyncd}.exe "$src"/nc_shellext.dll "$src"/{README.md,CHANGELOG.md,LICENSE}
           makensis -V2 -WX -DVERSION=0.0.0-check -DNUMVERSION=0.0.0.0 -DSRC="$src" \
             -DOUTFILE="$RUNNER_TEMP/setup-check.exe" contrib/windows/nc-client.nsi
 
@@ -102,7 +102,7 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast
 
       - name: Build
-        run: cargo build --locked --release -p ncsync -p ncsyncd -p nc-client
+        run: cargo build --locked --release -p ncsync -p ncsyncd -p nc-client -p nc-shellext
 
       - name: Smoke test (--version)
         shell: bash
@@ -117,7 +117,7 @@ jobs:
         run: |
           name=nextcloud-client-rs-${{ matrix.label }}
           mkdir "$name"
-          cp target/release/ncsync.exe target/release/ncsyncd.exe target/release/nc-client.exe README.md CHANGELOG.md LICENSE "$name/"
+          cp target/release/ncsync.exe target/release/ncsyncd.exe target/release/nc-client.exe target/release/nc_shellext.dll README.md CHANGELOG.md LICENSE "$name/"
           7z a -tzip "$name.zip" "$name"
           7z l "$name.zip"
 
@@ -198,7 +198,7 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Build
-        run: cargo build --locked --release -p ncsync -p ncsyncd -p nc-client
+        run: cargo build --locked --release -p ncsync -p ncsyncd -p nc-client -p nc-shellext
 
       - name: Smoke test (--version)
         run: |
@@ -395,9 +395,9 @@ jobs:
             if echo "$out" | grep -q "Timestamp is not available"; then echo "::error::$1: no timestamp"; return 1; fi
             echo "$out" | grep -q "Signature verification: ok" || { echo "::error::$1: verification failed"; return 1; }
           }
-          for exe in ncsync ncsyncd nc-client; do
-            ssign --verbose -n "nextcloud-client-rs" -u "https://github.com/${{ github.repository }}" "$name/$exe.exe"
-            verify "$name/$exe.exe"
+          for exe in ncsync.exe ncsyncd.exe nc-client.exe nc_shellext.dll; do
+            ssign --verbose -n "nextcloud-client-rs" -u "https://github.com/${{ github.repository }}" "$name/$exe"
+            verify "$name/$exe"
           done
           rm "$name.zip"
           zip -qr "$name.zip" "$name"

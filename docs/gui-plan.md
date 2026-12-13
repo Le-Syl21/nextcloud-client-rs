@@ -1183,8 +1183,9 @@ macOS-only tests that need P2 stay marked as pending in
 **Status (2026-11-03): done**, except that the CI result of the new
 `portable` job is reported in the commit that added it.
 
-- `nc-platform` is the only crate with `unsafe` (`undocumented_unsafe_blocks`
-  is a warning there; `unsafe_code = "deny"` stays everywhere else). It holds
+- `nc-platform` is the only crate with `unsafe`, with the shell extension
+  DLL `nc-shellext` (`undocumented_unsafe_blocks` is a warning there;
+  `unsafe_code = "deny"` stays everywhere else). It holds
   the pure path helpers (`long_win_path`, `clean_path`, `is_absolute`,
   `to_slash`, `from_native`), host name and process liveness for the lock
   file, the descriptor registration of the Linux watcher, and the Win32 calls.

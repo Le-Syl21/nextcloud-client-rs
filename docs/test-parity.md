@@ -1359,3 +1359,13 @@ signals): the values are checked instead.
 | unexpectedChatGenerationStatusFailsRequest | unexpected_chat_generation_status_fails_request | ported |
 | successfulGenerationRequiresAssistantMessage (3 rows) | successful_generation_requires_assistant_message | ported |
 | — | running_task_is_polled_until_done, not_enabled_and_busy; `nc-dav` nc_assistant_enabled_needs_1_0_9; `assistant_e2e.rs` | ours |
+
+## test/testcfapishellextensionsipc.cpp (v35.0.5) → `crates/nc-daemon/tests/testcfapishellextensionsipc.rs`, `crates/nc-shellext`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | the FakeFolder, the folder manager with the records copied, the server on a socket | ported |
+| testRequestThumbnails (#1 every image, #2 wrong file, #3 no size) | test_request_thumbnails_and_custom_states (first half) | ported |
+| testRequestCustomStates (#1 fresh states without PROPFIND, #2/#3 no record, #4 old states refreshed) | test_request_thumbnails_and_custom_states (second half) | ported; #4 checks the refreshed states and one listing per directory where upstream has `QEXPECT_FAIL` on its count |
+| cleanupTestCase | — | n/a |
+| — | `nc-shellext` protocol tests (5); `rust_only_com.rs` (the DLL in process and in the surrogate, Windows VM); `rust_only_shell_extension_registration` (`nc-platform`) | ours |

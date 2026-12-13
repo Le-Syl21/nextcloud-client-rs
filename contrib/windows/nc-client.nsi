@@ -88,6 +88,12 @@ Section "nc-client"
   File "${SRC}\nc-client.exe"
   File "${SRC}\ncsync.exe"
   File "${SRC}\ncsyncd.exe"
+  ; The cfapi shell extensions: Explorer's surrogate (dllhost.exe) may hold
+  ; the old one, which can be renamed but not overwritten.
+  Delete "$INSTDIR\nc_shellext.dll.old"
+  Rename "$INSTDIR\nc_shellext.dll" "$INSTDIR\nc_shellext.dll.old"
+  Delete /REBOOTOK "$INSTDIR\nc_shellext.dll.old"
+  File "${SRC}\nc_shellext.dll"
   File "${SRC}\README.md"
   File "${SRC}\CHANGELOG.md"
   File "${SRC}\LICENSE"
@@ -120,6 +126,8 @@ Section "Uninstall"
   Delete "$INSTDIR\nc-client.exe"
   Delete "$INSTDIR\ncsync.exe"
   Delete "$INSTDIR\ncsyncd.exe"
+  Delete /REBOOTOK "$INSTDIR\nc_shellext.dll"
+  Delete /REBOOTOK "$INSTDIR\nc_shellext.dll.old"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CHANGELOG.md"
   Delete "$INSTDIR\LICENSE"
@@ -138,6 +146,11 @@ Section "Uninstall"
   RMDir "$LOCALAPPDATA\nc-client"
 
   DeleteRegKey HKCU "${UNINST_KEY}"
+  ; The shell extension classes (nc_shellext::*_CLSID, APPID), which the
+  ; client removes itself when its last virtual files folder goes.
+  DeleteRegKey HKCU "Software\Classes\CLSID\{A49F0300-F7B6-4334-B2A0-8E0D9B8E4775}"
+  DeleteRegKey HKCU "Software\Classes\CLSID\{38032A4A-6E18-4D97-8FDF-93306A0A14FA}"
+  DeleteRegKey HKCU "Software\Classes\AppID\{A795B619-0391-4856-9DC4-71033EF7B68C}"
   ; Only our own handler: another client may have registered nc:// since.
   ReadRegStr $0 HKCU "Software\Classes\nc\shell\open\command" ""
   StrCmp $0 '"$INSTDIR\nc-client.exe" "%1"' 0 +2

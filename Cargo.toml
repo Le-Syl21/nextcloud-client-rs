@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 nc-journal = { path = "crates/nc-journal" }
 nc-platform = { path = "crates/nc-platform" }
+nc-shellext = { path = "crates/nc-shellext" }
 nc-dav = { path = "crates/nc-dav" }
 rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 regex = "1.13.1"

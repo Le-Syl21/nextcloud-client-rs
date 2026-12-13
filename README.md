@@ -446,8 +446,9 @@ Deliberate behavioural differences with the official client v34.0.5:
   navigation pane, as with the official client (an option of the Advanced settings).
 - **Virtual files.** On Windows, the Explorer integration (`wincfapi`, Cloud Files API):
   dehydrated files hydrate when opened, and Explorer's "Always keep on this device" and
-  "Free up space" work; there is no shell extension (no thumbnails of dehydrated files, no
-  custom status column handler). Elsewhere, suffix mode: dehydrated files are 1-byte
+  "Free up space" work; the shell extensions (`nc_shellext.dll`, installed next to
+  `nc-client.exe`) show the locked and shared states in the "Status" column and the
+  server's thumbnails of files that are not on the disk. Elsewhere, suffix mode: dehydrated files are 1-byte
   `name.nextcloud` placeholders, as in the official client's experimental suffix mode:
   `ncsync folder add --virtual-files`, `ncsync folder vfs F on|off`,
   `ncsync availability PATH [--always-local|--online-only]` and
@@ -457,8 +458,8 @@ Deliberate behavioural differences with the official client v34.0.5:
   downloads then opens it. On Windows the folder wizard checkbox shows by default, as
   upstream, and is disabled for a drive root; the account wizard offers "Virtual files"
   first and selects it (`docs/vfs-plan.md`).
-- **No file manager integration** (overlay icons, context menu), no Talk notifications, no
-  updater. The sharing dialog opens from a file activity only (no "Share" in the file
+- **No file manager integration** on Linux and macOS (overlay icons, context menu); the
+  updater only checks and links to the release (no download or install). The sharing dialog opens from a file activity only (no "Share" in the file
   manager yet). The server search is a "Search" page of the window (the tray is a menu,
   without the official tray window's search field); the user status is set from the account
   page, and emoji show as boxes (no emoji font). The desktop client has the official client's window,
@@ -1038,8 +1039,10 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   réglages avancés).
 - **Fichiers virtuels.** Sous Windows, l'intégration à l'Explorateur (`wincfapi`, Cloud
   Files API) : un fichier non téléchargé se télécharge à l'ouverture, et « Toujours
-  conserver sur cet appareil » et « Libérer de l'espace » fonctionnent ; il n'y a pas
-  d'extension du shell (pas de miniatures des fichiers non téléchargés). Ailleurs, le mode
+  conserver sur cet appareil » et « Libérer de l'espace » fonctionnent ; les extensions
+  du shell (`nc_shellext.dll`, installée à côté de `nc-client.exe`) affichent les états
+  verrouillé et partagé dans la colonne « Statut » et les miniatures du serveur pour les
+  fichiers absents du disque. Ailleurs, le mode
   suffixe : un fichier non téléchargé est un fichier `nom.nextcloud` d'un octet, comme dans
   le mode suffixe expérimental du client officiel :
   `ncsync folder add --virtual-files`, `ncsync folder vfs D on|off`,
@@ -1051,8 +1054,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   Windows, la case de l'assistant de dossier apparaît par défaut, comme en amont, et elle
   est grisée pour la racine d'un lecteur ; l'assistant de compte propose « Fichiers
   virtuels » en premier et le sélectionne (`docs/vfs-plan.md`).
-- **Pas d'intégration au gestionnaire de fichiers** (icônes de statut, menu contextuel), pas
-  de notifications Talk, pas de mise à jour automatique. La fenêtre de partage s'ouvre
+- **Pas d'intégration au gestionnaire de fichiers** sous Linux et macOS (icônes de statut,
+  menu contextuel) ; la mise à jour vérifie seulement et renvoie vers la version publiée
+  (pas de téléchargement ni d'installation). La fenêtre de partage s'ouvre
   seulement depuis une activité de fichier (pas encore de « Partager » dans le gestionnaire
   de fichiers). La recherche sur le serveur est une page « Recherche » de la fenêtre
   (l'icône de notification est un menu, sans le champ de recherche de la fenêtre de

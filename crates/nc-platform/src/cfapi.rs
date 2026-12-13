@@ -1209,6 +1209,57 @@ pub fn remove_sync_root_key(id: &str) -> Result<(), String> {
     hklm().remove_tree(&base).map_err(|e| e.to_string())
 }
 
+/// The shell extension DLL's COM registration (`registerShellExtension`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellExtensionClasses {
+    /// `CFAPI_SHELLEXT_APPID`: the surrogate both classes run in.
+    pub app_id: String,
+    /// `CFAPI_SHELLEXT_APPID_DISPLAY_NAME`.
+    pub app_id_name: String,
+    /// (display name, CLSID) of each class.
+    pub classes: Vec<(String, String)>,
+}
+
+const APP_ID_REG_KEY: &str = r"Software\Classes\AppID\";
+const CLS_ID_REG_KEY: &str = r"Software\Classes\CLSID\";
+
+/// `registerShellExtension` (`vfs_cfapi.cpp:34-76`): the classes of the
+/// DLL at `dll_path`, per user, run in a `DllSurrogate` (`dllhost.exe`)
+/// with apartment threading.
+pub fn register_shell_extension(reg: &ShellExtensionClasses, dll_path: &str) -> bool {
+    let hkcu = windows_registry::CURRENT_USER;
+    let write = || -> windows_registry::Result<()> {
+        let app = hkcu.create(format!("{APP_ID_REG_KEY}{}", reg.app_id))?;
+        app.set_string("", &reg.app_id_name)?;
+        app.set_string("DllSurrogate", "")?;
+        for (name, clsid) in &reg.classes {
+            let class = hkcu.create(format!("{CLS_ID_REG_KEY}{clsid}"))?;
+            class.set_string("AppID", &reg.app_id)?;
+            class.set_string("", name)?;
+            let server = hkcu.create(format!(r"{CLS_ID_REG_KEY}{clsid}\InprocServer32"))?;
+            server.set_string("", dll_path)?;
+            server.set_string("ThreadingModel", "Apartment")?;
+        }
+        Ok(())
+    };
+    match write() {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!(target: LOG, "Register CfAPI shell extensions failed: {e}");
+            false
+        }
+    }
+}
+
+/// `unregisterShellExtensions` (`vfs_cfapi.cpp:78-96`).
+pub fn unregister_shell_extensions(reg: &ShellExtensionClasses) {
+    let hkcu = windows_registry::CURRENT_USER;
+    let _ = hkcu.remove_tree(format!("{APP_ID_REG_KEY}{}", reg.app_id));
+    for (_, clsid) in &reg.classes {
+        let _ = hkcu.remove_tree(format!("{CLS_ID_REG_KEY}{clsid}"));
+    }
+}
+
 /// `unregisterSyncRootShellExtensions`: removes the `ThumbnailProvider`
 /// and `CustomStateHandler` values of a sync root key.
 pub fn unregister_sync_root_shell_extensions(

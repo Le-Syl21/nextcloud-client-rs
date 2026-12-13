@@ -79,14 +79,14 @@ in: every VFS-only branch upstream was either left out or reduced to its
 
 | Topic | Recommendation |
 |---|---|
-| cfapi bindings | **Port `cfapiwrapper.cpp` on `windows-sys` 0.101.0** (feature `Win32_Storage_CloudFilters`) inside `nc-platform`, the only crate allowed `unsafe`. Not `cloud-filter` 0.1.0 (§7). |
+| cfapi bindings | **Port `cfapiwrapper.cpp` on `windows-sys` 0.101.0** (feature `Win32_Storage_CloudFilters`) inside `nc-platform`, the only crate allowed `unsafe` besides the shell extension DLL (`nc-shellext`). Not `cloud-filter` 0.1.0 (§7). |
 | Where VFS lives | `nc_sync::vfs`: the `Vfs` trait, `VfsOff`, `VfsSuffix`, and `VfsCfApi` behind `cfg(windows)` on top of `nc_platform::cfapi`. |
 | Who hosts the hydration callbacks | The process that owns the folder's engine: `nc-client` in-process, or `ncsyncd` running as the logged-in user. No Windows service. |
 | Hydration data path | In-process channels between the cfapi callback thread and the engine thread, instead of upstream's two `QLocalServer`s per request. Nothing visible changes. |
 | Order | Engine + suffix first (V0–V2, Linux CI proves the shared engine branches), cfapi next (V3–V5). V3 can start in parallel with V1. |
 | Folders on demand | **Included** in the cfapi phase. Official journals contain `ItemTypeVirtualDirectory` (7) rows, so a takeover needs them. |
 | Windows sync-root identity | Register under our own provider name and move the official client's `SyncRootManager` key at takeover (restore it at handback). Verify in the VM, and fall back to reusing the official identity if Windows refuses (§10 D5). |
-| Shell extensions (thumbnails, custom states) | Out. Explorer's built-in cloud-files menu ("Always keep on this device", "Free up space") is enough. |
+| Shell extensions (thumbnails, custom states) | Done 2026-12-13 (§9 "cfapi shell extensions"): `nc_shellext.dll`, our own classes. |
 | xattr, macOS File Provider | Out (§2.5). |
 
 ### 1.3 The takeover gap today
@@ -282,7 +282,7 @@ file association in the installer and Info.plist.
 | `suffix` | every OS (no CMake condition); shown only with `showExperimentalOptions` | **IN**: Linux, and macOS as experimental | Same code everywhere. Linux users of the official client can have suffix folders, so takeover needs it. |
 | `xattr` | Linux only (`vfs/xattr/CMakeLists.txt:3`), and `modeFromString` cannot even load it | **OUT** | A config can never select it in v34.0.5. `testsyncxattr.cpp` is n/a. |
 | macOS File Provider | `BUILD_FILE_PROVIDER_MODULE`, a Swift app extension + NextcloudFileProviderKit | **OUT** | A separate sandboxed, signed extension architecture with nothing in common with the `Vfs` plugins. It cannot be tested without a Mac (gui-plan D4). |
-| cfapi shell extensions (thumbnail provider, custom state provider DLL, `UP/src/libsync/vfs/cfapi/shellext/`, `UP/src/gui/shellextensionsserver.cpp`) | Windows | **OUT** (later) | A COM in-process DLL that talks to the client over IPC. Explorer's built-in cloud-files menu covers pinning. |
+| cfapi shell extensions (thumbnail provider, custom state provider DLL, `UP/src/libsync/vfs/cfapi/shellext/`, `UP/src/gui/shellextensionsserver.cpp`) | Windows | **IN** (2026-12-13) | A COM DLL (`crates/nc-shellext`) that Explorer runs in a surrogate and that asks the engine over a pipe. |
 
 ---
 
@@ -474,7 +474,9 @@ the cfapi pin attributes, and the configuration (`FoldersWithPlaceholders`,
      version, then move the official `SyncRootManager\Nextcloud!…` key to
      ours (backed up in `[ncsyncdTakeover]` like the configuration). Drop
      the `CustomStateHandler` / `ThumbnailProvider` values, which point to
-     the official DLL that talks to the official client. D5, D6.
+     the official DLL that talks to the official client; our registration
+     then writes our own classes when `nc_shellext.dll` is installed. D5,
+     D6.
   3. Connect. The first sync must transfer nothing and hydrate nothing:
      every journal row matches.
 - **Handback**: disconnect (`stop()`), restore the official key, and
@@ -622,7 +624,7 @@ Counting as in test-parity.md (a `_data` function counts with its test):
 | `test/testsyncvirtualfiles.cpp` (suffix, FakeFolder) | 33 | Linux, Windows, macOS CI (upstream: not Apple) | V1 |
 | `test/testsyncmove.cpp` `testMovedWithError` rows `WithSuffix`, `WindowsCfApi` | 2 rows (`docs/test-parity.md:398`) | suffix: all; cfapi: Windows | V1 / V4 |
 | `test/testsynccfapi.cpp` (real cfapi on an NTFS temp dir, provider `OC-TEST`, `syncenginetestutils.cpp:1313-1336`) | 35 | Windows CI (`windows-latest`). Upstream runs it on `windows-2022` through `ctest` (`UP/.github/workflows/windows-build-and-test.yml:130-142`), so GitHub runners have the minifilter. | V4 |
-| `test/testcfapishellextensionsipc.cpp` | 4 | — | n/a (shell extensions out) |
+| `test/testcfapishellextensionsipc.cpp` | 4 | Linux (the server over a Unix socket); the DLL in the Windows VM | ported 2026-12-13 |
 | `test/testsyncxattr.cpp` | 15 | — | n/a (xattr out) |
 | `test/testsyncjournaldb.cpp` pin-state tests | — | already ported | — |
 
@@ -1117,10 +1119,56 @@ guards (local remove/mkdir/rename, upload, download, bulk placeholder
 creation, folder metadata), the three discovery changes, the folder watcher
 and v35's tests (testfilesystem, testlocaldiscovery, testsynccfapi).
 
+### cfapi shell extensions (2026-12-13)
+
+`UP/src/libsync/vfs/cfapi/shellext/` and `UP/src/gui/shellextensionsserver.cpp`
+(v35.0.5):
+
+- `crates/nc-shellext` builds `nc_shellext.dll` (`windows` 0.62 with
+  `#[implement]`; the second crate allowed `unsafe`, every block
+  documented): the class factory, `DllGetClassObject`/`DllCanUnloadNow`,
+  the custom state provider (`IStorageProviderItemPropertySource`: the
+  locked and shared states, their icons from the DLL's own resources, the
+  Material icons of upstream's theme) and the thumbnail provider
+  (`IInitializeWithItem` + `IThumbnailProvider`, the image decoded with
+  GDI+). Its `protocol` module is upstream's JSON (version "2.0") and is
+  shared with the engine's server. Our own CLSIDs and AppID: the official
+  client's classes stay its own.
+- The pipe is `\\.\pipe\nc-client-<user SID>:VfsShellExtensionsServer`:
+  upstream's name plus the user's SID, which the DLL reads from its token
+  (in the `dllhost.exe` surrogate, `USERNAME` can be the machine account).
+- `nc_daemon::shellext`: the server (in `nc-client` with its own engine
+  and in `ncsyncd`), requests `ShellCustomStates` and `ShellThumbnail` on
+  the event queue (the control endpoint takes them too). Custom states
+  come from the journal; a share state older than 2 minutes is refreshed
+  by a listing of the file's directory first (one at a time per
+  directory). Thumbnails are the server's `index.php/core/preview`.
+  Upstream maps the listing's server paths straight to journal paths,
+  which only holds for folders synced from the server's root; ours strips
+  the folder's remote path.
+- `VfsCfApi::start` registers the classes per user (`registerShellExtension`:
+  `HKCU\Software\Classes\CLSID`, `AppID` with `DllSurrogate`) when the DLL
+  is next to the executable and writes `CustomStateHandler` /
+  `ThumbnailProvider` in the sync root key; the last folder unregistered
+  removes the classes. The installer ships the DLL (renamed aside when the
+  surrogate holds it) and signs it with the executables.
+- Tests: `nc-shellext` protocol tests; `testcfapishellextensionsipc.rs`
+  (Linux): thumbnails (#1 every image, #2 no record, #3 no size) and
+  custom states (fresh from the journal without any PROPFIND, no record,
+  then old share states refreshed by one listing per directory) through
+  the server's socket against the FakeFolder server;
+  `rust_only_com.rs` in the Windows VM: the DLL registered per user, a
+  fake engine on the pipe, both classes created in process and in the
+  `dllhost.exe` surrogate (`CLSCTX_LOCAL_SERVER`, Explorer's way): states
+  with their `<dll>,0` / `<dll>,1` icons, a 2×1 ARGB thumbnail, nothing
+  for the journal file or a file without a preview;
+  `rust_only_shell_extension_registration` (registry).
+- Not verified: Explorer itself showing the states and thumbnails (the VM
+  has no interactive desktop session), and the release build of the DLL
+  (MSVC, signed) until the next tag.
+
 ### LATER
 
-- cfapi shell extensions (thumbnail and custom state providers) as a Rust
-  COM DLL.
 - A Nautilus or Dolphin extension that speaks the upstream socket API.
 - E2EE + VFS branches (after E2EE exists).
 - macOS File Provider.
@@ -1138,7 +1186,7 @@ Open, with a recommendation for each.
 | D3 | Where VFS code lives | (a) `nc_sync::vfs` + `nc_platform::cfapi`; (b) a new `nc-vfs` crate | **(a)**. The trait is used by discovery and propagation (`nc-sync`), and `unsafe` stays confined to `nc-platform`. |
 | D4 | Hydration data path | (a) in-process channels; (b) local sockets / named pipes like upstream | **(a)**. Upstream's `QLocalServer`s are internal to the process and invisible to the official client; channels avoid a pipe namespace and their permissions. |
 | D5 | Windows sync-root identity at takeover | (a) our provider name, move the official key and restore it at handback; (b) keep the official provider name `Nextcloud` and its key | **(a)**: consistent with gui-plan D1 (we do not present ourselves as "Nextcloud"). Verified in the VM (2026-12-12, `rust_only_update_registration_to_another_provider`): `CfRegisterSyncRoot(UPDATE)` under another provider name is accepted, the root then reports the new provider, and a dehydrated pinned placeholder keeps its state, identity and pin; registering back restores the first provider. Our provider name is `nc-client` (`APP_NAME_GUI`). Never `CfUnregisterSyncRoot` at handback. |
-| D6 | cfapi shell extensions | (a) out, remove their registry values while we own the root; (b) port them | **(a)**. The official client rewrites them at start (`vfs_cfapi.cpp:34-75`, `cfapiwrapper.cpp:807-808`). |
+| D6 | cfapi shell extensions | (a) out, remove their registry values while we own the root; (b) port them | **(b)** since 2026-12-13 with our own classes (first (a)). The official client rewrites its own at start (`vfs_cfapi.cpp:34-75`, `cfapiwrapper.cpp:807-808`). |
 | D7 | Who hosts VFS on Windows | (a) the engine-owning process (`nc-client` or user-session `ncsyncd`); (b) a Windows service | **(a)**. A session-0 service cannot serve user sync roots. Autostart on by default once a VFS folder exists. |
 | D8 | Exposure of suffix mode | (a) GUI behind `showExperimentalOptions` like upstream, CLI always (marked experimental); (b) always shown | **(a)**. |
 | D9 | `ncsync sync` (nextcloudcmd mode) and VFS | (a) stays VFS-off; (b) support suffix | **(a)**, as `nextcloudcmd` has no VFS. It does not use configured folders anyway. |

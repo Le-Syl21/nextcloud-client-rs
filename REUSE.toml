@@ -48,3 +48,11 @@ SPDX-License-Identifier = "GPL-2.0-or-later"
 path = "crates/nc-gui/assets/call-notification.wav"
 SPDX-FileCopyrightText = "2017 Feandesign <https://soundcloud.com/feandesign>"
 SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+# Upstream theme/cfapishellext_custom_states (Material icons), and the
+# .ico files assembled from its PNGs.
+path = ["crates/nc-shellext/icons/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2025 Google LLC"
+SPDX-License-Identifier = "Apache-2.0"

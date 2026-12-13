@@ -3,8 +3,9 @@
 
 //! Operating system calls of nextcloud-client-rs.
 //!
-//! This is the only crate of the workspace allowed to contain `unsafe`
-//! (every other crate keeps `unsafe_code = "deny"`). It holds what the
+//! This is the only crate of the workspace allowed to contain `unsafe`,
+//! with the shell extension DLL `nc-shellext` (every other crate keeps
+//! `unsafe_code = "deny"`). It holds what the
 //! standard library and the safe crates do not offer:
 //!
 //! * [`paths`]: the slash-path helpers of the port (`FileSystem::longWinPath`,

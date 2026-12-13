@@ -824,6 +824,40 @@ impl VfsCfApi {
     }
 }
 
+/// Our shell extension classes (`CFAPI_SHELLEXT_*`).
+fn shell_extension_classes() -> cf::ShellExtensionClasses {
+    cf::ShellExtensionClasses {
+        app_id: nc_shellext::APPID.to_owned(),
+        app_id_name: "nc-client shell extensions".to_owned(),
+        classes: vec![
+            (
+                "nc-client thumbnail handler".to_owned(),
+                nc_shellext::THUMBNAIL_HANDLER_CLSID.to_owned(),
+            ),
+            (
+                "nc-client custom state handler".to_owned(),
+                nc_shellext::CUSTOM_STATE_HANDLER_CLSID.to_owned(),
+            ),
+        ],
+    }
+}
+
+/// `cfapi::registerShellExtension`: "assume CFAPI_SHELL_EXTENSIONS_LIB_NAME
+/// is always in the same folder as the main executable".
+fn register_shell_extension() -> bool {
+    let Some(dll) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(nc_shellext::DLL_NAME)))
+    else {
+        return false;
+    };
+    if !dll.is_file() {
+        log::warn!(target: LOG, "Register CfAPI shell extensions failed. Dll does not exist in {}", dll.parent().map(|d| d.display().to_string()).unwrap_or_default());
+        return false;
+    }
+    cf::register_shell_extension(&shell_extension_classes(), &dll.to_string_lossy())
+}
+
 impl Vfs for VfsCfApi {
     fn mode(&self) -> VfsMode {
         VfsMode::WindowsCfApi
@@ -837,11 +871,17 @@ impl Vfs for VfsCfApi {
         self.setup_params.borrow().clone()
     }
 
-    /// `start(params)` + `startImpl` (`vfs_cfapi.cpp:127-145`). The shell
-    /// extension DLL is not registered: there is none (docs/vfs-plan.md D6).
+    /// `start(params)` + `startImpl` (`vfs_cfapi.cpp:127-145`): the shell
+    /// extension DLL is registered when it is next to the executable.
     fn start(&self, params: VfsSetupParams) {
         *self.setup_params.borrow_mut() = params.clone();
         let local_path = self.native_root();
+        let shell_extension_clsids = register_shell_extension().then(|| {
+            (
+                nc_shellext::CUSTOM_STATE_HANDLER_CLSID.to_owned(),
+                nc_shellext::THUMBNAIL_HANDLER_CLSID.to_owned(),
+            )
+        });
         let registration = cf::SyncRootRegistration {
             provider_name: params.provider_name.clone(),
             provider_version: params.provider_version.clone(),
@@ -851,7 +891,7 @@ impl Vfs for VfsCfApi {
             account_display_name: self.account_display_name(),
             flags: cf::SYNC_ROOT_FLAGS_FULL,
             icon_resource: None,
-            shell_extension_clsids: None,
+            shell_extension_clsids,
         };
         if let Err(e) = cf::register_sync_root(&local_path, &registration) {
             log::error!(target: LOG, "Initialization failed, couldn't register sync root: {e}");
@@ -896,8 +936,9 @@ impl Vfs for VfsCfApi {
         if let Err(e) = cf::unregister_sync_root(&local_path, &provider_name, &account) {
             log::error!(target: LOG, "Unregistration failed for {local_path} : {e}");
         }
-        // `unregisterShellExtensions()` when no sync root is left: we
-        // register none.
+        if !cf::is_any_sync_root(&provider_name, &account) {
+            cf::unregister_shell_extensions(&shell_extension_classes());
+        }
     }
 
     fn socket_api_pin_state_actions_shown(&self) -> bool {

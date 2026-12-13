@@ -31,6 +31,7 @@ pub mod remote_wipe;
 pub mod selective_sync;
 pub mod settings;
 pub mod share_info;
+pub mod shellext;
 pub mod startup;
 pub mod sync_result;
 pub mod takeover;

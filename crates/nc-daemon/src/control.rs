@@ -251,6 +251,18 @@ pub enum Request {
     /// account URL, user and label) and its running processes (`running`:
     /// pids; the import refuses while it runs).
     OfficialFolders,
+    /// The custom states of a file (`ShellExtensionsServer`'s custom state
+    /// request): `states`, 0 locked and 1 shared.
+    ShellCustomStates {
+        path: String,
+    },
+    /// The server's preview of a file (`ShellExtensionsServer`'s thumbnail
+    /// request): `thumbnail`, the image in base64.
+    ShellThumbnail {
+        path: String,
+        width: u32,
+        height: u32,
+    },
     /// Takes the official client's folder `folder` (its alias) over with
     /// its account, as `ncsync takeover`, then reloads. `credentials` is
     /// `existing`, `official-client` (its app password copied) or

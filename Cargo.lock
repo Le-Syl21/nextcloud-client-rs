@@ -2973,6 +2973,7 @@ dependencies = [
  "nc-dav",
  "nc-journal",
  "nc-platform",
+ "nc-shellext",
  "nc-sync",
  "nc-testutils",
  "nix",
@@ -3095,6 +3096,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nc-shellext"
+version = "0.1.0-beta.6"
+dependencies = [
+ "base64",
+ "interprocess",
+ "nc-platform",
+ "serde_json",
+ "tempfile",
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-registry 0.101.0",
+ "winresource",
+]
+
+[[package]]
 name = "nc-sync"
 version = "0.1.0-beta.6"
 dependencies = [
@@ -3110,6 +3127,7 @@ dependencies = [
  "nc-dav",
  "nc-journal",
  "nc-platform",
+ "nc-shellext",
  "regex",
  "rusqlite",
  "rustix 1.1.6",
