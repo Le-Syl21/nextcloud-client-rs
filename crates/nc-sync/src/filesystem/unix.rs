@@ -115,6 +115,10 @@ pub fn is_writable(path: &str) -> bool {
 
 /// `FileSystem::setModTime` (`c_utimes`: access and modification time).
 pub fn set_mod_time(path: &str, mod_time: i64) -> bool {
+    if super::is_sym_link(path) {
+        log::warn!(target: "nextcloud.sync.filesystem", "Do not set mtime through a symlink {path}");
+        return false;
+    }
     let ts = rustix::fs::Timestamps {
         last_access: rustix::fs::Timespec {
             tv_sec: mod_time,
@@ -190,6 +194,10 @@ pub fn set_folder_permissions_changed(
     permissions_changed: &mut bool,
 ) -> bool {
     *permissions_changed = false;
+    if super::is_sym_link(path) {
+        log::warn!(target: "nextcloud.sync.filesystem", "Do not change permissions through a symlink {path}");
+        return false;
+    }
     let Some(current) = mode(path) else {
         log::warn!(target: "nextcloud.sync.filesystem", "exception when modifying folder permissions - path: {path}");
         return false;

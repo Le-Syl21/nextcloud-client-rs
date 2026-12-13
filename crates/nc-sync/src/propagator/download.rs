@@ -474,6 +474,13 @@ async fn download_inner(ctx: &JobCtx, parent: &mut ParentPermissions) -> Outcome
     if ctx.shared.abort_requested.get() {
         return None;
     }
+    {
+        let file = ctx.item.borrow().file.clone();
+        if ctx.shared.local_path_contains_symlink(&file) {
+            log::warn!(target: "nextcloud.sync.propagator.download", "Do not download through a symlink {file}");
+            return super::symlink_ignored();
+        }
+    }
     // (E2EE: the parent is never encrypted for this client.)
     // startAfterIsEncryptedIsChecked
     let vfs = ctx.shared.options.vfs.clone();
@@ -1112,6 +1119,19 @@ fn download_finished(
 ) -> Outcome {
     let file = ctx.item.borrow().file.clone();
     let filename = ctx.shared.full_local_path(&file);
+    let parent_path = file.rsplit_once('/').map_or("", |(p, _)| p);
+    if ctx.shared.local_path_contains_symlink(parent_path) {
+        log::warn!(target: "nextcloud.sync.propagator.download", "Do not move the downloaded file through a symlink {file}");
+        // The parent folder now leads outside the sync folder, so its
+        // permissions are not ours to restore.
+        parent.restore = false;
+        return super::symlink_ignored();
+    }
+    if filesystem::is_sym_link(&filename) {
+        log::warn!(target: "nextcloud.sync.propagator.download", "Do not move the downloaded file through a symlink {file}");
+        let _ = filesystem::remove(tmp_path);
+        return super::symlink_ignored();
+    }
     let modtime = ctx.item.borrow().modtime;
     if modtime <= 0 {
         let _ = filesystem::remove(tmp_path);

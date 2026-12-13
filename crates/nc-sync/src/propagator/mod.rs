@@ -71,6 +71,19 @@ use crate::vfs::{ConvertToPlaceholderResult, UpdateMetadataTypes, Vfs};
 
 pub(crate) const LOG: &str = "nextcloud.sync.propagator";
 
+/// `OwncloudPropagator::symlinkNotSupportedMessage()` (v35), also the
+/// discovery's message for a symbolic link.
+pub const SYMLINK_NOT_SUPPORTED: &str = "Symbolic links are not supported in syncing.";
+
+/// The outcome of a job refused because its path goes through a link.
+pub(crate) fn symlink_ignored() -> Outcome {
+    Some(Done::new(
+        crate::item::Status::FileIgnored,
+        SYMLINK_NOT_SUPPORTED,
+        crate::item::ErrorCategory::NoError,
+    ))
+}
+
 /// `criticalFreeSpaceLimit()`: `OWNCLOUD_CRITICAL_FREE_SPACE_BYTES`, 512 MB by
 /// default, bounded by [`free_space_limit`].
 pub fn critical_free_space_limit() -> i64 {
@@ -572,6 +585,13 @@ impl Shared {
     /// `fullLocalPath(tmp_file_name)`.
     pub fn full_local_path(&self, file: &str) -> String {
         format!("{}{}", self.local_dir, file)
+    }
+
+    /// `localPathContainsSymlink(relativePath)` (v35): whether a path below
+    /// the sync root goes through a symbolic link. Nothing is written,
+    /// moved or deleted through a link: it could point outside the folder.
+    pub fn local_path_contains_symlink(&self, relative_path: &str) -> bool {
+        crate::filesystem::path_contains_symlink(&self.local_dir, relative_path)
     }
 
     /// `fullRemotePath(tmp_file_name)`.
@@ -1970,7 +1990,16 @@ impl Propagator {
                 self.emit_job_finished(id, status);
                 return;
             }
-            if instruction == Instruction::New && direction == Direction::Down {
+            let folder_path_contains_symlink = self.shared.local_path_contains_symlink(&file)
+                || (rename_target != file
+                    && self.shared.local_path_contains_symlink(&rename_target));
+            if folder_path_contains_symlink {
+                log::warn!(target: "nextcloud.sync.propagator.directory", "Do not update folder metadata through a symlink {file}");
+            }
+            if !folder_path_contains_symlink
+                && instruction == Instruction::New
+                && direction == Direction::Down
+            {
                 // special case for local MKDIR, set local directory mtime
                 if modtime <= 0 {
                     status = Status::NormalError;
@@ -1983,10 +2012,12 @@ impl Propagator {
             }
             // For new directories we always want to update the etag once
             // the directory has been propagated.
-            if matches!(
-                instruction,
-                Instruction::Rename | Instruction::New | Instruction::UpdateMetadata
-            ) {
+            if !folder_path_contains_symlink
+                && matches!(
+                    instruction,
+                    Instruction::Rename | Instruction::New | Instruction::UpdateMetadata
+                )
+            {
                 let perm = item.borrow().remote_perm;
                 let read_only = !perm.is_null() && !perm.has_permissions_for_read_write();
                 let wanted = if read_only {

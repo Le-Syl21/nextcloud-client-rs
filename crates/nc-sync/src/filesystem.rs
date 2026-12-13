@@ -89,6 +89,22 @@ pub fn is_sym_link(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// `FileSystem::pathContainsSymlink` (v35): whether `relative_path`
+/// goes through a symbolic link (or a junction) below `sync_root_path`,
+/// its last component included. Placeholders of the Windows virtual files
+/// carry cloud reparse tags, which are not links.
+pub fn path_contains_symlink(sync_root_path: &str, relative_path: &str) -> bool {
+    let mut current = sync_root_path.trim_end_matches(['/', '\\']).to_owned();
+    for part in relative_path.split(['/', '\\']).filter(|p| !p.is_empty()) {
+        current.push('/');
+        current.push_str(part);
+        if is_sym_link(&current) {
+            return true;
+        }
+    }
+    false
+}
+
 /// `FileSystem::isLnkFile`.
 pub fn is_lnk_file(filename: &str) -> bool {
     filename.ends_with(".lnk")
@@ -190,6 +206,13 @@ pub fn remove(path: &str) -> Result<(), String> {
     if fs::symlink_metadata(&*native(path)).is_err() {
         log::info!(target: "nextcloud.sync.filesystem", "{path} has been already deleted");
         return Ok(());
+    }
+    // v35: a link is removed itself, never its target (std::filesystem::
+    // remove); a link to a directory is a directory entry on Windows.
+    if is_sym_link(path) {
+        return fs::remove_file(&*native(path))
+            .or_else(|_| fs::remove_dir(&*native(path)))
+            .map_err(|e| e.to_string());
     }
     fs::remove_file(&*native(path)).map_err(|e| {
         log::warn!(target: "nextcloud.sync.filesystem", "{e} {path}");
@@ -306,6 +329,21 @@ pub fn remove_recursively(
     on_deleted: &mut dyn FnMut(&str, bool),
     errors: &mut Vec<String>,
 ) -> bool {
+    // v35: a link is removed as an entry, never walked into
+    if is_sym_link(path) {
+        let _restore = FilePermissionsRestore::new(&parent_dir(path), FolderPermissions::ReadWrite);
+        return match remove(path) {
+            Ok(()) => {
+                on_deleted(path, false);
+                true
+            }
+            Err(e) => {
+                errors.push(format!("Error removing \"{path}\": {e}"));
+                log::warn!(target: "nextcloud.sync.filesystem", "Error removing {path}: {e}");
+                false
+            }
+        };
+    }
     if !set_folder_permissions(path, FolderPermissions::ReadWrite) {
         errors.push(format!("Could not change permissions of \"{path}\""));
     }

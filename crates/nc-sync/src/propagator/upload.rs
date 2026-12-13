@@ -571,6 +571,17 @@ async fn upload_common(up: &mut Upload<'_>, ng: bool) -> Outcome {
             i.file.clone(),
         )
     };
+    // v35: never upload through a link
+    for path in [
+        file.clone(),
+        ctx.shared.adjust_renamed_path(&original_file),
+        rename_target.clone(),
+    ] {
+        if ctx.shared.local_path_contains_symlink(&path) {
+            log::warn!(target: "nextcloud.sync.propagator.upload", "Do not upload through a symlink {path}");
+            return super::symlink_ignored();
+        }
+    }
     if !original_file.is_empty() && !rename_target.is_empty() && rename_target != original_file {
         let existing_file = ctx
             .shared

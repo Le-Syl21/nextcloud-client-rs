@@ -1450,6 +1450,13 @@ impl DiscoveryPhase {
             let is_blacklisted = query_server == QueryMode::InBlackList
                 || self.is_in_selective_sync_black_list(&path.original)
                 || is_encrypted_folder_but_e2e_is_not_setup;
+            // v35: the local entries of an unchanged parent come from the
+            // journal, which does not know that a folder became a link
+            if self.job(id).query_local == QueryMode::ParentNotChanged
+                && filesystem::is_sym_link(&format!("{}{}", self.local_dir, path.local))
+            {
+                e.local_entry.is_sym_link = true;
+            }
             let will_be_excluded = self.handle_excluded(
                 id,
                 &path.target,
@@ -1628,7 +1635,21 @@ impl DiscoveryPhase {
             let mut i = item.borrow_mut();
             if entries.local_entry.is_sym_link {
                 // Symbolic links are ignored.
-                i.error_string = "Symbolic links are not supported in syncing.".to_owned();
+                i.error_string = crate::propagator::SYMLINK_NOT_SUPPORTED.to_owned();
+                if entries.db_entry.is_valid()
+                    && self
+                        .statedb
+                        .delete_file_record(&entries.db_entry.path_str(), true)
+                        .is_err()
+                {
+                    log::warn!(target: LOG, "Failed to drop stale record for symlinked path {}", entries.db_entry.path_str());
+                }
+                // Keep the parent etags invalid, so the server folder behind
+                // the link is listed again.
+                if entries.server_entry.is_valid() || entries.db_entry.is_valid() {
+                    self.statedb
+                        .schedule_path_for_remote_discovery(path.as_bytes());
+                }
             } else {
                 match excluded {
                     ExcludeType::NotExcluded
@@ -2441,6 +2462,10 @@ impl DiscoveryPhase {
                 continue;
             }
             let original_path_adjusted = self.adjust_renamed_path(&original_path, Direction::Up);
+            if filesystem::path_contains_symlink(&self.local_dir, &original_path_adjusted) {
+                log::info!(target: LOG, "Local source is a symlink, not a rename. {original_path_adjusted}");
+                continue;
+            }
             if !base.is_directory() {
                 let Some(buf) = filesystem::csync_vio_local_stat(
                     &format!("{}{}", self.local_dir, original_path_adjusted),

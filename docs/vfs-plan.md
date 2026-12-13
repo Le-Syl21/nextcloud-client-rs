@@ -1111,8 +1111,11 @@ journal types (2/7), and v35's tests relax the same areas
 (`QEXPECT_FAIL`/`QSKIP` "folders on-demand breaks existing tests"), so
 porting them means porting v35's tests too. The acceptance round trip
 with the official 35.0.5 checks that a journal written by one is read by
-the other without any transfer. The symlink hardening is worth a port of
-its own later (all modes).
+the other without any transfer. The symlink hardening is ported on its own
+(2026-12-13, all modes): `FileSystem::pathContainsSymlink`, the propagator
+guards (local remove/mkdir/rename, upload, download, bulk placeholder
+creation, folder metadata), the three discovery changes, the folder watcher
+and v35's tests (testfilesystem, testlocaldiscovery, testsynccfapi).
 
 ### LATER
 

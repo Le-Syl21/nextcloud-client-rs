@@ -1439,3 +1439,394 @@ fn test_missing_inode_and_fix_them() {
         assert!(record.inode > 0, "{path}");
     }
 }
+
+// v35.0.5: symbolic links never sync, and nothing is written, moved or
+// deleted through one (`testSymlinksDoNotSync` .. `testFolderReplacedBySymlinkDuringDownload`).
+
+/// `createDirectorySymlink(target, link)`: false when the system refuses
+/// (Windows without the symlink privilege), the test is then skipped.
+fn create_directory_symlink(target: &str, link: &str) -> bool {
+    let link = link.trim_end_matches('/');
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+/// `QDir::entryList(AllEntries | NoDotAndDotDot | Hidden | System)`.
+fn entry_list(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn discovery_style(full_local_discovery: bool) -> LocalDiscoveryStyle {
+    if full_local_discovery {
+        LocalDiscoveryStyle::FilesystemOnly
+    } else {
+        LocalDiscoveryStyle::DatabaseAndFilesystem
+    }
+}
+
+fn dir_str(dir: &tempfile::TempDir) -> String {
+    dir.path().to_string_lossy().into_owned()
+}
+
+#[test]
+fn test_symlinks_do_not_sync() {
+    for full_local_discovery in [false, true] {
+        let mut fake_folder = FakeFolder::new(FileInfo::default());
+        let outside = tempfile::tempdir().unwrap();
+        if !create_directory_symlink(
+            &dir_str(&outside),
+            &format!("{}target", fake_folder.local_path()),
+        ) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        fake_folder.remote_modifier().mkdir("target");
+        fake_folder
+            .remote_modifier()
+            .insert("target/file.txt", 64, b'W');
+        fake_folder
+            .sync_engine()
+            .set_local_discovery_options(discovery_style(full_local_discovery), Vec::new());
+        let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+        assert!(fake_folder.sync_once());
+
+        assert!(entry_list(outside.path()).is_empty());
+        assert!(fake_folder.db_state().find("target").is_none());
+        assert_eq!(
+            complete_spy.find_item("target").error_string,
+            nc_sync::propagator::SYMLINK_NOT_SUPPORTED
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn test_junctions_do_not_sync() {
+    let mut fake_folder = FakeFolder::new(FileInfo::default());
+    let outside = tempfile::tempdir().unwrap();
+    let link = format!("{}target", fake_folder.local_path()).replace('/', "\\");
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &link, &dir_str(&outside)])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+    fake_folder.remote_modifier().mkdir("target");
+    fake_folder
+        .remote_modifier()
+        .insert("target/file.txt", 64, b'W');
+    fake_folder
+        .sync_engine()
+        .set_local_discovery_options(LocalDiscoveryStyle::DatabaseAndFilesystem, Vec::new());
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    assert!(fake_folder.sync_once());
+
+    assert!(entry_list(outside.path()).is_empty());
+    assert!(fake_folder.db_state().find("target").is_none());
+    assert_eq!(
+        complete_spy.find_item("target").error_string,
+        nc_sync::propagator::SYMLINK_NOT_SUPPORTED
+    );
+}
+
+#[test]
+fn test_remote_move_of_symlinked_folder() {
+    for full_local_discovery in [false, true] {
+        let mut fake_folder = FakeFolder::new(FileInfo::default());
+        fake_folder.remote_modifier().mkdir("old");
+        fake_folder
+            .remote_modifier()
+            .insert("old/file.txt", 64, b'W');
+        assert!(fake_folder.sync_once());
+
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"").unwrap();
+        let old = format!("{}old", fake_folder.local_path());
+        std::fs::remove_dir_all(&old).unwrap();
+        if !create_directory_symlink(&dir_str(&outside), &old) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+
+        fake_folder.remote_modifier().rename("old", "new");
+        let remote_before = fake_folder.current_remote_state();
+        fake_folder
+            .sync_engine()
+            .set_local_discovery_options(discovery_style(full_local_discovery), Vec::new());
+        assert!(fake_folder.sync_once());
+
+        assert_eq!(fake_folder.current_remote_state(), remote_before);
+        assert_eq!(entry_list(outside.path()), strings(&["secret.txt"]));
+        assert!(
+            fake_folder
+                .current_local_state()
+                .find("new/file.txt")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn test_stale_record_for_symlink_is_dropped() {
+    for full_local_discovery in [false, true] {
+        let mut fake_folder = FakeFolder::new(FileInfo::default());
+        let outside = tempfile::tempdir().unwrap();
+        if !create_directory_symlink(
+            &dir_str(&outside),
+            &format!("{}target", fake_folder.local_path()),
+        ) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        let stale_record = SyncJournalFileRecord {
+            path: b"target".to_vec(),
+            item_type: nc_journal::csync::ItemType::Directory,
+            etag: b"stale".to_vec(),
+            modtime: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+            ..Default::default()
+        };
+        assert!(
+            fake_folder
+                .sync_journal()
+                .set_file_record(&stale_record)
+                .is_ok()
+        );
+
+        fake_folder.remote_modifier().mkdir("target");
+        fake_folder
+            .remote_modifier()
+            .insert("target/file.txt", 64, b'W');
+        fake_folder
+            .sync_engine()
+            .set_local_discovery_options(discovery_style(full_local_discovery), Vec::new());
+        assert!(fake_folder.sync_once());
+
+        assert!(entry_list(outside.path()).is_empty());
+        assert!(fake_folder.db_state().find("target").is_none());
+    }
+}
+
+#[test]
+fn test_stale_folder_put_back_keeps_newer_server_file() {
+    for full_local_discovery in [false, true] {
+        let mut fake_folder = FakeFolder::new(FileInfo::default());
+        fake_folder.remote_modifier().mkdir("Docs");
+        fake_folder.remote_modifier().mkdir("Docs/Photos");
+        fake_folder
+            .remote_modifier()
+            .insert("Docs/Photos/a.jpg", 64, b'W');
+        assert!(fake_folder.sync_once());
+
+        let outside = tempfile::tempdir().unwrap();
+        let local_folder = format!("{}Docs/Photos", fake_folder.local_path());
+        let moved_folder = outside.path().join("Photos").to_string_lossy().into_owned();
+        std::fs::rename(&local_folder, &moved_folder).unwrap();
+        if !create_directory_symlink(&moved_folder, &local_folder) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        let sync_local_change = |fake_folder: &mut FakeFolder| {
+            fake_folder.sync_engine().set_local_discovery_options(
+                discovery_style(full_local_discovery),
+                strings(&["Docs/Photos"]),
+            );
+            fake_folder.sync_once()
+        };
+
+        fake_folder
+            .remote_modifier()
+            .append_byte("Docs/Photos/a.jpg");
+        let newer_size = fake_folder
+            .current_remote_state()
+            .find("Docs/Photos/a.jpg")
+            .unwrap()
+            .size;
+        assert!(sync_local_change(&mut fake_folder));
+
+        assert!(nc_sync::filesystem::remove(&local_folder).is_ok());
+        std::fs::rename(&moved_folder, &local_folder).unwrap();
+        assert!(sync_local_change(&mut fake_folder));
+
+        assert_eq!(
+            fake_folder
+                .current_remote_state()
+                .find("Docs/Photos/a.jpg")
+                .unwrap()
+                .size,
+            newer_size
+        );
+    }
+}
+
+#[test]
+fn test_removed_symlink_brings_back_server_folder() {
+    for full_local_discovery in [false, true] {
+        let mut fake_folder = FakeFolder::new(FileInfo::default());
+        fake_folder.remote_modifier().mkdir("Docs");
+        fake_folder.remote_modifier().mkdir("Docs/Photos");
+        fake_folder
+            .remote_modifier()
+            .insert("Docs/Photos/a.jpg", 64, b'W');
+        assert!(fake_folder.sync_once());
+
+        let outside = tempfile::tempdir().unwrap();
+        let local_folder = format!("{}Docs/Photos", fake_folder.local_path());
+        std::fs::remove_dir_all(&local_folder).unwrap();
+        if !create_directory_symlink(&dir_str(&outside), &local_folder) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        let sync_local_change = |fake_folder: &mut FakeFolder| {
+            fake_folder.sync_engine().set_local_discovery_options(
+                discovery_style(full_local_discovery),
+                strings(&["Docs/Photos"]),
+            );
+            fake_folder.sync_once()
+        };
+        assert!(sync_local_change(&mut fake_folder));
+
+        assert!(nc_sync::filesystem::remove(&local_folder).is_ok());
+        assert!(sync_local_change(&mut fake_folder));
+
+        assert_eq!(
+            fake_folder.current_local_state(),
+            fake_folder.current_remote_state()
+        );
+    }
+}
+
+#[test]
+fn test_folder_replaced_by_symlink_before_propagation() {
+    type FolderChange = fn(&mut FakeFolder);
+    let rows: [(&str, FolderChange, &str); 5] = [
+        (
+            "remote mkdir",
+            |f| f.remote_modifier().mkdir("A/sub"),
+            "A/sub",
+        ),
+        (
+            "download",
+            |f| f.remote_modifier().insert("A/new", 64, b'W'),
+            "A/new",
+        ),
+        (
+            "remote delete",
+            |f| f.remote_modifier().remove("A/a1"),
+            "A/a1",
+        ),
+        (
+            "remote move into folder",
+            |f| f.remote_modifier().rename("B/b1", "A/b1"),
+            "A/b1",
+        ),
+        ("upload", |f| f.local_modifier().append_byte("A/a1"), "A/a1"),
+    ];
+    for (row, change, changed_path) in rows {
+        let mut fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+        let outside = tempfile::tempdir().unwrap();
+        nc_testutils::DiskFileModifier::new(outside.path()).insert("a1", 64, b'W');
+        let probe = tempfile::tempdir().unwrap();
+        if !create_directory_symlink(
+            &dir_str(&outside),
+            &probe.path().join("link").to_string_lossy(),
+        ) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+
+        let local_folder = format!("{}A", fake_folder.local_path());
+        let outside_path = dir_str(&outside);
+        fake_folder.sync_engine().callbacks().about_to_propagate = Some(Box::new(move |_| {
+            std::fs::remove_dir_all(&local_folder).unwrap();
+            assert!(create_directory_symlink(&outside_path, &local_folder));
+        }));
+
+        change(&mut fake_folder);
+        let remote_before = fake_folder.current_remote_state();
+        let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+        assert!(fake_folder.sync_once(), "{row}");
+
+        assert_eq!(entry_list(outside.path()), strings(&["a1"]), "{row}");
+        assert_eq!(fake_folder.current_remote_state(), remote_before, "{row}");
+        assert_eq!(
+            complete_spy.find_item(changed_path).status,
+            Status::FileIgnored,
+            "{row}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_folder_replaced_by_symlink_during_download() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    fake_folder.remote_modifier().mkdir("A/sub");
+    assert!(fake_folder.sync_once());
+
+    let outside = tempfile::tempdir().unwrap();
+    let probe = tempfile::tempdir().unwrap();
+    if !create_directory_symlink(
+        &dir_str(&outside),
+        &probe.path().join("link").to_string_lossy(),
+    ) {
+        eprintln!("SKIP: cannot create symlinks on this system");
+        return;
+    }
+
+    let local_folder = format!("{}A", fake_folder.local_path());
+    let moved_folder = outside.path().join("A").to_string_lossy().into_owned();
+    let moved_sub_folder = outside.path().join("A/sub");
+    // owner r-x, group rwx, others r-x
+    const READ_ONLY_FOR_OWNER: u32 = 0o575;
+    let folder_replaced = Arc::new(AtomicBool::new(false));
+    let replaced = folder_replaced.clone();
+    let (lf, mf) = (local_folder.clone(), moved_folder.clone());
+    fake_folder.set_server_override(move |req, _| {
+        if req.method() == http::Method::GET && req.uri().path().ends_with("A/sub/new") {
+            let ok = std::fs::set_permissions(
+                format!("{lf}/sub"),
+                std::fs::Permissions::from_mode(READ_ONLY_FOR_OWNER),
+            )
+            .is_ok()
+                && std::fs::rename(&lf, &mf).is_ok()
+                && create_directory_symlink(&mf, &lf);
+            replaced.store(ok, Ordering::SeqCst);
+        }
+        None
+    });
+
+    fake_folder.remote_modifier().insert("A/sub/new", 64, b'W');
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    assert!(fake_folder.sync_once());
+
+    let moved_sub_folder_permissions = std::fs::metadata(&moved_sub_folder)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let _ = std::fs::set_permissions(&moved_sub_folder, std::fs::Permissions::from_mode(0o775));
+    assert!(folder_replaced.load(Ordering::SeqCst));
+    assert_eq!(moved_sub_folder_permissions, READ_ONLY_FOR_OWNER);
+    assert_eq!(
+        complete_spy.find_item("A/sub/new").status,
+        Status::FileIgnored
+    );
+}

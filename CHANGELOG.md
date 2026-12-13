@@ -4,6 +4,19 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- The account wizard offers "Virtual files — Download files on-demand" first, selected by
+  default, as upstream (on Windows; elsewhere with `showExperimentalOptions=true`). Adding a
+  virtual files folder checks that the location can hold one (drive root, non-NTFS or
+  network volume), as the wizards do upstream.
+- Symbolic links, ported from the official client 35.0.5 (all modes): nothing is
+  downloaded, uploaded, renamed, created or deleted through a symbolic link or a Windows
+  junction inside the sync folder, even when a folder is replaced by one in the middle of
+  a sync; a stale record for a link is dropped and the server folder comes back once the
+  link is removed; deleting a link removes the link, never what it points to; the folder
+  watcher no longer follows links.
+
 ## 0.1.0-beta.6 (2026-12-13)
 
 - **Virtual files**, the official client's behaviour (`docs/vfs-plan.md`):
@@ -20,8 +33,6 @@ official Nextcloud desktop client v34.0.5.
     and macOS): `ncsync folder add --virtual-files`, `ncsync folder vfs F on|off`,
     `ncsync availability`, `ncsync hydrate`, the folder menu entries and the wizard checkbox
     with `showExperimentalOptions=true`; `nc-client` opens `.nextcloud` files.
-  - The account wizard offers "Virtual files — Download files on-demand" first, selected
-    by default, as upstream (on Windows; elsewhere with `showExperimentalOptions=true`).
   - The upstream virtual files tests are ported (`testsyncvirtualfiles.cpp`,
     `testsynccfapi.cpp`, the VFS rows of other tests).
 - `navigationPaneClsid` and `securityScopedBookmarkData` are kept when our client saves a

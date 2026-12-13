@@ -116,6 +116,20 @@ pub(super) fn local_remove(ctx: &JobCtx, trash: &[String]) -> Outcome {
         (i.file.clone(), i.original_file.clone(), i.is_directory())
     };
     let filename = ctx.shared.full_local_path(&file);
+    // v35: never delete through a link; the stale record goes away
+    if ctx.shared.local_path_contains_symlink(&file) {
+        log::warn!(target: "nextcloud.sync.propagator.localremove", "Do not delete through a symlink, dropping the stale record {file}");
+        if ctx
+            .shared
+            .journal
+            .delete_file_record(&original_file, is_dir)
+            .is_err()
+        {
+            log::warn!(target: "nextcloud.sync.propagator.localremove", "could not delete file record from local DB {original_file}");
+        }
+        ctx.shared.journal.commit("Local remove symlink", true);
+        return super::symlink_ignored();
+    }
     if ctx.shared.local_file_name_clash(&file) {
         return generic(
             Status::FileNameClash,
@@ -196,6 +210,10 @@ pub(super) fn local_mkdir(ctx: &JobCtx) -> Outcome {
         let i = ctx.item.borrow();
         (i.file.clone(), i.instruction, i.remote_perm)
     };
+    if ctx.shared.local_path_contains_symlink(&file) {
+        log::warn!(target: "nextcloud.sync.propagator.localmkdir", "Do not create a folder through a symlink {file}");
+        return super::symlink_ignored();
+    }
     let new_dir_str = ctx.shared.full_local_path(&file);
     // When turning something that used to be a file into a directory
     // we need to delete the file first.
@@ -347,6 +365,12 @@ pub(super) fn local_rename(ctx: &JobCtx) -> Outcome {
         )
     };
     let previous_name_in_db = ctx.shared.adjust_renamed_path(&file);
+    for path in [&previous_name_in_db, &rename_target] {
+        if ctx.shared.local_path_contains_symlink(path) {
+            log::warn!(target: "nextcloud.sync.propagator.localrename", "Do not rename through a symlink {path}");
+            return super::symlink_ignored();
+        }
+    }
     let existing_file = ctx.shared.full_local_path(&previous_name_in_db);
     let target_file = ctx.shared.full_local_path(&rename_target);
     let original_full = ctx.shared.full_local_path(&original_file);

@@ -129,7 +129,8 @@ impl TestFolderWatcher {
         let mut n = 0;
         for entry in fs::read_dir(path).unwrap().filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with('.') && entry.path().is_dir() {
+            // `QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks` (v35)
+            if !name.starts_with('.') && entry.file_type().is_ok_and(|t| t.is_dir()) {
                 n += 1 + Self::count_folders(&format!("{path}/{name}"));
             }
         }
@@ -767,6 +768,70 @@ async fn derived_set_permissions_test() {
         let is_root = rustix::process::geteuid().is_root();
         assert_eq!(watcher.can_set_permissions(), !is_root);
         assert!(!exists(&path));
+    })
+    .await;
+}
+
+// v35.0.5: the watcher neither walks nor watches through a symbolic link.
+
+#[tokio::test]
+async fn test_change_detected_moved_in_directory_with_symlink_loop_symlink_not_traversed() {
+    local(async {
+        let mut t = TestFolderWatcher::new();
+        t.init();
+        // Build the tree outside of the watched folder and move it in, so the
+        // watcher receives a single event for the directory and enumerates
+        // its content.
+        let outside = tempfile::tempdir().unwrap();
+        let source = format!("{}/withloop", outside.path().to_str().unwrap());
+        fs::create_dir_all(format!("{source}/sub")).unwrap();
+        write_random_file(&format!("{source}/sub/file.bin"));
+        std::os::unix::fs::symlink("..", format!("{source}/sub/loop")).unwrap();
+
+        let moved = format!("{}/withloop", t.root_path);
+        mv(&source, &moved);
+        assert!(std::path::Path::new(&format!("{moved}/sub/loop")).is_dir());
+
+        assert!(
+            t.wait_for_path_changed(&format!("{moved}/sub/file.bin"))
+                .await
+        );
+        assert!(t.wait_for_path_changed(&format!("{moved}/sub/loop")).await);
+        let below = format!("{moved}/sub/loop/");
+        for e in &t.spy {
+            if let FolderWatcherEvent::PathChanged(path) = e {
+                assert!(!path.starts_with(&below), "descended into symlink: {path}");
+            }
+        }
+
+        t.spy.clear();
+        fs::remove_dir_all(&moved).unwrap();
+        assert!(t.wait_for_path_changed(&moved).await);
+        t.cleanup();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_change_detected_created_directory_symlink_not_traversed_nor_watched() {
+    local(async {
+        let mut t = TestFolderWatcher::new();
+        t.init();
+        let target = format!("{}/a2", t.root_path);
+        let link = format!("{}/a2link", t.root_path);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(t.wait_for_path_changed(&link).await);
+        let below = format!("{link}/");
+        for e in &t.spy {
+            if let FolderWatcherEvent::PathChanged(path) = e {
+                assert!(!path.starts_with(&below), "descended into symlink: {path}");
+            }
+        }
+        t.check_watch_count();
+
+        fs::remove_file(&link).unwrap();
+        t.cleanup();
     })
     .await;
 }

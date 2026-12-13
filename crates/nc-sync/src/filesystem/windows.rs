@@ -174,6 +174,10 @@ pub fn is_writable(path: &str) -> bool {
 /// and modification time). Like upstream, a read-only file is made writable
 /// for the call.
 pub fn set_mod_time(path: &str, mod_time: i64) -> bool {
+    if super::is_sym_link(path) {
+        log::warn!(target: "nextcloud.sync.filesystem", "Do not set mtime through a symlink {path}");
+        return false;
+    }
     let native = long_win_path(path);
     let was_readonly = fs::metadata(&native).is_ok_and(|m| m.permissions().readonly());
     if was_readonly {
@@ -230,6 +234,10 @@ pub fn set_folder_permissions_changed(
     permissions_changed: &mut bool,
 ) -> bool {
     *permissions_changed = false;
+    if super::is_sym_link(path) {
+        log::warn!(target: "nextcloud.sync.filesystem", "Do not change permissions through a symlink {path}");
+        return false;
+    }
     if fs::metadata(long_win_path(path)).is_err() {
         return false;
     }

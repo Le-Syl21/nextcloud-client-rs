@@ -88,6 +88,27 @@ impl Propagator {
         if self.shared.abort_requested.get() {
             return self.bulk_download_abort_with_error(None, Status::NormalError, String::new());
         }
+        // v35: no placeholder through a link
+        let all = std::mem::take(self.bulk_download_files(id));
+        let mut kept = Vec::with_capacity(all.len());
+        for file_to_download in all {
+            let file = file_to_download.borrow().file.clone();
+            if !self.shared.local_path_contains_symlink(&file) {
+                kept.push(file_to_download);
+                continue;
+            }
+            log::warn!(target: LOG, "Do not create a placeholder through a symlink {file}");
+            {
+                let mut i = file_to_download.borrow_mut();
+                i.status = Status::FileIgnored;
+                i.error_string = super::SYMLINK_NOT_SUPPORTED.to_owned();
+            }
+            self.emit_item_completed(&file_to_download, ErrorCategory::NoError);
+        }
+        *self.bulk_download_files(id) = kept;
+        if self.bulk_download_files(id).is_empty() {
+            return Status::Success;
+        }
         let files = self.bulk_download_files(id).clone();
         for file_to_download in &files {
             let file = file_to_download.borrow().file.clone();

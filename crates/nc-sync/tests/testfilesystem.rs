@@ -231,3 +231,132 @@ fn test_rename_file_with_trailing_period() {
     assert!(!path_exists(&source));
     assert!(path_exists(&destination));
 }
+
+// v35.0.5: the symlink hardening (`testPathContainsSymlink`,
+// `testRemoveRecursivelyDoesNotFollowSymlinks`,
+// `testSetModTimeDoesNotFollowSymlinks`).
+
+/// `createDirectorySymlink(target, link)`: false when the system refuses
+/// (Windows without the symlink privilege), the test is then skipped.
+fn create_directory_symlink(target: &str, link: &str) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+/// `createDirectoryJunction(target, link)` (Windows): `mklink /J`.
+#[cfg(windows)]
+fn create_directory_junction(target: &str, link: &str) -> bool {
+    std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &link.replace('/', "\\"),
+            &target.replace('/', "\\"),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn temp_path(dir: &tempfile::TempDir) -> String {
+    dir.path().to_string_lossy().replace('\\', "/")
+}
+
+#[test]
+fn test_path_contains_symlink() {
+    let rows = [
+        ("empty", "", false, false),
+        ("folder", "dir", false, false),
+        ("file", "dir/file", false, false),
+        ("missing", "dir/missing", false, false),
+        ("link", "link", true, true),
+        ("below link", "link/child/file", true, false),
+        ("nested link", "dir/link", true, true),
+        ("below nested link", "dir/link/child", true, false),
+    ];
+    for (row, relative_path, contains_link, is_link) in rows {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (root_path, outside_path) = (temp_path(&root), temp_path(&outside));
+        std::fs::create_dir(root.path().join("dir")).unwrap();
+        std::fs::write(root.path().join("dir/file"), b"").unwrap();
+        if !create_directory_symlink(&outside_path, &format!("{root_path}/link")) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        assert!(create_directory_symlink(
+            &outside_path,
+            &format!("{root_path}/dir/link")
+        ));
+        assert_eq!(
+            filesystem::path_contains_symlink(&root_path, relative_path),
+            contains_link,
+            "{row}"
+        );
+        assert_eq!(
+            filesystem::is_sym_link(&format!("{root_path}/{relative_path}")),
+            is_link,
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn test_remove_recursively_does_not_follow_symlinks() {
+    type CreateLink = fn(&str, &str) -> bool;
+    #[allow(unused_mut)]
+    let mut rows: Vec<(CreateLink, &str)> = vec![
+        (create_directory_symlink, "link"),
+        (create_directory_symlink, "dir"),
+    ];
+    #[cfg(windows)]
+    rows.extend([
+        (create_directory_junction as CreateLink, "link"),
+        (create_directory_junction as CreateLink, "dir"),
+    ]);
+    for (create_link, path_to_remove) in rows {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (root_path, outside_path) = (temp_path(&root), temp_path(&outside));
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"").unwrap();
+        std::fs::create_dir(root.path().join("dir")).unwrap();
+        if !create_link(&outside_path, &format!("{root_path}/link")) {
+            eprintln!("SKIP: cannot create symlinks on this system");
+            return;
+        }
+        assert!(create_link(&outside_path, &format!("{root_path}/dir/link")));
+        let target = format!("{root_path}/{path_to_remove}");
+        let mut errors = Vec::new();
+        assert!(
+            filesystem::remove_recursively(&target, &mut |_, _| {}, &mut errors),
+            "{errors:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&target).is_err(),
+            "{path_to_remove}"
+        );
+        assert!(victim.exists(), "{path_to_remove}");
+    }
+}
+
+#[test]
+fn test_set_mod_time_does_not_follow_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let (root_path, outside_path) = (temp_path(&root), temp_path(&outside));
+    let link = format!("{root_path}/link");
+    if !create_directory_symlink(&outside_path, &link) {
+        eprintln!("SKIP: cannot create symlinks on this system");
+        return;
+    }
+    let target_mod_time = filesystem::get_mod_time(&outside_path);
+    assert!(!filesystem::set_mod_time(&link, target_mod_time - 1));
+    assert_eq!(filesystem::get_mod_time(&outside_path), target_mod_time);
+}

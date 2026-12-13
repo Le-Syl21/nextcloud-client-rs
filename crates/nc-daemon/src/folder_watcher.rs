@@ -178,6 +178,12 @@ fn file_names_equal(a: &str, b: &str) -> bool {
     }
 }
 
+/// `isTraversableDir` (v35): a directory that is not a symbolic link; the
+/// watcher never walks through a link.
+fn is_traversable_dir(path: &str) -> bool {
+    filesystem::is_dir(path) && !filesystem::is_sym_link(path)
+}
+
 /// `appendSubPaths(dir, subPaths)`: every file and directory below `dir`
 /// (`QDir::NoDotAndDotDot | QDir::Dirs | QDir::Files`: hidden entries are
 /// left out, symlinks are followed), depth first.
@@ -202,7 +208,7 @@ fn append_sub_paths(dir: &str, sub_paths: &mut Vec<String>) {
     for name in names {
         let path = format!("{base}/{name}");
         sub_paths.push(path.clone());
-        if filesystem::is_dir(&path) {
+        if is_traversable_dir(&path) {
             append_sub_paths(&path, sub_paths);
         }
     }
@@ -225,7 +231,7 @@ impl Core {
     /// below it.
     fn change_detected_path(&mut self, path: &str) {
         let mut paths = vec![path.to_owned()];
-        if filesystem::is_dir(path) {
+        if is_traversable_dir(path) {
             append_sub_paths(path, &mut paths);
         }
         self.change_detected_paths(paths);

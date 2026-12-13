@@ -403,6 +403,7 @@ impl FolderWatcherPrivate {
 
             if event.mask & (EventMask::MOVED_TO.bits() | EventMask::CREATE.bits()) != 0
                 && Path::new(&p).is_dir()
+                && !Path::new(&p).is_symlink()
                 && !parent.path_is_ignored(&p)
             {
                 self.slot_add_folder_recursive(&p, parent);

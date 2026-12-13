@@ -499,6 +499,8 @@ then stop like upstream.
 | moveItemsFromClientShouldBeMoveOnServer | move_items_from_client_should_be_move_on_server | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
 | testServer_caseClash_createConflict | test_server_case_clash_create_conflict | adapted (`OCC::showInFileManager` + `qWait(5000)` is a listing of the folder from another process: it makes the same `FETCH_PLACEHOLDERS` request without Explorer, which cannot run in the test session) |
 | — | rust_only_hydration_on_open | rust_only: another process opens a virtual file; the hydration goes through `FETCH_DATA`, the GET of the hydration thread and `finalizeHydrationJob`, the journal then has a plain file and the next sync is empty |
+| testPlaceholdersAreNotTreatedAsSymlinks (+_data, v35.0.5) | test_placeholders_are_not_treated_as_symlinks | derived (v35.0.5 symlink hardening; not counted above) |
+| testFolderReplacedByJunctionBeforePropagation (v35.0.5) | test_folder_replaced_by_junction_before_propagation | derived |
 
 ## test/testsyncconflict.cpp → `crates/nc-testutils/tests/testsyncconflict.rs`
 
@@ -594,6 +596,14 @@ functions (testResetServer depends on it); each Rust test sets
 | testDiscoverLockChanges | test_discover_lock_changes | ported |
 | testDiscoveryUsesCorrectQuotaSource | test_discovery_uses_correct_quota_source | ported |
 | testMissingInodeAndFixThem | test_missing_inode_and_fix_them | ported |
+| testSymlinksDoNotSync (+_data, v35.0.5) | test_symlinks_do_not_sync | derived (v35.0.5 symlink hardening; not counted above) |
+| testJunctionsDoNotSync (v35.0.5) | test_junctions_do_not_sync | derived (Windows only, `mklink /J`) |
+| testRemoteMoveOfSymlinkedFolder (+_data, v35.0.5) | test_remote_move_of_symlinked_folder | derived |
+| testStaleRecordForSymlinkIsDropped (+_data, v35.0.5) | test_stale_record_for_symlink_is_dropped | derived |
+| testStaleFolderPutBackKeepsNewerServerFile (+_data, v35.0.5) | test_stale_folder_put_back_keeps_newer_server_file | derived |
+| testRemovedSymlinkBringsBackServerFolder (+_data, v35.0.5) | test_removed_symlink_brings_back_server_folder | derived |
+| testFolderReplacedBySymlinkBeforePropagation (+_data, v35.0.5) | test_folder_replaced_by_symlink_before_propagation | derived (the swap runs in the `about_to_propagate` callback) |
+| testFolderReplacedBySymlinkDuringDownload (v35.0.5) | test_folder_replaced_by_symlink_during_download | derived (Unix only, as upstream; the swap runs in a server override) |
 
 ## test/testpermissions.cpp → `crates/nc-testutils/tests/testpermissions.rs`
 
@@ -754,6 +764,8 @@ channel of the watcher, read while the test waits.
 | testRenameDirectoryDifferentBase | test_rename_directory_different_base | adapted (first replays testRenameDirectorySameBase, which created `a1/brename`) |
 | testDetectLockFiles | test_detect_lock_files | ported |
 | testDetectLockFilesExternally | test_detect_lock_files_externally | ported (the macOS `QSKIP` does not apply) |
+| testChangeDetected_movedInDirectoryWithSymlinkLoop_symlinkNotTraversed (v35.0.5) | test_change_detected_moved_in_directory_with_symlink_loop_symlink_not_traversed | derived (v35.0.5 symlink hardening; not counted above; Linux, as upstream) |
+| testChangeDetected_createdDirectorySymlink_notTraversedNorWatched (v35.0.5) | test_change_detected_created_directory_symlink_not_traversed_nor_watched | derived (Linux, as upstream; `countFolders` skips links as in v35) |
 
 *Derived* (same file): `derived_watches_exhausted_makes_unreliable_once`
 (`ENOSPC` from `inotify_add_watch` → one `BecameUnreliable`),
@@ -989,6 +1001,9 @@ locks then unlocks it on the server, through the inotify watcher and
 | testRenameFileWithTrailingPeriod | — | n/a (Windows-only) |
 | testAclWithManyDeniedAces | — | n/a (Windows-only, ACLs) |
 | testRecursiveDeletionLongPaths | test_recursive_deletion_long_paths | ported |
+| testPathContainsSymlink (+_data, v35.0.5) | test_path_contains_symlink | derived (v35.0.5 symlink hardening; not counted above) |
+| testRemoveRecursivelyDoesNotFollowSymlinks (+_data, v35.0.5) | test_remove_recursively_does_not_follow_symlinks | derived (junction rows on Windows) |
+| testSetModTimeDoesNotFollowSymlinks (v35.0.5) | test_set_mod_time_does_not_follow_symlinks | derived |
 
 ## test/testnextcloudcmdprovisioning.cpp → `crates/ncsync/tests/testnextcloudcmdprovisioning.rs`
 

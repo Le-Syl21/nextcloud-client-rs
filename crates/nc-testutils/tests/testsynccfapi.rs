@@ -1675,3 +1675,123 @@ fn test_server_case_clash_create_conflict() {
     assert!(fake_folder.sync_once());
     assert_eq!(complete_spy.len(), 0);
 }
+
+// v35.0.5 symlink hardening: a placeholder is a reparse point, never a link
+// (`testPlaceholdersAreNotTreatedAsSymlinks`), and a folder swapped for a
+// junction mid-sync gets nothing (`testFolderReplacedByJunctionBeforePropagation`).
+
+#[test]
+fn test_placeholders_are_not_treated_as_symlinks() {
+    for full_local_discovery in [false, true] {
+        // A folder created after enabling VFS stays virtual and discovery
+        // would not enter it.
+        let mut fake_folder = FakeFolder::new(FileInfo::dir("", [FileInfo::dir("A", [])]));
+        setup_vfs(&mut fake_folder);
+        let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+
+        let sync_once = |fake_folder: &mut FakeFolder| {
+            complete_spy.clear();
+            fake_folder.sync_engine().set_local_discovery_options(
+                if full_local_discovery {
+                    LocalDiscoveryStyle::FilesystemOnly
+                } else {
+                    LocalDiscoveryStyle::DatabaseAndFilesystem
+                },
+                Vec::new(),
+            );
+            fake_folder.sync_once()
+        };
+        let verify_not_ignored_as_symlink = |fake_folder: &FakeFolder, path: &str| {
+            assert!(
+                !nc_sync::filesystem::is_sym_link(&local(fake_folder, path)),
+                "{path}"
+            );
+            assert!(
+                !nc_sync::filesystem::path_contains_symlink(&fake_folder.local_path(), path),
+                "{path}"
+            );
+            assert_ne!(
+                complete_spy.find_item(path).error_string,
+                nc_sync::propagator::SYMLINK_NOT_SUPPORTED,
+                "{path}"
+            );
+        };
+
+        fake_folder.remote_modifier().insert("file1", 64, b'W');
+        fake_folder.remote_modifier().insert("A/a1", 64, b'W');
+        assert!(sync_once(&mut fake_folder));
+
+        // The placeholders are reparse points, which is what could be
+        // mistaken for a link
+        assert!(is_virtual(&fake_folder, "file1"));
+        assert!(is_virtual(&fake_folder, "A/a1"));
+        for path in ["file1", "A", "A/a1"] {
+            assert!(
+                cfapi::find_placeholder_info(&local(&fake_folder, path)).is_some(),
+                "{path}"
+            );
+            verify_not_ignored_as_symlink(&fake_folder, path);
+        }
+
+        // Remote changes below a placeholder folder still reach it
+        fake_folder.remote_modifier().append_byte("A/a1");
+        fake_folder.remote_modifier().insert("A/a2", 64, b'W');
+        assert!(sync_once(&mut fake_folder));
+        assert!(is_virtual(&fake_folder, "A/a1"));
+        assert!(is_virtual(&fake_folder, "A/a2"));
+        assert_eq!(db_record(&fake_folder, "A/a1").file_size, 65);
+        verify_not_ignored_as_symlink(&fake_folder, "A/a1");
+        verify_not_ignored_as_symlink(&fake_folder, "A/a2");
+
+        // Hydrating a placeholder writes into it
+        trigger_download(&fake_folder, "A/a1");
+        assert!(sync_once(&mut fake_folder));
+        assert!(is_non_virtual(&fake_folder, "A/a1"));
+        assert_eq!(size(&fake_folder, "A/a1"), 65);
+        verify_not_ignored_as_symlink(&fake_folder, "A/a1");
+
+        // Removing a placeholder folder on the server removes it locally
+        fake_folder.remote_modifier().remove("A");
+        assert!(sync_once(&mut fake_folder));
+        assert!(is_gone(&fake_folder, "A/a1"));
+        assert!(is_gone(&fake_folder, "A/a2"));
+        assert!(is_gone(&fake_folder, "A"));
+        assert!(is_virtual(&fake_folder, "file1"));
+    }
+}
+
+#[test]
+fn test_folder_replaced_by_junction_before_propagation() {
+    let mut fake_folder = FakeFolder::new(FileInfo::dir("", [FileInfo::dir("A", [])]));
+    setup_vfs(&mut fake_folder);
+
+    // cmd inside the sync root waits on a population callback that needs
+    // this blocked thread.
+    let outside = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let junction = staging.path().join("A");
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(outside.path())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+
+    let local_folder = local(&fake_folder, "A");
+    fake_folder.sync_engine().callbacks().about_to_propagate = Some(Box::new(move |_| {
+        std::fs::remove_dir_all(&local_folder).unwrap();
+        std::fs::rename(&junction, &local_folder).unwrap();
+    }));
+
+    fake_folder.remote_modifier().insert("A/new", 64, b'W');
+    let complete_spy = ItemCompletedSpy::new(&mut fake_folder);
+    assert!(fake_folder.sync_once());
+
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert_eq!(
+        complete_spy.find_item("A/new").status,
+        nc_sync::Status::FileIgnored
+    );
+}
