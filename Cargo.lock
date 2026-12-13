@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "nc-client"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "clap",
  "nc-gui",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "nc-daemon"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "apple-native-keyring-store",
  "base64",
@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "nc-dav"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "base64",
  "bytes",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "nc-gui"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "dirs",
  "eframe",
@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "nc-journal"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "adler2",
  "log",
@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "nc-platform"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "dispatch2",
  "log",
@@ -3083,7 +3083,7 @@ dependencies = [
 
 [[package]]
 name = "nc-sync"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "base64",
  "bytes",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "nc-testutils"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "base64",
  "bytes",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "ncsync"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "clap",
  "dirs",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "ncsyncd"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "clap",
  "env_logger",

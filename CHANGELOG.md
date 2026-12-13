@@ -4,7 +4,7 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 0.1.0-beta.6 (2026-12-13)
 
 - **Virtual files**, the official client's behaviour (`docs/vfs-plan.md`):
   - Windows virtual files (`wincfapi`, Cloud Files API): placeholders in Explorer, hydration
