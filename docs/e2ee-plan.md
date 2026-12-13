@@ -537,12 +537,24 @@ upstream functions ported, OpenSSL interop in both directions
 (`tests/openssl_interop.rs`). The `E2eKeys` holder landed with E2
 (`metadata.rs`).
 
-### E2. `FolderMetadata` (offline)
+### E2. `FolderMetadata` (offline) — done
 
 All versions (§3.4–3.5), users, filedrop, signature, counter, key
 checksums, name validation. Port `testclientsideencryptionv2.cpp` (10) and
 `testsecurefiledrop.cpp` (2). Proof: the format oracle (§8.2-1) reads our
 v1.2 and v2.1 metadata and files, and we read its output.
+
+Done: `crates/nc-e2ee/src/metadata.rs`; the 7 + 2 upstream functions
+ported, all their `QEXPECT_FAIL` checks asserted. Format oracle:
+`tools/e2ee/build-format-oracle.sh` (e2ee-oracle.cpp linked like
+ClientSideEncryptionV2Test) and `tools/e2ee/run-format-oracle.sh` against
+`crates/nc-e2ee/examples/format_peer.rs`. Result on 2026-12-13, 16 checks,
+0 failures: upstream reads our 1.2 and 2.0 metadata and decrypts our files
+(100 kB, small, empty, plus a folder entry), we read and decrypt upstream's
+1.2 and 2.0, a 2.0 folder shared to a second key pair is read by that user
+in both directions, a third user cannot read it, and the 2.0 documents
+have the same keys in the same order. Upstream cannot read its own 1.2
+output (D12, confirmed); we read it.
 
 ### E3. Account keys on a real server
 
@@ -621,8 +633,9 @@ CHANGELOG, test-parity tables.
 - **D12 — 1.2 `metadataKey` written readable.** Upstream 34.0.5 writes
   `base64(base64(RSA(key)))` but reads RSA, then three base64 decodes,
   i.e. it expects `base64(RSA(base64(base64(key))))`, which is what the
-  older clients wrote. We write the readable form; the format oracle
-  checks which of the two upstream itself reads (E2).
+  older clients wrote. We write the readable form and read both. The
+  format oracle confirmed it: upstream 34.0.5 does not read its own 1.2
+  metadata, reads ours.
 - **D11 — Headless servers.** `ncsyncd` reads the mnemonic from the
   keychain or a systemd credential; it never generates keys (generation
   needs a human to write the mnemonic down).

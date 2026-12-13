@@ -9,7 +9,9 @@ official Nextcloud desktop client v34.0.5.
 - End-to-end encryption, first part (docs/e2ee-plan.md): the `nc-e2ee` crate with the
   official client's cryptography (private key protected by the 12-word mnemonic, string,
   file and metadata encryption, RSA-OAEP, certificate signing request, CMS signatures),
-  checked against the OpenSSL command line. Not used by the sync yet.
+  checked against the OpenSSL command line, and the encrypted folder metadata (versions
+  1.0 to 2.1, sharing, file drop, signatures) checked against the official client's own
+  code in both directions. Not used by the sync yet.
 
 ## 0.1.0-beta.7 (2026-12-13)
 

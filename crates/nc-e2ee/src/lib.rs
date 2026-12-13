@@ -16,6 +16,7 @@ pub mod cms;
 pub mod gcm;
 pub mod helper;
 pub mod keys;
+pub mod metadata;
 pub mod qjson;
 pub mod wordlist;
 

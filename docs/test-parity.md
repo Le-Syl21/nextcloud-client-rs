@@ -1407,3 +1407,37 @@ streaming GCM equals `aes-gcm` for every length and split, NIST case 2);
 PKCS#1 keys); `cms` and `qjson` tests; `tests/openssl_interop.rs` (the
 OpenSSL command line verifies our CMS and CSR and decrypts our OAEP, we
 verify OpenSSL's CMS and decrypt its OAEP).
+
+## test/testclientsideencryptionv2.cpp → `crates/nc-e2ee/src/metadata/tests.rs`
+
+Both upstream accounts ("test" and "sharee") use the fixture certificate
+and key, as upstream does; the format oracle (`tools/e2ee/run-format-oracle.sh`)
+shares with a second key pair. Upstream builds its OCS documents by
+escaping quotes in the indented JSON, which leaves raw newlines in a JSON
+string, so its re-parses fail and are marked `QEXPECT_FAIL`; the port wraps
+the document properly (`ocs_wrap`) and asserts the real result.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | init_test_case | adapted (an `E2eContext` per account) |
+| testInitializeNewRootFolderMetadataThenEncryptAndDecrypt | test_initialize_new_root_folder_metadata_then_encrypt_and_decrypt | ported; both `QEXPECT_FAIL` checks pass and are asserted |
+| testFolderMetadataWithEmptySignatureDecryptFails | test_folder_metadata_with_empty_signature_decrypt_fails | ported |
+| testOriginalFilenameValidation (+ _data) | test_original_filename_validation | ported (the 11 rows) |
+| testParseEncryptedFileFromJsonRejectsUnsafeOriginalFilename (+ _data) | test_parse_encrypted_file_from_json_rejects_unsafe_original_filename | ported |
+| testAddEncryptedFileRejectsUnsafeOriginalFilename | test_add_encrypted_file_rejects_unsafe_original_filename | ported |
+| testSetupExistingMetadataRejectsUnsafeOriginalFilename | test_setup_existing_metadata_rejects_unsafe_original_filename | ported |
+| testE2EeFolderMetadataSharing | test_e2ee_folder_metadata_sharing | ported; upstream aborts at its `QEXPECT_FAIL`, the port runs the whole test |
+
+rust_only: `rust_only_upstream_filedrop_fixture_is_legacy_1_x`,
+`rust_only_legacy_1_2_round_trip` (1.2 write/read, signature refused on 1.x,
+checksum and its skip switch), `rust_only_v1_2_migrates_to_v2`,
+`rust_only_nested_folder_uses_root_keys`,
+`rust_only_tampered_v2_signature_is_refused`, `rust_only_version_parsing`,
+`rust_only_reads_upstream_34_own_1_2_metadata_key` (plan D12).
+
+## test/testsecurefiledrop.cpp → `crates/nc-e2ee/src/metadata/tests.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| initTestCase | securefiledrop_init_test_case (`secure_file_drop_fixture`) | ported; its `QEXPECT_FAIL(Abort)` check passes and is asserted |
+| testMoveFileDropMetadata | test_move_file_drop_metadata | ported (upstream aborts at `QEXPECT_FAIL`); also checks the file drop is gone from the new document |
