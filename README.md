@@ -430,6 +430,8 @@ Deliberate behavioural differences with the official client v34.0.5:
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
 - **No end-to-end encryption.** Encrypted folders are skipped, as the official client does
   when E2EE is not set up.
+- **Import from the official client.** At first start, the official client's folders can
+  be imported with their accounts; their sync goes on where it stopped.
 - **Talk.** Reply to a chat message from the Activity list; an incoming call rings in a
   small window (answer in the browser, or decline).
 - **Updates.** The client checks this project's GitHub releases (Info page: channel,
@@ -1015,6 +1017,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossiers (FSEvents) n'est exercé que par la CI.
 - **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
   le client officiel quand le chiffrement de bout en bout n'est pas configuré.
+- **Import depuis le client officiel.** Au premier lancement, les dossiers du client
+  officiel peuvent être importés avec leurs comptes ; leur synchronisation reprend là où
+  elle s'était arrêtée.
 - **Talk.** Répondre à un message depuis la liste d'activité ; un appel entrant sonne dans
   une petite fenêtre (répondre dans le navigateur, ou refuser).
 - **Mises à jour.** Le client consulte les publications GitHub du projet (page Infos :

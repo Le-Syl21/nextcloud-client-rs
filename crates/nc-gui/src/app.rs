@@ -36,6 +36,7 @@ use crate::tray::{Action, Tray};
 use crate::wizard::{self, Wizard};
 
 mod activity_ui;
+mod legacy_ui;
 mod search_ui;
 mod share_ui;
 mod talk_ui;
@@ -56,6 +57,9 @@ pub struct Prefs {
     pub zoom: f32,
     /// A [`crate::i18n::LANGUAGES`] code; `None`: the system's language.
     pub language: Option<String>,
+    /// The import from the official client was offered (once, as
+    /// upstream's legacy import at first start).
+    pub legacy_import_asked: bool,
 }
 
 impl Default for Prefs {
@@ -64,6 +68,7 @@ impl Default for Prefs {
             theme: Theme::System,
             zoom: 1.0,
             language: None,
+            legacy_import_asked: false,
         }
     }
 }
@@ -107,6 +112,7 @@ pub enum Dialog {
     Rename(Box<activity_ui::RenameDialog>),
     Share(Box<share_ui::ShareDialog>),
     UserStatus(Box<userstatus_ui::UserStatusDialog>),
+    LegacyImport(Box<legacy_ui::LegacyImport>),
 }
 
 /// A big folder waiting for the user's decision
@@ -172,6 +178,8 @@ pub struct App {
     picked: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// The wizard opens by itself once when there is no account.
     wizard_offered: bool,
+    /// The first-start import from the official client.
+    legacy: legacy_ui::LegacyState,
     /// The connection settings being edited, per account:
     /// (upload, download) in KB/s, 0 = no limit.
     limits: HashMap<String, (u32, u32)>,
@@ -268,6 +276,28 @@ impl App {
         app
     }
 
+    /// At first start without an account: the import from the official
+    /// client, then the account wizard.
+    fn first_start(&mut self) {
+        if !self.wizard_offered
+            && self.visible
+            && self.model.snapshot.accounts.is_empty()
+            && !self.is_attached()
+            && !self.legacy_import_pending()
+            && !matches!(self.dialog, Some(Dialog::LegacyImport(_)))
+        {
+            self.wizard_offered = true;
+            self.open_wizard();
+        }
+    }
+
+    /// A first start without an account (tests): [`Self::first_start`]
+    /// as the event loop runs it.
+    pub fn first_start_for_test(&mut self) {
+        self.wizard_offered = false;
+        self.first_start();
+    }
+
     /// Feeds the answer of an update fetch (tests).
     pub fn answer_update_for_test(&mut self, reply: Result<String, String>) {
         self.update_reply(reply);
@@ -318,6 +348,7 @@ impl App {
             restored: Vec::new(),
             picked: None,
             wizard_offered: false,
+            legacy: Default::default(),
             limits: HashMap::new(),
             activities: Activities::default(),
             polls: activity_ui::Polls::default(),
@@ -642,12 +673,7 @@ impl App {
         if let Some(t) = self.recompute_at {
             ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
-        if !self.wizard_offered && self.visible && self.model.snapshot.accounts.is_empty() {
-            self.wizard_offered = true;
-            if !self.is_attached() {
-                self.open_wizard();
-            }
-        }
+        self.first_start();
         if changed {
             self.refresh_tray();
         }
@@ -811,6 +837,7 @@ impl App {
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
             Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
             Call::UserStatus(_) | Call::UserStatusOp(..) => self.user_status_answer(call, &v),
+            Call::OfficialFolders | Call::TakeOver(_) => return self.legacy_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -2152,6 +2179,7 @@ impl App {
             Some(Dialog::Rename(_)) => self.rename_ui(ui),
             Some(Dialog::Share(_)) => self.share_ui(ui),
             Some(Dialog::UserStatus(_)) => self.user_status_ui(ui),
+            Some(Dialog::LegacyImport(_)) => self.legacy_ui(ui),
         }
     }
 

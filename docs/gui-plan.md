@@ -216,7 +216,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 12 | Log browser | `logbrowser.cpp` | MUST |
 | 13 | Legal notice | `legalnotice.cpp/.ui` | MUST |
 | 14 | Small dialogs: create folder, proxy auth, "Remove all files?", config downgrade, config access error, unsupported server / terms of service, logger messages | `foldercreationdialog.*`, `proxyauthdialog.*`, `proxyauthhandler.cpp`, `folder.cpp` l.1786, `application.cpp` l.202/l.840, `owncloudgui.cpp` l.301-324 | MUST |
-| 14b | Legacy import / account selection | `accountmanager.cpp` l.257, `legacyaccountselectiondialog.cpp` | LATER (overlaps with our takeover) |
+| 14b | Legacy import / account selection | `accountmanager.cpp` l.257, `legacyaccountselectiondialog.cpp` | Done 2026-12-13 as an import from the official client through the takeover (§10 "Import from the official client") |
 | 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | Done 2026-12-13 (§10 "User status"): from the account page; no emoji picker |
 | 16 | Unified search window | `src/gui/search/*` | Done 2026-12-13 (§10 "Unified search"): a "Search" page in the window; no result thumbnails |
 | 17 | Assistant window | `AssistantWindow.qml` | LATER |
@@ -1972,9 +1972,45 @@ on every system:
   the reply is posted as an answer to that message, the call rings while
   only bob is in it and stops once admin joined (`talk_e2e.rs`).
 
+### Import from the official client (2026-12-13)
+
+Upstream's legacy import (`AccountManager::restoreFromLegacySettings`,
+`LegacyAccountSelectionDialog`, v35.0.5) reads an older client's
+configuration (ownCloud's `owncloud.cfg`, an unbranded `nextcloud.cfg`)
+at first start and imports its accounts. Ours is a separate application
+next to the official client, so the "legacy" configuration is the
+official client's `nextcloud.cfg`, imported through our takeover:
+
+- At first start without an account (and before the account wizard), the
+  GUI asks the daemon (`official-folders`) for the official client's
+  folders that ours does not sync, with their account ("displayName -
+  url", the dialog's label) and the official client's running processes.
+- The dialog lists them by account with a check box each ("A folder was
+  detected…" for one, "Select the folders to import…" for several).
+  While the official client runs, Import is disabled with the reason and
+  "Check again" (it rewrites its configuration when it exits).
+- Import sends one `take-over` per selected folder (`ncsync takeover`:
+  the folder and its account move into ours, the journal is kept, the
+  folder leaves the official file, its app password is copied from the
+  official keyring item when found), then the daemon reloads. A refusal
+  stays in the dialog next to its folder; once all succeeded the dialog
+  closes with "N folder(s) imported", plus "log in again" when the app
+  password was not found. Skip or Import: not offered again
+  (`legacy_import_asked` in the window's preferences); `ncsync takeover`
+  stays for later imports.
+- Not ported: ownCloud's `owncloud.cfg` (no keyring for its accounts in
+  ours, and the official client imports it already); the general and
+  advanced settings upstream copies (ours keep their own file, D2).
+- Tests: `takeover/tests.rs` (`importable`: labels, folders already ours
+  left out, no file), `operations.rs` (a first start without an account:
+  `official-folders`, `take-over`, the account and folder loaded, the
+  official file emptied, nothing offered after), kittest (asked before
+  the wizard, running client, Check again, one folder unchecked, two
+  `take-over`, the message, offered once, a refusal shown, Skip).
+
 ### LATER (after v1)
 
-Assistant, legacy import, file
+Assistant, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.
 
 ### 9.1 Linux GUI test bench

@@ -245,6 +245,19 @@ pub enum Request {
         file: String,
         new_name: String,
     },
+    /// The import from the official client (the GUI's
+    /// `restoreFromLegacySettings`): its folders that ours does not sync
+    /// (`folders`: alias, local and remote path, virtual files mode,
+    /// account URL, user and label) and its running processes (`running`:
+    /// pids; the import refuses while it runs).
+    OfficialFolders,
+    /// Takes the official client's folder `folder` (its alias) over with
+    /// its account, as `ncsync takeover`, then reloads. `credentials` is
+    /// `existing`, `official-client` (its app password copied) or
+    /// `missing` (the account must log in again).
+    TakeOver {
+        folder: String,
+    },
     /// "Use invalid name" (`Folder::acceptInvalidFileName`): the next syncs
     /// upload `file` (relative to the folder) under its name anyway.
     AcceptInvalidName {

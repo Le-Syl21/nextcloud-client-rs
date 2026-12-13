@@ -365,6 +365,75 @@ pub fn take_over(
     })
 }
 
+/// A folder of the official client the GUI's import offers
+/// (`LegacyAccountSelectionDialog`, here per folder).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Importable {
+    pub alias: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub virtual_files_mode: String,
+    pub account_url: String,
+    pub user: String,
+    /// `displayName - url`, as the dialog labels an account.
+    pub account_label: String,
+}
+
+/// The official client's folders that ours does not sync (by local path),
+/// in its order.
+pub fn importable(official: &Settings, ours: &Settings) -> Vec<Importable> {
+    let accounts = load_accounts(official).accounts;
+    let ours: Vec<String> = all_folders(ours)
+        .into_iter()
+        .map(|f| f.definition.local_path)
+        .collect();
+    all_folders(official)
+        .into_iter()
+        .filter(|f| !ours.iter().any(|p| same_path(p, &f.definition.local_path)))
+        .map(|f| {
+            let acc = accounts.iter().find(|a| a.id == f.account_id);
+            let url = acc.map(|a| a.url.clone()).unwrap_or_default();
+            let user = acc.map(|a| a.dav_user.clone()).unwrap_or_default();
+            let name = acc
+                .map(|a| a.display_name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| user.clone());
+            Importable {
+                alias: f.definition.alias,
+                local_path: f.definition.local_path,
+                remote_path: f.definition.target_path,
+                virtual_files_mode: f.definition.virtual_files_mode.as_str().to_owned(),
+                account_label: format!("{name} - {url}"),
+                account_url: url,
+                user,
+            }
+        })
+        .collect()
+}
+
+/// [`importable`] from the files, with the official client's running
+/// processes (the import refuses while it runs).
+pub fn importable_files(
+    official_file: &Path,
+    ours_file: &Path,
+) -> Result<(Vec<Importable>, Vec<RunningProcess>), TakeoverError> {
+    if !official_file.exists() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let official = Settings::load(official_file)?;
+    let ours = if ours_file.exists() {
+        Settings::load(ours_file)?
+    } else {
+        Settings::new()
+    };
+    let list = importable(&official, &ours);
+    let running = match ensure_official_client_stopped(official_file) {
+        Err(TakeoverError::OfficialClientRunning(r)) => r,
+        _ => Vec::new(),
+    };
+    Ok((list, running))
+}
+
 /// The aliases of our taken-over folders (with a backup).
 pub fn taken_over_aliases(ours: &Settings) -> Vec<String> {
     ours.child_groups(TAKEOVER_GROUP)

@@ -38,6 +38,10 @@ pub enum Call {
     User(String),
     /// A notification's action or dismissal: (account).
     NotificationAction(String),
+    /// The first-start import's `official-folders`.
+    OfficialFolders,
+    /// The import's `take-over` of a folder: (its official alias).
+    TakeOver(String),
     /// A Talk reply: (account, notification id).
     TalkReply(String, i64),
     /// A call dialog's `CallStateChecker`: (account, notification id).

@@ -35,6 +35,8 @@ official Nextcloud desktop client v34.0.5.
   drop / view only / upload and editing for folders), the internal link, user, group,
   mail and federated shares found by searching the server (with "Search globally"), and
   the passwords and expiration dates the server enforces.
+- First start: the folders of the official Nextcloud client can be imported with their
+  accounts (the syncs go on where it stopped); the official client must be closed.
 - Talk: reply to a chat message from its notification in the Activity list, and an
   incoming call window with a ringtone (Answer opens the browser, Decline closes it; it
   closes by itself once you joined, the call ended, or after a minute).

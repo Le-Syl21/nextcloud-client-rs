@@ -52,6 +52,18 @@ fn context(options: &Options) -> Context {
     }
 }
 
+/// The official client's configuration file (`--official-config` or its
+/// usual place).
+fn official_file(
+    hooks: &ReloadHooks,
+) -> Result<std::path::PathBuf, crate::config_file::LocationError> {
+    hooks
+        .options
+        .official_config
+        .clone()
+        .map_or_else(crate::config_file::official_client_config_file, Ok)
+}
+
 fn store_of(ctx: &Context) -> Option<Box<dyn SecretStore>> {
     ctx.secret_store()
         .map(|s| Box::new(s) as Box<dyn SecretStore>)
@@ -195,6 +207,52 @@ pub fn handle(
             body,
         } => ocs(fm, &account, &method, path, body, reply),
         Request::CheckRename { folder, file } => check_rename(fm, &folder, &file, reply),
+        Request::OfficialFolders => {
+            let official = official_file(hooks);
+            let found = official.map_err(|e| e.to_string()).and_then(|f| {
+                crate::takeover::importable_files(&f, &ctx.location.config_file)
+                    .map_err(|e| e.to_string())
+            });
+            match found {
+                Ok((folders, running)) => answer(
+                    reply,
+                    json!({
+                        "ok": true,
+                        "folders": folders,
+                        "running": running.iter().map(|p| p.pid).collect::<Vec<_>>(),
+                    }),
+                ),
+                Err(e) => answer(reply, error(e)),
+            }
+        }
+        Request::TakeOver { folder } => {
+            let official = match official_file(hooks) {
+                Ok(f) => f,
+                Err(e) => return answer(reply, error(e.to_string())),
+            };
+            let store = store_of(&ctx);
+            match manage::take_over(&ctx, &official, &folder, store.as_deref()) {
+                Ok((out, creds)) => {
+                    let credentials = match creds {
+                        manage::TakeoverCredentials::Existing => "existing",
+                        manage::TakeoverCredentials::FromOfficialClient(_) => "official-client",
+                        manage::TakeoverCredentials::Missing(_) => "missing",
+                    };
+                    let reload = hooks.reload_now(fm, &[]);
+                    answer(
+                        reply,
+                        json!({
+                            "ok": true,
+                            "folder": out.alias,
+                            "account": out.account_id,
+                            "credentials": credentials,
+                            "reload": reload,
+                        }),
+                    );
+                }
+                Err(e) => answer(reply, error(e.to_string())),
+            }
+        }
         Request::ShareInfo { path } => crate::share_info::start(fm, &path, reply),
         Request::EditLocally { user, path, token } => {
             crate::edit_locally::start(fm, &user, &path, &token, reply)
@@ -1001,6 +1059,108 @@ mod tests {
                     assert!(status().await.accounts.is_empty());
 
                     let r = ask(&tx, Request::Show).await;
+                    assert_eq!(r["ok"], false);
+                    tx.send(Event::Shutdown).unwrap();
+                }
+            };
+            tokio::join!(
+                crate::daemon::run(&mut fm, &tx, &mut rx, &mut hooks),
+                driver
+            );
+        });
+    }
+
+    /// The GUI's first-start import: `official-folders` lists the official
+    /// client's folder, `take-over` moves it with its account into ours and
+    /// reloads (no keyring here: the credentials are `missing`), and it is
+    /// no longer offered.
+    #[test]
+    fn rust_only_import_from_the_official_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = nc_platform::paths::from_native(
+            &std::fs::canonicalize(dir.path()).unwrap().to_string_lossy(),
+        );
+        let location = ConfigLocation {
+            mode: ServiceMode::System {
+                instance: "test".to_owned(),
+            },
+            config_file: dir.path().join("ncsyncd.cfg"),
+            state_dir: dir.path().join("state"),
+        };
+        let official = dir.path().join("nextcloud.cfg");
+        std::fs::create_dir_all(dir.path().join("B")).unwrap();
+        std::fs::write(
+            &official,
+            format!(
+                "[Accounts]\nversion=13\n0\\url=http://127.0.0.1:9\n0\\dav_user=bob\n\
+                 0\\displayName=Bob\n0\\authType=webflow\n0\\version=13\n\
+                 0\\Folders\\1\\localPath={root}/B/\n0\\Folders\\1\\journalPath=.sync_0123456789ab.db\n\
+                 0\\Folders\\1\\targetPath=/Photos\n0\\Folders\\1\\paused=false\n\
+                 0\\Folders\\1\\version=2\n0\\Folders\\1\\virtualFilesMode=off\n"
+            ),
+        )
+        .unwrap();
+        let options = Options {
+            location: location.clone(),
+            trust: false,
+            http_proxy: None,
+            no_watch: true,
+            no_push: true,
+            official_config: Some(official.clone()),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&rt, async move {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut fm = FolderMan::new(
+                &tx,
+                FolderManSettings::default(),
+                Box::new(crate::folder_man::NullSettingsStore),
+                crate::folder_man::no_watcher(),
+            );
+            // a first start: no account yet (the GUI goes on, as here)
+            assert!(matches!(
+                crate::startup::setup(&mut fm, &options),
+                Err(crate::startup::StartupError::NoAccount(_))
+            ));
+            let mut hooks = ReloadHooks::new(options.clone());
+            let driver = {
+                let tx = tx.clone();
+                async move {
+                    let r = ask(&tx, Request::OfficialFolders).await;
+                    assert_eq!(r["ok"], true, "{r}");
+                    let folders = r["folders"].as_array().unwrap();
+                    assert_eq!(folders.len(), 1, "{r}");
+                    assert_eq!(folders[0]["alias"], "1");
+                    assert_eq!(folders[0]["remote_path"], "/Photos");
+                    assert_eq!(folders[0]["account_label"], "Bob - http://127.0.0.1:9");
+                    if r["running"].as_array().unwrap().is_empty() {
+                        let r = ask(&tx, Request::TakeOver { folder: "1".into() }).await;
+                        assert_eq!(r["ok"], true, "{r}");
+                        assert_eq!(r["credentials"], "missing");
+                        let status = crate::ui_event::Snapshot::from_response(
+                            &ask(&tx, Request::Status).await,
+                        )
+                        .unwrap();
+                        assert_eq!(status.accounts.len(), 1);
+                        assert_eq!(status.accounts[0].user, "bob");
+                        assert_eq!(status.folders.len(), 1);
+                        let r = ask(&tx, Request::OfficialFolders).await;
+                        assert_eq!(r["folders"].as_array().unwrap().len(), 0, "{r}");
+                        let off = Settings::load(&official).unwrap();
+                        assert!(off.child_groups("Accounts/0/Folders").is_empty());
+                    } else {
+                        eprintln!("the official client runs here: takeover not tried");
+                    }
+                    let r = ask(
+                        &tx,
+                        Request::TakeOver {
+                            folder: "nope".into(),
+                        },
+                    )
+                    .await;
                     assert_eq!(r["ok"], false);
                     tx.send(Event::Shutdown).unwrap();
                 }

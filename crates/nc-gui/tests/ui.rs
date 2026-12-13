@@ -887,3 +887,119 @@ fn user_status(h: &mut Harness<'_, App>) {
     assert!(h.state().dialog.is_none());
     h.get_by_label("Away — Writing docs");
 }
+
+/// The first-start import from the official client
+/// (`restoreFromLegacySettings`): asked before the account wizard, one
+/// `take-over` per selected folder, offered once.
+#[test]
+fn first_start_import_from_the_official_client() {
+    use nc_gui::app::Dialog;
+    use serde_json::json;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(640.0, 720.0))
+        .build_ui_state(
+            |ui, app: &mut App| app.draw(ui),
+            App::for_test(Snapshot::default()),
+        );
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.state_mut().first_start_for_test();
+    assert_eq!(h.state().sent, vec![Request::OfficialFolders]);
+    assert!(h.state().dialog.is_none(), "no wizard while it asks");
+    let folder = |alias: &str, local: &str, label: &str| {
+        json!({"alias": alias, "local_path": local, "remote_path": "/", "virtual_files_mode": "off",
+               "account_url": "https://cloud.example.com", "user": "alice", "account_label": label})
+    };
+    h.state_mut().answer_for_test(
+        Call::OfficialFolders,
+        json!({"ok": true, "running": [4242], "folders": [
+            folder("1", "/home/alice/Nextcloud/", "Alice - https://cloud.example.com"),
+            folder("2", "/home/alice/Work/", "Alice - https://cloud.example.com"),
+            folder("3", "/home/alice/Other/", "Bob - https://other.example.org"),
+        ]}),
+    );
+    h.run();
+    h.get_by_label("Select the folders to import from the official client's configuration:");
+    h.get_by_label("Alice - https://cloud.example.com");
+    h.get_by_label("Bob - https://other.example.org");
+    h.get_by_label_contains("The official Nextcloud client is running");
+    // the official client still runs: no import
+    {
+        use egui_kittest::kittest::NodeT as _;
+        assert!(h.get_by_label("Import").accesskit_node().is_disabled());
+    }
+    h.get_by_label("Check again").click();
+    h.run();
+    h.state_mut().answer_for_test(
+        Call::OfficialFolders,
+        json!({"ok": true, "running": [], "folders": []}),
+    );
+    h.run();
+    assert!(h.query_by_label_contains("is running").is_none());
+    h.get_by_label("/home/alice/Other (server folder /)")
+        .click();
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Import").click();
+    h.run();
+    assert_eq!(
+        h.state().sent,
+        vec![
+            Request::TakeOver { folder: "1".into() },
+            Request::TakeOver { folder: "2".into() }
+        ]
+    );
+    h.state_mut().answer_for_test(
+        Call::TakeOver("1".into()),
+        json!({"ok": true, "folder": "1", "account": "0", "credentials": "official-client"}),
+    );
+    h.run();
+    assert!(
+        matches!(h.state().dialog, Some(Dialog::LegacyImport(_))),
+        "one still running"
+    );
+    h.state_mut().answer_for_test(
+        Call::TakeOver("2".into()),
+        json!({"ok": true, "folder": "2", "account": "0", "credentials": "missing"}),
+    );
+    h.run();
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().prefs.legacy_import_asked);
+    assert_eq!(
+        h.state().info.as_deref(),
+        Some(
+            "2 folder(s) imported from the official client. Its app password was not found: log in again from the account page."
+        )
+    );
+    // offered once: the next first start goes to the wizard
+    std::mem::take(&mut h.state_mut().sent);
+    h.state_mut().first_start_for_test();
+    assert!(h.state().sent.is_empty());
+
+    // a refused takeover stays in the dialog with its reason
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(640.0, 720.0))
+        .build_ui_state(
+            |ui, app: &mut App| app.draw(ui),
+            App::for_test(Snapshot::default()),
+        );
+    h.state_mut().answer_for_test(
+        Call::OfficialFolders,
+        json!({"ok": true, "running": [], "folders": [folder("1", "/home/alice/Nextcloud/", "Alice - https://cloud.example.com")]}),
+    );
+    h.run();
+    h.get_by_label(
+        "A folder was detected from the official Nextcloud desktop client.\nShould it be imported?",
+    );
+    h.get_by_label("Import").click();
+    h.run();
+    h.state_mut().answer_for_test(
+        Call::TakeOver("1".into()),
+        json!({"ok": false, "error": "our configuration already has a folder for /home/alice/Nextcloud/"}),
+    );
+    h.run();
+    h.get_by_label("our configuration already has a folder for /home/alice/Nextcloud/");
+    h.get_by_label("Skip").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
+}

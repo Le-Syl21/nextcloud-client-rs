@@ -1330,3 +1330,9 @@ signals): the values are checked instead.
 | Upstream | Rust | Status |
 |---|---|---|
 | (the Qt backends' loop bookkeeping) | `nc-platform` ringtone: wav_duration_from_the_header, plays_and_stops (`NCRS_RINGTONE_PLAY`) | adapted (a player process or `PlaySoundW`; no Qt dispatcher) |
+
+## Legacy import (`accountmanager.cpp` restoreFromLegacySettings, v35.0.5: no upstream unit test)
+
+| Upstream | Rust | Status |
+|---|---|---|
+| — | `takeover/tests.rs` rust_only_importable_folders, `operations.rs` rust_only_import_from_the_official_client, `tests/ui.rs` first_start_import_from_the_official_client | ours (import from the official client through the takeover) |

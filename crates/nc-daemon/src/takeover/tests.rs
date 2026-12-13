@@ -357,3 +357,46 @@ fn rust_only_sync_root_backup_round_trip() {
     hand_back(&mut ours, &mut off, &out.alias).unwrap();
     assert_eq!(sync_root_backup(&ours, &out.alias), None);
 }
+
+/// The GUI's import list: the official folders, labelled with their
+/// account as `LegacyAccountSelectionDialog` ("displayName - url"), but
+/// not those ours already syncs.
+#[test]
+fn rust_only_importable_folders() {
+    let off = official();
+    let all = importable(&off, &Settings::new());
+    let aliases: Vec<&str> = all.iter().map(|f| f.alias.as_str()).collect();
+    assert!(
+        aliases.contains(&"1") && aliases.contains(&"Docs/Work"),
+        "{aliases:?}"
+    );
+    let docs = all.iter().find(|f| f.alias == "Docs/Work").unwrap();
+    assert_eq!(docs.local_path, "/home/alice/My Docs, 2024/");
+    assert_eq!(docs.remote_path, "/Documents/Work");
+    assert_eq!(docs.user, "alice");
+    assert_eq!(
+        docs.account_label,
+        "Alice Liddell - https://cloud.example.com"
+    );
+    assert_eq!(docs.virtual_files_mode, "off");
+
+    // once taken over, it is no longer offered
+    let mut off = official();
+    let mut ours = Settings::new();
+    take_over(
+        &mut off,
+        &mut ours,
+        "Docs/Work",
+        Path::new("/o/nextcloud.cfg"),
+    )
+    .unwrap();
+    let left = importable(&official(), &ours);
+    assert!(left.iter().all(|f| f.alias != "Docs/Work"));
+    assert_eq!(left.len(), all.len() - 1);
+
+    // no official file: nothing to import
+    let dir = tempfile::tempdir().unwrap();
+    let (list, running) =
+        importable_files(&dir.path().join("none.cfg"), &dir.path().join("ours.cfg")).unwrap();
+    assert!(list.is_empty() && running.is_empty());
+}
