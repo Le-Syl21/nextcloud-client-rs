@@ -117,7 +117,10 @@ fn views_number_folders_and_follow_their_state() {
     assert_eq!(v[1].object, "Folder1");
     assert_eq!(v[0].name, "Nextcloud");
     assert_eq!(v[0].path, "/home/u/Nextcloud");
-    assert_eq!(v[1].name, "/data/Work");
+    assert_eq!(
+        v[1].name,
+        nc_platform::paths::to_native_separators("/data/Work")
+    );
     assert_eq!(v[0].status, status::IDLE);
     assert_eq!(v[0].status_details, "Connected - Success");
     assert_eq!(v[0].url, "https://cloud.example.com");

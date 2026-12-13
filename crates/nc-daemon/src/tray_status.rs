@@ -770,11 +770,27 @@ mod tests {
             short_gui_local_path("/home/alice/Nextcloud/", HOME),
             "Nextcloud"
         );
-        assert_eq!(short_gui_local_path("/srv/data/", HOME), "/srv/data");
-        assert_eq!(short_gui_local_path("/", HOME), "/");
+        let native = nc_platform::paths::to_native_separators;
+        assert_eq!(
+            short_gui_local_path("/srv/data/", HOME),
+            native("/srv/data")
+        );
+        assert_eq!(short_gui_local_path("/", HOME), native("/"));
         assert_eq!(
             short_gui_local_path("/home/alicea/x/", HOME),
-            "/home/alicea/x"
+            native("/home/alicea/x")
         );
+        // Windows: the configured path uses `/`, the home directory `\`.
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                short_gui_local_path("C:/Users/pm/Nextcloud/", "C:\\Users\\pm"),
+                "Nextcloud"
+            );
+            assert_eq!(
+                short_gui_local_path("D:/Sync/Docs/", "C:\\Users\\pm"),
+                "D:\\Sync\\Docs"
+            );
+        }
     }
 }
