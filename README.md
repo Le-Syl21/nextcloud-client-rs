@@ -443,8 +443,9 @@ Deliberate behavioural differences with the official client v34.0.5:
   downloads then opens it. On Windows the folder wizard checkbox shows by default, as
   upstream, and is disabled for a drive root; the account wizard offers "Virtual files"
   first and selects it (`docs/vfs-plan.md`).
-- **No file manager integration** (overlay icons, context menu), no sharing dialog, no
-  Talk notifications, no updater. The desktop client has the official client's window,
+- **No file manager integration** (overlay icons, context menu), no Talk notifications, no
+  updater. The sharing dialog opens from a file activity only (no "Share" in the file
+  manager yet). The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a
   test tray and notification server) far more than on Windows and macOS.
 - **Bulk upload is off**, as in v34.0.5, which disables it: it is ported (one
@@ -1018,7 +1019,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   est grisée pour la racine d'un lecteur ; l'assistant de compte propose « Fichiers
   virtuels » en premier et le sélectionne (`docs/vfs-plan.md`).
 - **Pas d'intégration au gestionnaire de fichiers** (icônes de statut, menu contextuel), pas
-  de partage, pas de notifications Talk, pas de mise à jour automatique. Le client de bureau
+  de notifications Talk, pas de mise à jour automatique. La fenêtre de partage s'ouvre
+  seulement depuis une activité de fichier (pas encore de « Partager » dans le gestionnaire
+  de fichiers). Le client de bureau
   a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux
   (session de bureau, conteneurs avec une zone de notification et un serveur de
   notifications de test) bien plus que sous Windows et macOS.

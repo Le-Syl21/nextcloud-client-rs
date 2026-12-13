@@ -30,6 +30,11 @@ official Nextcloud desktop client v34.0.5.
   wizard on that server. Linux registers the links in the desktop entry (and with
   `xdg-mime` inside the AppImage), the Windows installer for the user, macOS in the app
   bundle.
+- Sharing, as upstream's share dialog: "Share…" on a file activity opens the shares of the
+  synced file — public links (label, note, password, expiration, hide download, file
+  drop / view only / upload and editing for folders), the internal link, user, group,
+  mail and federated shares found by searching the server (with "Search globally"), and
+  the passwords and expiration dates the server enforces.
 - macOS: notifications go through the system's notification center
   (`UNUserNotificationCenter`) when `nc-client.app` runs, as upstream: permission asked at
   start, banners shown even while the app is in front.

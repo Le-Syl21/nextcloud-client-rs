@@ -200,6 +200,8 @@ impl App {
                     actions: Vec::new(),
                     id: 0,
                     quiet: false,
+                    object_type: String::new(),
+                    file_action: String::new(),
                 };
                 i.subject = t!("activity_folder_error", folder = i.subject).into_owned();
                 self.activities.push_local(i);
@@ -618,6 +620,12 @@ impl App {
                                 if ui.add(b).clicked() {
                                     self.run_action(item, a);
                                 }
+                            }
+                            if let Some(path) =
+                                activity::file_details_path(item, &self.model.snapshot.folders)
+                                && ui.button(t!("activity_share")).clicked()
+                            {
+                                self.open_share_dialog(&path.to_string_lossy());
                             }
                             if item.kind == Kind::Notification && ui.button(t!("dismiss")).clicked()
                             {

@@ -282,6 +282,91 @@ impl Capabilities {
         list
     }
 
+    /// `files_sharing` → `keys` (each a nested map), as `QVariant::toMap()`
+    /// chains read it.
+    fn sharing_value(&self, keys: &[&str]) -> Option<Value> {
+        let mut v = Value::Object(to_map(self.caps.get("files_sharing")));
+        for k in keys {
+            v = Value::Object(to_map(Some(&v))).get(*k)?.clone();
+        }
+        Some(v)
+    }
+
+    fn sharing_bool(&self, keys: &[&str]) -> bool {
+        to_bool(self.sharing_value(keys).as_ref())
+    }
+
+    fn sharing_int(&self, keys: &[&str]) -> i32 {
+        to_int(self.sharing_value(keys).as_ref())
+    }
+
+    /// `shareAPI()`: assumed enabled when the server does not say.
+    pub fn share_api(&self) -> bool {
+        match self.sharing_value(&["api_enabled"]) {
+            Some(v) => to_bool(Some(&v)),
+            None => true,
+        }
+    }
+
+    /// `shareEmailPasswordEnforced()`.
+    pub fn share_email_password_enforced(&self) -> bool {
+        self.sharing_bool(&["sharebymail", "password", "enforced"])
+    }
+
+    /// `sharePublicLink()`: assumed enabled when the server does not say.
+    pub fn share_public_link(&self) -> bool {
+        if self.sharing_value(&["public"]).is_some() {
+            self.share_api() && self.sharing_bool(&["public", "enabled"])
+        } else {
+            true
+        }
+    }
+
+    /// `sharePublicLinkAskOptionalPassword()`.
+    pub fn share_public_link_ask_optional_password(&self) -> bool {
+        self.sharing_bool(&["public", "password", "askForOptionalPassword"])
+    }
+
+    /// `sharePublicLinkEnforcePassword()`.
+    pub fn share_public_link_enforce_password(&self) -> bool {
+        self.sharing_bool(&["public", "password", "enforced"])
+    }
+
+    /// `sharePublicLinkEnforceExpireDate()`.
+    pub fn share_public_link_enforce_expire_date(&self) -> bool {
+        self.sharing_bool(&["public", "expire_date", "enforced"])
+    }
+
+    /// `sharePublicLinkExpireDateDays()`.
+    pub fn share_public_link_expire_date_days(&self) -> i32 {
+        self.sharing_int(&["public", "expire_date", "days"])
+    }
+
+    /// `shareInternalEnforceExpireDate()`.
+    pub fn share_internal_enforce_expire_date(&self) -> bool {
+        self.sharing_bool(&["public", "expire_date_internal", "enforced"])
+    }
+
+    /// `shareInternalExpireDateDays()`.
+    pub fn share_internal_expire_date_days(&self) -> i32 {
+        self.sharing_int(&["public", "expire_date_internal", "days"])
+    }
+
+    /// `shareRemoteEnforceExpireDate()`.
+    pub fn share_remote_enforce_expire_date(&self) -> bool {
+        self.sharing_bool(&["public", "expire_date_remote", "enforced"])
+    }
+
+    /// `shareRemoteExpireDateDays()`.
+    pub fn share_remote_expire_date_days(&self) -> i32 {
+        self.sharing_int(&["public", "expire_date_remote", "days"])
+    }
+
+    /// `shareResharing()`.
+    pub fn share_resharing(&self) -> bool {
+        self.sharing_bool(&["resharing"])
+    }
+
     /// `shareDefaultPermissions()`: 0 when the server does not send them.
     pub fn share_default_permissions(&self) -> i32 {
         match self.get("files_sharing", "default_permissions") {

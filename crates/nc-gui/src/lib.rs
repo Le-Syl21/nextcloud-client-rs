@@ -21,6 +21,7 @@ pub mod logging;
 pub mod model;
 pub mod notify;
 pub mod selective;
+pub mod share;
 pub mod theme;
 pub mod tray;
 pub mod uri_scheme;

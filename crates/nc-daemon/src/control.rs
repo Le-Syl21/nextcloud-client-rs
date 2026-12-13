@@ -264,6 +264,12 @@ pub enum Request {
         path: String,
         token: String,
     },
+    /// What the share dialog needs to know about the local file `path`
+    /// (`ShareModel::updateData()`): its account, server path, sharing
+    /// permissions and private link ([`crate::share_info::ShareInfo`]).
+    ShareInfo {
+        path: String,
+    },
     /// The client-wide settings the GUI edits ([`crate::gui_settings`]).
     GetSettings,
     /// Change client-wide settings ([`crate::gui_settings::KEYS`]; other

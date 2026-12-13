@@ -195,6 +195,7 @@ pub fn handle(
             body,
         } => ocs(fm, &account, &method, path, body, reply),
         Request::CheckRename { folder, file } => check_rename(fm, &folder, &file, reply),
+        Request::ShareInfo { path } => crate::share_info::start(fm, &path, reply),
         Request::EditLocally { user, path, token } => {
             crate::edit_locally::start(fm, &user, &path, &token, reply)
         }
@@ -534,6 +535,23 @@ fn ocs(
         )
         .await;
         let ok = r.is_ok();
+        // OcsJob::jobFinished: the `ocs.meta` of a refused request says why.
+        let failed_body = if ok {
+            None
+        } else {
+            serde_json::from_slice::<Value>(&r.body).ok()
+        };
+        let status = match &failed_body {
+            Some(b) => b["ocs"]["meta"]["statuscode"]
+                .as_i64()
+                .map_or(status, |c| c as i32),
+            None => status,
+        };
+        let message = failed_body
+            .as_ref()
+            .and_then(|b| b["ocs"]["meta"]["message"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         answer(
             reply,
             json!({
@@ -542,6 +560,7 @@ fn ocs(
                 "ocs_status": status,
                 "data": json.unwrap_or(Value::Null),
                 "error": if ok { Value::Null } else { Value::String(r.error_string()) },
+                "message": message,
             }),
         );
     });

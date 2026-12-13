@@ -30,6 +30,7 @@ bytes = "1.12.1"
 percent-encoding = "2.3.2"
 httpdate = "1.0.3"
 fastrand = "2.5.0"
+getrandom = "0.4.3"
 nc-sync = { path = "crates/nc-sync" }
 nc-testutils = { path = "crates/nc-testutils" }
 nc-daemon = { path = "crates/nc-daemon" }

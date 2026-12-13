@@ -3025,6 +3025,8 @@ dependencies = [
  "egui",
  "egui_kittest",
  "env_logger",
+ "fastrand",
+ "getrandom 0.4.3",
  "jiff",
  "log",
  "nc-daemon",

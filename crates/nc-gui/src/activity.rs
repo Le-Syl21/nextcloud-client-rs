@@ -65,6 +65,10 @@ pub struct Item {
     pub id: i64,
     /// The server asked not to show a desktop notification.
     pub quiet: bool,
+    /// The activity's `object_type` (`files` for a file).
+    pub object_type: String,
+    /// The activity's `type` (`file_deleted`, …).
+    pub file_action: String,
 }
 
 impl Item {
@@ -81,6 +85,8 @@ impl Item {
             actions: Vec::new(),
             id: 0,
             quiet: false,
+            object_type: String::new(),
+            file_action: String::new(),
         }
     }
 }
@@ -137,6 +143,53 @@ pub fn from_completed(account: &str, folder: &str, item: &CompletedItem) -> Opti
     Some(Item::local(kind, account, folder, &item.file, message))
 }
 
+/// `FolderMan::findFileInLocalFolders(relPath, account)`: the local copies
+/// of a server path (from the user's root) in the folders of an account.
+pub fn find_file_in_local_folders(
+    folders: &[nc_daemon::ui_event::FolderSnapshot],
+    account: &str,
+    rel_path: &str,
+) -> Vec<std::path::PathBuf> {
+    // We'll be comparing against Folder::remotePath which always starts with /
+    let server_path = if rel_path.starts_with('/') {
+        rel_path.to_owned()
+    } else {
+        format!("/{rel_path}")
+    };
+    folders
+        .iter()
+        .filter(|f| f.account == account)
+        .filter_map(|f| {
+            let remote = if f.remote_path.ends_with('/') {
+                f.remote_path.clone()
+            } else {
+                format!("{}/", f.remote_path)
+            };
+            let rest = server_path.strip_prefix(&remote)?;
+            let path = std::path::Path::new(f.local_path.trim_end_matches(['/', '\\'])).join(rest);
+            path.exists().then_some(path)
+        })
+        .collect()
+}
+
+/// `ShowFileDetailsRole`: the local file of a server activity the share
+/// dialog can open.
+pub fn file_details_path(
+    item: &Item,
+    folders: &[nc_daemon::ui_event::FolderSnapshot],
+) -> Option<std::path::PathBuf> {
+    if item.kind != Kind::Activity
+        || item.object_type != "files"
+        || item.file_action == "file_deleted"
+        || item.file.is_empty()
+    {
+        return None;
+    }
+    find_file_in_local_folders(folders, &item.account, &item.file)
+        .into_iter()
+        .next()
+}
+
 /// The `data` array of an OCS answer (`{"ocs":{"data":[…]}}`).
 fn ocs_data(v: &Value) -> &[Value] {
     v["data"]["ocs"]["data"]
@@ -175,6 +228,8 @@ pub fn parse_notifications(account: &str, v: &Value) -> Vec<Item> {
                 .collect(),
             id: n["notification_id"].as_i64().unwrap_or_default(),
             quiet: n["shouldNotify"] == false,
+            object_type: text(n, "object_type"),
+            file_action: String::new(),
         })
         .collect()
 }
@@ -195,6 +250,8 @@ pub fn parse_activities(account: &str, v: &Value) -> Vec<Item> {
             actions: Vec::new(),
             id: a["activity_id"].as_i64().unwrap_or_default(),
             quiet: true,
+            object_type: text(a, "object_type"),
+            file_action: text(a, "type"),
         })
         .collect()
 }
@@ -382,6 +439,65 @@ mod tests {
         assert_eq!(fresh.iter().map(|i| i.id).collect::<Vec<_>>(), vec![9]);
         a.dismiss("0", 9);
         assert_eq!(a.notifications["0"].len(), 2);
+    }
+
+    #[test]
+    fn local_copies_of_server_files() {
+        let dir = std::env::temp_dir().join(format!("ncgui-find-{}", std::process::id()));
+        let docs = dir.join("docs");
+        std::fs::create_dir_all(docs.join("sub")).unwrap();
+        std::fs::write(docs.join("sub/a.txt"), b"x").unwrap();
+        let folder = |alias: &str, account: &str, local: &std::path::Path, remote: &str| {
+            nc_daemon::ui_event::FolderSnapshot {
+                alias: alias.into(),
+                account: account.into(),
+                local_path: format!("{}/", local.display()),
+                remote_path: remote.into(),
+                paused: false,
+                syncing: false,
+                scheduled: false,
+                current: false,
+                status: nc_daemon::sync_result::SyncStatus::Success,
+                status_string: String::new(),
+                last_status_time: None,
+                errors: vec![],
+                consecutive_failing_syncs: 0,
+                seconds_since_last_sync: 0,
+                last_sync_duration_ms: 0,
+                unresolved_conflicts: false,
+                watcher: true,
+                progress: None,
+                virtual_files: false,
+                vfs_switch_pending: false,
+                availability: None,
+            }
+        };
+        let folders = vec![
+            folder("1", "0", &docs, "/Documents"),
+            folder("2", "1", &docs, "/Documents/"),
+            folder("3", "0", &dir, "/"),
+        ];
+        let found = find_file_in_local_folders(&folders, "0", "Documents/sub/a.txt");
+        assert_eq!(found, vec![docs.join("sub/a.txt")]);
+        assert!(find_file_in_local_folders(&folders, "0", "/Documents/missing").is_empty());
+        let mut item = Item::local(
+            Kind::Activity,
+            "0",
+            "",
+            "/Documents/sub/a.txt",
+            String::new(),
+        );
+        item.object_type = "files".into();
+        assert_eq!(
+            file_details_path(&item, &folders),
+            Some(docs.join("sub/a.txt"))
+        );
+        item.file_action = "file_deleted".into();
+        assert_eq!(file_details_path(&item, &folders), None);
+        item.file_action = "file_changed".into();
+        item.object_type = "calendar".into();
+        assert_eq!(file_details_path(&item, &folders), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

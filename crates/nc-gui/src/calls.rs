@@ -42,6 +42,12 @@ pub enum Call {
     CheckRename(String, String),
     /// The rename dialog's rename of an invalid name: (folder, file).
     RenameInvalid(String, String),
+    /// The share dialog's `share-info` (its id).
+    ShareInfo(u64),
+    /// An OCS request of the share dialog's share model.
+    Share(u64, crate::share::Tag),
+    /// The share dialog's sharee search.
+    Sharees(u64),
     /// Anything else: only an error is shown.
     Other,
 }

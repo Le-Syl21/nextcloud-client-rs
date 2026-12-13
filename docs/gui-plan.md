@@ -220,7 +220,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 15 | User status window | `UserStatusWindow*.qml`, `EmojiPicker.qml`, `userstatusselectormodel.cpp` | LATER |
 | 16 | Unified search window | `src/gui/search/*` | LATER |
 | 17 | Assistant window | `AssistantWindow.qml` | LATER |
-| 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | LATER |
+| 18 | File details / sharing | `src/gui/filedetails/*`, `sharemodel.cpp`, `shareemodel.cpp`, `ocssharejob.cpp`, `sharemanager.cpp` | Done 2026-12-13 (§10 "Sharing"): the share dialog from a file activity; no file details header, no E2EE |
 | 19 | File actions window, socket API shell integration, FinderSync, File Provider | `integration/FileActionsWindow.qml`, `socketapi/*`, `shellextensionsserver.cpp`, `macOS/*` | N/A in v1 (LATER with file-manager extensions) |
 | 20 | Talk call notification popup (ringtone) | `tray/CallNotificationDialog.qml`, `callstatechecker.cpp`, `notificationsoundplayer*.cpp` | LATER |
 | 21 | Edit locally (`nc://open/…`) | `editlocally*.cpp`, `urischemehandler.cpp`, `tray/EditFileLocallyLoadingDialog.qml` | Done 2026-12-13 (§10 "Edit locally"), without the loading dialog; `nc://login/server:` too |
@@ -1692,9 +1692,52 @@ example).
   `QFileOpenEvent` upstream) is handled through `NSAppleEventManager`
   (`nc_platform::macos_url_events`); built by CI, not tried on a Mac.
 
+### Sharing (2026-12-13)
+
+The share dialog, ported from v35.0.5 (`sharemodel.cpp`,
+`shareemodel.cpp`, `sortedsharemodel.cpp`, `sharemanager.cpp`,
+`sharee.cpp`, `ocssharejob.cpp`, `ocsshareejob.cpp`; the QML of
+`src/gui/filedetails/` redrawn in egui):
+
+- The engine answers `share-info` for a local path
+  (`nc_daemon::share_info`): the folder's server path (without a suffix
+  virtual file's suffix), the resharing right from the journal, the item
+  type, then the `PROPFIND` of `share-permissions`/`fileid`
+  (`slotPropfindReceived`) and the private link
+  (`Account::internalLinkUrl`), plus the sharing capabilities
+  (`Capabilities::share*`, new in `nc-dav`).
+- The models (`nc_gui::share`) do no I/O: each action returns OCS
+  requests, sent through the generic `ocs` request (which now also
+  returns the server's `ocs.meta.message` of a refused request, as
+  `OcsJob::ocsError`). `ShareModel` keeps upstream's rules: shares of
+  other owners left out, the placeholder link share, the internal link,
+  duplicate display names with the user id, the password and expiration
+  enforcement, `createShare`'s "shared with me" lookup, the permission
+  modes, generated passwords; `ShareeModel` the search (500 ms rate
+  limit in the dialog), the blocklist, "Search globally";
+  `compare_shares` is `SortedShareModel::lessThan` as a total order.
+- Tests: `testsharemodel.cpp` (19), `testshareemodel.cpp` (7) and
+  `testsortedsharemodel.cpp` ported over a port of `sharetestutils.cpp`'s
+  fake server; a kittest walk of the dialog in `tests/ui.rs`;
+  `tests/share_e2e.rs` against the itest server through a running
+  `ncsyncd` (links, label, note, expiration, password, hide download, a
+  user share found by the search, folder permission modes, a password the
+  server's policy refuses, deletion).
+- Entry point: "Share…" on a server activity about a synced file
+  (`ShowFileDetailsRole`, `FolderMan::findFileInLocalFolders`). The
+  Explorer/Nautilus/Dolphin "Share options" menu comes with the file
+  manager extensions.
+- Differences: no file details header (size, modification time, tags,
+  lock state), no activity tab; no E2EE (secure file drop, encrypted
+  folder metadata); a failed permission or "hide download" change
+  re-enables its controls (upstream leaves them disabled); creating or
+  deleting a share does not schedule the folder's remote discovery
+  (`updateFolder`), so the shared state reaches the journal at the next
+  sync.
+
 ### LATER (after v1)
 
-User status, unified search, Assistant, file details and sharing, Talk
+User status, unified search, Assistant, the file details header, Talk
 (chat reply, calls), the updater, the Explorer
 navigation pane, libcloudproviders, Windows policies, legacy import, file
 manager extensions (socket API), and VFS/E2EE if they are ever in scope.

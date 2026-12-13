@@ -242,6 +242,8 @@ fn window_pages_dialogs_theme_and_language() {
         folder: Some("1".into())
     }));
 
+    share_dialog(&mut h, root);
+
     // general page, dark theme
     h.get_by_label("General").click();
     h.run();
@@ -448,4 +450,114 @@ fn vfs_entries(h: &mut Harness<'_, App>, local: &str) {
     h.run();
     h.get_by_label("General").click();
     h.run();
+}
+
+/// The share dialog, opened from a server activity about a synced file
+/// (`ShowFileDetailsRole`): `share-info`, the share list, a new link.
+fn share_dialog(h: &mut Harness<'_, App>, root: &std::path::Path) {
+    use nc_gui::app::Dialog;
+    use nc_gui::share::Tag;
+    use serde_json::json;
+    let activity = json!({"ok": true, "data": {"ocs": {"data": [{
+        "activity_id": 5,
+        "subject": "You changed a.txt",
+        "object_type": "files",
+        "object_name": "/a.txt",
+        "type": "file_changed",
+        "datetime": "2026-12-13T10:00:00+00:00",
+    }]}}});
+    h.state_mut()
+        .answer_for_test(Call::Activity("0".into()), activity);
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Share…").click();
+    h.run_steps(3);
+    let path = root.join("a.txt").to_string_lossy().into_owned();
+    assert!(
+        h.state()
+            .sent
+            .contains(&Request::ShareInfo { path: path.clone() }),
+        "{:?}",
+        h.state().sent
+    );
+    let id = match &h.state().dialog {
+        Some(Dialog::Share(d)) => d.id,
+        _ => panic!("no share dialog"),
+    };
+    h.get_by_label("Fetching sharing information…");
+    h.state_mut().answer_for_test(
+        Call::ShareInfo(id),
+        json!({
+            "ok": true,
+            "account": "0",
+            "account_url": "https://cloud.example.org",
+            "dav_user": "alice",
+            "local_path": path,
+            "share_path": "/a.txt",
+            "max_sharing_permissions": 31,
+            "shared_item_type": "file",
+            "file_id": "42",
+            "private_link_url": "https://cloud.example.org/index.php/f/42",
+            "capabilities": {"valid": true, "api": true, "public_link": true, "default_permissions": 31},
+        }),
+    );
+    h.run_steps(3);
+    let ocs: Vec<(String, String)> = std::mem::take(&mut h.state_mut().sent)
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Ocs { method, path, .. } => Some((method, path)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ocs,
+        [
+            (
+                "GET".to_owned(),
+                "ocs/v2.php/apps/files_sharing/api/v1/shares?path=%2Fa.txt&reshares=true"
+                    .to_owned()
+            ),
+            (
+                "GET".to_owned(),
+                "ocs/v2.php/apps/files_sharing/api/v1/shares?path=%2Fa.txt&shared_with_me=true"
+                    .to_owned()
+            ),
+        ]
+    );
+    let empty = json!({"ok": true, "data": {"ocs": {"data": []}}});
+    h.state_mut()
+        .answer_for_test(Call::Share(id, Tag::Shares), empty.clone());
+    h.state_mut()
+        .answer_for_test(Call::Share(id, Tag::SharedWithMe), empty);
+    h.run();
+    h.get_by_label("Internal link");
+    h.get_by_label("Link share");
+    h.get_by_label("Create link").click();
+    h.run();
+    let created = std::mem::take(&mut h.state_mut().sent);
+    assert!(
+        created
+            .iter()
+            .any(|r| matches!(r, Request::Ocs { method, body: Some(b), .. }
+            if method == "POST" && b["shareType"] == 3 && b["path"] == "/a.txt")),
+        "{created:?}"
+    );
+    h.state_mut().answer_for_test(
+        Call::Share(id, Tag::LinkCreated),
+        json!({"ok": true, "data": {"ocs": {"data": {
+            "id": "7", "share_type": 3, "uid_owner": "alice", "uid_file_owner": "alice",
+            "path": "/a.txt", "permissions": 1, "token": "abc", "label": "",
+            "url": "https://cloud.example.org/s/abc",
+        }}}}),
+    );
+    h.run();
+    h.get_by_label("Share link");
+    assert!(h.query_by_label("Create link").is_none());
+    h.get_by_label("Details").click();
+    h.run();
+    h.get_by_label("Allow editing");
+    h.get_by_label("Delete link");
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
 }

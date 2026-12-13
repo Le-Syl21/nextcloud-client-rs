@@ -36,6 +36,7 @@ use crate::tray::{Action, Tray};
 use crate::wizard::{self, Wizard};
 
 mod activity_ui;
+mod share_ui;
 
 /// The key of [`Prefs`] in eframe's storage.
 const PREFS_KEY: &str = "nc-client-prefs";
@@ -100,6 +101,7 @@ pub enum Dialog {
     Ignore(Box<IgnoreEditor>),
     Conflicts(Box<activity_ui::ConflictsDialog>),
     Rename(Box<activity_ui::RenameDialog>),
+    Share(Box<share_ui::ShareDialog>),
 }
 
 /// A big folder waiting for the user's decision
@@ -705,6 +707,7 @@ impl App {
             | Call::User(_)
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
             Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
+            Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
             Call::Other => {
                 if let Some(e) = error_of(&v) {
                     self.banner = Some(e);
@@ -1923,6 +1926,7 @@ impl App {
             },
             Some(Dialog::Conflicts(_)) => self.conflicts_ui(ui),
             Some(Dialog::Rename(_)) => self.rename_ui(ui),
+            Some(Dialog::Share(_)) => self.share_ui(ui),
         }
     }
 

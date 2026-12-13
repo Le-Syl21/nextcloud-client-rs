@@ -1157,3 +1157,47 @@ PROPFIND, which the server had not updated yet at that moment.
 | parseUriHonoursConfiguredServerOverride | — | n/a (idem) |
 | — | parse_edit_locally_url, job_answers_become_upstream_messages | ours (`parseEditLocallyUrl`, the messages of `EditLocallyJob`) |
 | — | `nc-daemon` edit_locally tests, `nc-testutils` testsingleitemdiscovery | ours (no upstream test for `EditLocallyVerificationJob` nor `SingleItemDiscoveryOptions`) |
+
+## test/testsharemodel.cpp, testshareemodel.cpp, testsortedsharemodel.cpp (v35.0.5) → `crates/nc-gui/src/share/tests.rs`
+
+The fake server of `test/sharetestutils.cpp` is ported as `Helper` (shares
+held as JSON, `POST`/`PUT`/`DELETE`/`GET` answered as the engine's `ocs`
+request answers); the models return their requests, so the tests answer
+them in a loop instead of waiting for signals.
+
+| Upstream | Rust | Status |
+|---|---|---|
+| testsharemodel initTestCase | setup | adapted (the definitions; no account or folder: the model gets `share-info`'s answer) |
+| testsharemodel testSetAccountAndPath | test_set_account_and_path | adapted (no account/path setters: the properties of the model built from `share-info`) |
+| testsharemodel testSuccessfulFetchShares | test_successful_fetch_shares | ported |
+| testsharemodel testFetchSharesFailedError | test_fetch_shares_failed_error | ported |
+| testsharemodel testCorrectFetchOngoingSignalling | test_correct_fetch_ongoing_and_initial_fetch_signalling | adapted (states, not signal counts; the `PROPFIND` is done by the engine before the model exists) |
+| testsharemodel testCorrectInitialFetchCompleteSignalling | test_correct_fetch_ongoing_and_initial_fetch_signalling | adapted (idem) |
+| testsharemodel testModelLinkShareData | test_model_link_share_data | ported (`LinkShareNameRole` has no value upstream either) |
+| testsharemodel testModelEmailShareData | test_model_email_share_data | ported |
+| testsharemodel testModelUserShareData | test_model_user_share_data | ported (avatar URL without the image provider prefix) |
+| testsharemodel testSuccessfulCreateShares | test_successful_create_shares | ported |
+| testsharemodel testEnforcePasswordShares | test_enforce_password_shares | ported |
+| testsharemodel testEnforceExpireDate | test_enforce_expire_date | ported (all rows checked; upstream's `return` stops at the first internal link) |
+| testsharemodel testSuccessfulDeleteShares | test_successful_delete_shares | ported |
+| testsharemodel testPlaceholderLinkShare | test_placeholder_link_share | ported |
+| testsharemodel testSuccessfulToggleAllowEditing | test_successful_toggle_allow_editing | ported |
+| testsharemodel testSuccessfulPasswordSet | test_successful_password_set | ported |
+| testsharemodel testSuccessfulExpireDateSet | test_successful_expire_date_set | ported (the QML slot is the same call) |
+| testsharemodel testSuccessfulNoteSet | test_successful_note_set | ported |
+| testsharemodel testSuccessfulLinkShareLabelSet | test_successful_link_share_label_set | ported |
+| testsharemodel testSharees | test_sharees | ported |
+| testsharemodel testSharePropertySetError | test_share_property_set_error | ported |
+| testshareemodel initTestCase | FakeSharees::standard | adapted |
+| testshareemodel testSetAccountAndPath | sharee_test_set_properties | adapted (no account; the request's query checked) |
+| testshareemodel testShareesFetch | sharee_test_fetch | ported (the 500 ms rate limit lives in the dialog) |
+| testshareemodel testShareesFetchGlobally | sharee_test_fetch_globally | ported |
+| testshareemodel testFetchSignalling | sharee_test_fetch, search | adapted (`fetch_ongoing` checked around the answer) |
+| testshareemodel testData | sharee_test_data | ported |
+| testshareemodel testBlocklist | sharee_test_blocklist | ported |
+| testshareemodel testServerError | sharee_test_server_error | ported |
+| testsortedsharemodel initTestCase | test_correct_sort | adapted (the definitions) |
+| testsortedsharemodel testSetModel | test_correct_sort | adapted (`ShareModel::sorted` has no source model to set) |
+| testsortedsharemodel testCorrectSort | test_correct_sort | ported |
+| — | shared_with_me_owner_and_expiry, duplicate_display_names_show_the_user_id, shares_of_other_owners_are_left_out, file_without_sharing_permission_is_not_fetched, permission_modes, generated_passwords_have_every_kind_of_character, requests_encode_the_path, placeholder_sorts_first, sharee_additional_info, empty_search_does_not_fetch | ours |
+| — | `nc-daemon` share_info tests, `nc-gui` tests/share_e2e.rs | ours (`share-info`, the capabilities; the models against a real server) |
