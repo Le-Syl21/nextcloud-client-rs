@@ -256,6 +256,13 @@ pub enum Request {
     ShellCustomStates {
         path: String,
     },
+    /// One socket API command (`SocketApi`, [`crate::socket_api`]):
+    /// `lines` to send, and `monitor`, a directory whose status pushes the
+    /// connection now wants.
+    SocketApi {
+        name: String,
+        argument: String,
+    },
     /// The server's preview of a file (`ShellExtensionsServer`'s thumbnail
     /// request): `thumbnail`, the image in base64.
     ShellThumbnail {

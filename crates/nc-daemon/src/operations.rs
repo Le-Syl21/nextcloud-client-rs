@@ -200,6 +200,9 @@ pub fn handle(
         Request::CreateRemoteFolder { account, path } => {
             create_remote_folder(fm, &account, path, reply)
         }
+        Request::SocketApi { name, argument } => {
+            crate::socket_api::handle(fm, &name, &argument, reply)
+        }
         Request::ShellCustomStates { path } => crate::shellext::custom_states(
             fm,
             &path,

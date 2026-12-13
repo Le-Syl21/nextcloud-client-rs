@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The names upstream's plugin takes from the client's config.h.
+#pragma once
+#define APPLICATION_NAME "@APPLICATION_NAME@"
+#define APPLICATION_SHORTNAME "@APPLICATION_SHORTNAME@"
+#define APPLICATION_EXECUTABLE "@APPLICATION_EXECUTABLE@"
+#define APPLICATION_ICON_NAME "@APPLICATION_ICON_NAME@"

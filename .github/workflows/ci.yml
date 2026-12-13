@@ -230,6 +230,8 @@ jobs:
           cp contrib/linux/io.github.le_syl21.nc_client.xml "$name/share/mime/packages/"
           # GNOME Files lists the folders when this file is in $XDG_DATA_DIRS/cloud-providers/
           cp contrib/linux/io.github.le_syl21.nc_client.cloud-providers.ini "$name/share/cloud-providers/io.github.le_syl21.nc_client.ini"
+          # the Nautilus/Nemo/Caja extension and its emblems, installed by its script
+          cp -r contrib/linux/file-manager "$name/file-manager"
           cargo run --locked --release -p nc-gui --example app_icon -- icons 256
           cp icons/256.png "$name/share/icons/hicolor/256x256/apps/io.github.le_syl21.nc_client.png"
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"

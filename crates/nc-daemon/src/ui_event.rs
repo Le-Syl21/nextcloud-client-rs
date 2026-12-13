@@ -424,6 +424,16 @@ pub enum UiEvent {
     },
     /// The subscriber missed this many events: ask for the status again.
     Lagged { missed: u64 },
+    /// A file manager asked for the window (the socket API's `SHARE`,
+    /// `ACTIVITY`, `COPY_PRIVATE_LINK`, `EMAIL_PRIVATE_LINK`): `action` is
+    /// the command in kebab case, `path` the local file, `link` its
+    /// internal link when the journal knows its id.
+    ShellAction {
+        action: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
 }
 
 #[cfg(test)]

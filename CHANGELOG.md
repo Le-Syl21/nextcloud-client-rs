@@ -6,6 +6,11 @@ official Nextcloud desktop client v34.0.5.
 
 ## Unreleased
 
+- Linux file managers: the official client's socket API (`$XDG_RUNTIME_DIR/nc-client/socket`)
+  and its extensions. Nautilus, Nemo and Caja (`file-manager/install.sh` in the Linux
+  archive) and Dolphin (`contrib/linux/dolphin`, to build) show the sync status emblems and
+  an "nc-client" menu: activity, open in browser, share options, copy internal link, and
+  for virtual files "Make Always Available Locally" and "Free Up Local Space".
 - The account wizard offers "Virtual files — Download files on-demand" first, selected by
   default, as upstream (on Windows; elsewhere with `showExperimentalOptions=true`). Adding a
   virtual files folder checks that the location can hold one (drive root, non-NTFS or

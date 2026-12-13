@@ -18,6 +18,7 @@ use nc_daemon::tray_status::{StateIcon, TooltipStyle, sync_state_icon};
 use nc_daemon::ui_event::{
     AccountSnapshot, Availability, FolderSnapshot, ProgressPhase, Snapshot, UiEvent,
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -604,6 +605,33 @@ impl App {
             UiEvent::AllFilesDeletedRestored { folder } if !self.restored.contains(folder) => {
                 self.restored.push(folder.clone());
             }
+            // the file managers' menu (socket API)
+            UiEvent::ShellAction { action, path, link } => match action.as_str() {
+                "share" | "activity" => {
+                    self.open_share_dialog(path);
+                    self.show_window(ctx);
+                }
+                "copy-private-link" => match link {
+                    Some(link) => ctx.copy_text(link.clone()),
+                    None => log::warn!(target: "nextcloud.gui", "no internal link for {path}"),
+                },
+                "email-private-link" => {
+                    if let Some(link) = link {
+                        // `emailPrivateLink`
+                        let name = Path::new(path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let mailto = format!(
+                            "mailto:?subject={}&body={}",
+                            utf8_percent_encode(&name, NON_ALPHANUMERIC),
+                            utf8_percent_encode(link, NON_ALPHANUMERIC)
+                        );
+                        Self::open_url(&mailto);
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }

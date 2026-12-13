@@ -197,6 +197,7 @@ async fn run(options: Options, socket: PathBuf) -> ExitCode {
         return ExitCode::FAILURE;
     }
     nc_daemon::shellext::start(&socket, &tx);
+    nc_daemon::socket_api::start(&tx, &fm.ui_sender());
     if let Err(e) = systemd::install_signal_handlers(&tx) {
         eprintln!("ncsyncd: signal handlers: {e}");
         return ExitCode::FAILURE;

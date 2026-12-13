@@ -262,8 +262,10 @@ checkbox is checked by default only for cfapi. **Suffix is shown only with
 **Socket API** (file manager extensions). `MAKE_AVAILABLE_LOCALLY` and
 `MAKE_ONLINE_ONLY` (`UP/src/gui/socketapi/socketapi.cpp:1017-1060`) set the
 pin state and schedule a local discovery. `GET_MENU_ITEMS` builds the
-availability submenu from merged `VfsItemAvailability` (`:1495-1560`). We
-have no file manager extension; §6 says what replaces it.
+availability submenu from merged `VfsItemAvailability` (`:1495-1560`).
+Ported on Linux since 2026-12-13 (`nc-daemon/src/socket_api.rs`, see
+"Socket API for the Linux file managers" below); §6 lists the other ways
+in.
 
 **Suffix double-click.** `Application` treats a command-line argument
 ending in `.nextcloud` as "open this virtual file"
@@ -534,8 +536,9 @@ suffix branches of discovery and propagation.
 ## 6. User actions without a file manager extension
 
 Upstream reaches pin states through the socket API (Dolphin, Nautilus,
-Finder, the Windows shell extension) and the settings folder menu. We have
-no extension. Replacements:
+Finder, the Windows shell extension) and the settings folder menu. On
+Linux the socket API and the Nautilus/Nemo/Caja and Dolphin extensions are
+ported (2026-12-13); Finder has none. The other ways in:
 
 | Upstream | Replacement |
 |---|---|
@@ -1167,9 +1170,62 @@ and v35's tests (testfilesystem, testlocaldiscovery, testsynccfapi).
   has no interactive desktop session), and the release build of the DLL
   (MSVC, signed) until the next tag.
 
+### Socket API for the Linux file managers (2026-12-13)
+
+Upstream's `SocketApi` (`src/gui/socketapi/socketapi.cpp`) for the
+extensions of `shell_integration/nautilus` and `shell_integration/dolphin`.
+
+- Server: `nc-daemon/src/socket_api.rs`, at
+  `$XDG_RUNTIME_DIR/nc-client/socket`, started by `nc-client` and
+  `ncsyncd` (not on Windows, where the cfapi shell extensions have their
+  pipe, nor on macOS). Each connection is a task; each command runs on the
+  engine as `Request::SocketApi` and answers the lines to send.
+- Commands: `VERSION` (socket API 1.1), `RETRIEVE_FILE_STATUS` and
+  `RETRIEVE_FOLDER_STATUS` (the folder's status tracker, else the journal:
+  `OK`, `OK+SWM`), `GET_STRINGS`, `SHARE_MENU_TITLE`, `GET_MENU_ITEMS`
+  (activity, open in browser, share options, copy internal link, the
+  availability entries of a virtual files folder), `OPEN_PRIVATE_LINK`
+  (the browser, from the engine), `SHARE`, `ACTIVITY`,
+  `COPY_PRIVATE_LINK`, `EMAIL_PRIVATE_LINK` (a `UiEvent::ShellAction` for
+  the window: the file's details, the clipboard, a `mailto:`),
+  `MAKE_AVAILABLE_LOCALLY`, `MAKE_ONLINE_ONLY`. Others answer `ERROR:` as
+  upstream does for an unknown command.
+- Pushes: `REGISTER_PATH` for each folder that can sync on connection and
+  when a folder appears, `UNREGISTER_PATH` when it goes, `STATUS` of a
+  completed item to the connections that asked about its directory
+  (`sendMessageIfDirectoryMonitored`), `STATUS` of the root and
+  `UPDATE_VIEW` when a folder's state changes (`slotUpdateFolderView`).
+- The private link comes from the journal's numeric file id
+  (`Account::internalLinkUrl`), without upstream's PROPFIND.
+- Extensions: `contrib/linux/file-manager/syncstate.py` is upstream's
+  Nautilus extension with `appname = 'nc-client'` (the socket's directory
+  and the emblems' prefix) and the class names changed; its `install.sh`
+  installs it for Nautilus, Nemo and Caja (the last two renamed as
+  upstream's scripts do) with upstream's emblems, per user or under a
+  prefix. `contrib/linux/dolphin` is upstream's Dolphin plugin, unchanged
+  but for a CMake prologue and a `config.h.in` that give it the names; it
+  builds against KDE Frameworks 6 (or 5). The Linux archive carries the
+  file manager directory; the AppImage cannot install either.
+- Not ported: lock and unlock, leave this share, file actions, labels,
+  conflict resolution, encryption, the `ASYNC_`/`V2/` and test commands,
+  the macOS FinderSync channel.
+- Verified: `rust_only_socket_api.rs`: the protocol as the extension
+  speaks it (registered path, version, strings, statuses with and without
+  the trailing slash, menus of one file and of files of two folders, the
+  window's action with the internal link, the push to a watched
+  directory only, unknown command, unregistration), and
+  `syncstate.py` itself driven with a stand-in for GObject and Nautilus
+  (`tests/data/fake_nautilus.py`): emblems `nc-client_ok` and
+  `nc-client_a_shared`, the four menu entries, "Share Options" reaching
+  the window. The extension also loads under the real Nautilus 4 bindings
+  (Debian 13 container, `python3-nautilus`), and the Dolphin plugin
+  builds there against KDE Frameworks 6. The nc-gui kittest opens the
+  file's details on a `ShellAction`.
+- Not verified: a running Nautilus, Nemo, Caja or Dolphin showing the
+  emblems and the menu (no file manager on this machine).
+
 ### LATER
 
-- A Nautilus or Dolphin extension that speaks the upstream socket API.
 - E2EE + VFS branches (after E2EE exists).
 - macOS File Provider.
 

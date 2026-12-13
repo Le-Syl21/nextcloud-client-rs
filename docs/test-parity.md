@@ -1369,3 +1369,11 @@ signals): the values are checked instead.
 | testRequestCustomStates (#1 fresh states without PROPFIND, #2/#3 no record, #4 old states refreshed) | test_request_thumbnails_and_custom_states (second half) | ported; #4 checks the refreshed states and one listing per directory where upstream has `QEXPECT_FAIL` on its count |
 | cleanupTestCase | — | n/a |
 | — | `nc-shellext` protocol tests (5); `rust_only_com.rs` (the DLL in process and in the surrogate, Windows VM); `rust_only_shell_extension_registration` (`nc-platform`) | ours |
+
+## socket API (`src/gui/socketapi/socketapi.cpp`, v35.0.5; no upstream test) → `crates/nc-daemon/tests/rust_only_socket_api.rs`
+
+| Upstream | Rust | Status |
+|---|---|---|
+| — | rust_only_socket_api_for_the_file_manager_extensions (registered path, `VERSION`, `GET_STRINGS`, statuses, menus, window action with the internal link, pushes to watched directories, unknown command, `UNREGISTER_PATH`) | ours |
+| — | rust_only_nautilus_extension_against_the_socket_api (`contrib/linux/file-manager/syncstate.py` with `tests/data/fake_nautilus.py`) | ours |
+| — | `socket_api` unit test paths_and_lines; nc-gui `tests/ui.rs` (`ShellAction` opens the file's details) | ours |

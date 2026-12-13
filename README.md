@@ -458,9 +458,13 @@ Deliberate behavioural differences with the official client v34.0.5:
   downloads then opens it. On Windows the folder wizard checkbox shows by default, as
   upstream, and is disabled for a drive root; the account wizard offers "Virtual files"
   first and selects it (`docs/vfs-plan.md`).
-- **No file manager integration** on Linux and macOS (overlay icons, context menu); the
-  updater only checks and links to the release (no download or install). The sharing dialog opens from a file activity only (no "Share" in the file
-  manager yet). The server search is a "Search" page of the window (the tray is a menu,
+- **File manager integration** on Linux comes as extensions to install by hand: for
+  Nautilus (GNOME Files), Nemo and Caja, `file-manager/install.sh` from the Linux archive
+  (status emblems and the "nc-client" menu: share options, internal link, availability);
+  for Dolphin, the plugin in `contrib/linux/dolphin` to build against KDE Frameworks. None
+  on macOS. On Windows and macOS the sharing dialog opens from a file activity only (no
+  "Share" in Explorer or Finder). The updater only checks and links to the release (no
+  download or install). The server search is a "Search" page of the window (the tray is a menu,
   without the official tray window's search field); the user status is set from the account
   page, and emoji show as boxes (no emoji font). The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a
@@ -1054,11 +1058,14 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   Windows, la case de l'assistant de dossier apparaît par défaut, comme en amont, et elle
   est grisée pour la racine d'un lecteur ; l'assistant de compte propose « Fichiers
   virtuels » en premier et le sélectionne (`docs/vfs-plan.md`).
-- **Pas d'intégration au gestionnaire de fichiers** sous Linux et macOS (icônes de statut,
-  menu contextuel) ; la mise à jour vérifie seulement et renvoie vers la version publiée
-  (pas de téléchargement ni d'installation). La fenêtre de partage s'ouvre
-  seulement depuis une activité de fichier (pas encore de « Partager » dans le gestionnaire
-  de fichiers). La recherche sur le serveur est une page « Recherche » de la fenêtre
+- **L'intégration au gestionnaire de fichiers** sous Linux s'installe à la main : pour
+  Nautilus (Fichiers de GNOME), Nemo et Caja, `file-manager/install.sh` de l'archive Linux
+  (emblèmes de statut et menu « nc-client » : options de partage, lien interne,
+  disponibilité) ; pour Dolphin, le greffon de `contrib/linux/dolphin` à compiler avec KDE
+  Frameworks. Rien sous macOS. Sous Windows et macOS, la fenêtre de partage s'ouvre
+  seulement depuis une activité de fichier (pas de « Partager » dans l'Explorateur ni le
+  Finder). La mise à jour vérifie seulement et renvoie vers la version publiée (pas de
+  téléchargement ni d'installation). La recherche sur le serveur est une page « Recherche » de la fenêtre
   (l'icône de notification est un menu, sans le champ de recherche de la fenêtre de
   l'icône du client officiel) ; le statut se règle depuis la page du compte, et les émojis
   s'affichent en carrés (pas de police d'émojis). Le client de bureau

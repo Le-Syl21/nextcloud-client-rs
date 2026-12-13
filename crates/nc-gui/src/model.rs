@@ -115,7 +115,8 @@ impl Model {
             | UiEvent::NewBigFolder { .. }
             | UiEvent::ExistingFolderNowBig { .. }
             | UiEvent::AllFilesDeletedRestored { .. }
-            | UiEvent::LoginFinished { .. } => out.changed = false,
+            | UiEvent::LoginFinished { .. }
+            | UiEvent::ShellAction { .. } => out.changed = false,
         }
         out
     }

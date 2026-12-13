@@ -279,6 +279,28 @@ fn window_pages_dialogs_theme_and_language() {
     talk(&mut h);
     assistant(&mut h);
 
+    // a file manager's "Share Options" opens the file's details
+    let shared = root.join("a.txt").to_string_lossy().into_owned();
+    h.state_mut().apply_event(
+        &ctx,
+        UiEvent::ShellAction {
+            action: "share".into(),
+            path: shared.clone(),
+            link: None,
+        },
+    );
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().dialog,
+        Some(nc_gui::app::Dialog::Share(_))
+    ));
+    assert_eq!(
+        h.state().sent.last(),
+        Some(&Request::ShareInfo { path: shared })
+    );
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+
     // general page, dark theme
     h.get_by_label("General").click();
     h.run();

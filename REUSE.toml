@@ -56,3 +56,10 @@ path = ["crates/nc-shellext/icons/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2018-2025 Google LLC"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+# Upstream shell_integration/icons/*x*/oC_*.png, renamed nc-client_*.png.
+path = ["contrib/linux/file-manager/emblems/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2014 ownCloud GmbH"
+SPDX-License-Identifier = "GPL-2.0-or-later"
