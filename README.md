@@ -433,8 +433,9 @@ Deliberate behavioural differences with the official client v34.0.5:
   `ncsync hydrate FILE.nextcloud [--open]`; in `nc-client` the folder menu entries
   ("Availability", "Enable/Disable virtual file support") and the folder wizard checkbox
   show with `showExperimentalOptions=true`, like upstream, and opening a `.nextcloud` file
-  downloads then opens it. On Windows the wizard checkbox shows by default, as upstream,
-  and is disabled for a drive root (`docs/vfs-plan.md`).
+  downloads then opens it. On Windows the folder wizard checkbox shows by default, as
+  upstream, and is disabled for a drive root; the account wizard offers "Virtual files"
+  first and selects it (`docs/vfs-plan.md`).
 - **No file manager integration** (overlay icons, context menu), no sharing dialog, no
   Talk notifications, no updater. The desktop client has the official client's window,
   wizard and tray, but it has been tested on Linux (desktop session, containers with a
@@ -1000,8 +1001,9 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   dossier (« Disponibilité », « Activer/Désactiver la prise en charge des fichiers
   virtuels ») et la case de l'assistant apparaissent avec `showExperimentalOptions=true`,
   comme en amont, et ouvrir un fichier `.nextcloud` le télécharge puis l'ouvre. Sous
-  Windows, la case de l'assistant apparaît par défaut, comme en amont, et elle est grisée
-  pour la racine d'un lecteur (`docs/vfs-plan.md`).
+  Windows, la case de l'assistant de dossier apparaît par défaut, comme en amont, et elle
+  est grisée pour la racine d'un lecteur ; l'assistant de compte propose « Fichiers
+  virtuels » en premier et le sélectionne (`docs/vfs-plan.md`).
 - **Pas d'intégration au gestionnaire de fichiers** (icônes de statut, menu contextuel), pas
   de partage, pas de notifications Talk, pas de mise à jour automatique. Le client de bureau
   a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux

@@ -203,7 +203,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 4.3 | Advanced page | `advancedsettings.cpp/.ui` | MUST |
 | 4.4 | Info page (about, legal, updater) | `infosettings.cpp/.ui`, `updater/*`, `legalnotice.cpp` | MUST (updater: LATER) |
 | 4.5 | Connection settings (per-account proxy and bandwidth) | `networksettings.cpp/.ui`, `accountmanager.cpp` l.49-57 | MUST |
-| 5 | Account wizard (server, Login Flow v2, basic auth, sync options, advanced, proxy, client certificate) | `wizard/accountwizardcontroller.cpp`, `wizard/qml/*`, `owncloudsetupwizard.cpp` | MUST (virtual-files option: LATER, only in the folder wizard for now) |
+| 5 | Account wizard (server, Login Flow v2, basic auth, sync options, advanced, proxy, client certificate) | `wizard/accountwizardcontroller.cpp`, `wizard/qml/*`, `owncloudsetupwizard.cpp` | MUST (virtual-files option: done, as SyncOptionsPage.qml) |
 | 5b | Browser re-auth window | `wizard/browserreauthwindow.cpp`, `browserreauthcontroller.cpp`, `qml/BrowserReAuthWindow.qml` | MUST |
 | 5c | HTTP password prompt (basic-auth accounts) | `creds/httpcredentialsgui.cpp` | MUST |
 | 6 | Folder wizard ("Add Folder Sync Connection") | `folderwizard.cpp`, `folderwizardsourcepage.ui`, `folderwizardtargetpage.ui` | MUST |
@@ -489,9 +489,9 @@ link. Errors: invalid WebDAV response, redirect, forbidden.
 
 - Avatar, name and server.
 - "Synchronize everything" (with the size needed) or "Choose what to sync"
-  (opens the selective sync dialog). The "Virtual files" choice is LATER
-  here: it exists in the folder wizard (vfs-plan V2/V5) but not yet in the
-  account wizard.
+  (opens the selective sync dialog). "Virtual files — Download files
+  on-demand" comes first and is the default when offered
+  (`canUseVirtualFiles`: Windows, or `showExperimentalOptions` elsewhere).
 - The local folder with Choose and the free space. Errors: not enough
   space, folder not chosen, folder not empty.
 - Buttons Back, **Set up later** (account without a folder), **Advanced**

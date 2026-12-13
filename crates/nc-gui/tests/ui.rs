@@ -119,6 +119,7 @@ fn window_pages_dialogs_theme_and_language() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.state().dialog.is_none());
+    account_wizard_virtual_files(&mut h);
 
     // re-authentication: the account asks for new credentials
     h.state_mut().apply_event(
@@ -248,6 +249,49 @@ fn window_pages_dialogs_theme_and_language() {
 /// The virtual files entries: the folder menu ("Enable virtual file
 /// support", "Availability", "Disable virtual file support"), the
 /// subfolder tree and the folder wizard's checkbox.
+/// SyncOptionsPage.qml: "Virtual files" is offered first, selected by
+/// default, and the folder is added with virtual files.
+fn account_wizard_virtual_files(h: &mut Harness<'_, App>) {
+    use nc_daemon::control::Request;
+    use nc_gui::app::Dialog;
+
+    let home = tempfile::tempdir().unwrap();
+    h.state_mut().settings = Some(serde_json::json!({
+        "ok": true, "showVirtualFilesOption": true, "bestAvailableVfsMode": "suffix",
+    }));
+    h.get_by_label("Add account").click();
+    h.run();
+    if let Some(Dialog::Wizard(w)) = &mut h.state_mut().dialog {
+        w.vfs_offer = true;
+        w.on_login_started(&serde_json::json!({"ok": true, "login": 9, "login_url": "u"}));
+        w.on_login_finished(9, Some("0"), None, home.path());
+        assert!(w.virtual_files);
+    } else {
+        panic!("no account wizard");
+    }
+    h.run();
+    h.get_by_label("Virtual files — Download files on-demand");
+    h.get_by_label("Synchronize everything from server");
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Done").click();
+    // the wizard spins while the folder is added
+    h.run_steps(3);
+    let sent = std::mem::take(&mut h.state_mut().sent);
+    assert!(
+        sent.iter().any(|r| matches!(
+            r,
+            Request::AddFolder {
+                virtual_files: true,
+                ..
+            }
+        )),
+        "{sent:?}"
+    );
+    h.state_mut().dialog = None;
+    h.state_mut().settings = None;
+    h.run_steps(3);
+}
+
 fn vfs_entries(h: &mut Harness<'_, App>, local: &str) {
     use nc_daemon::control::{PinStateArg, Request};
     use nc_gui::app::Dialog;

@@ -423,7 +423,9 @@ impl App {
                 account,
                 error,
             } => {
+                let vfs_offer = self.vfs_offer().is_some();
                 if let Some(Dialog::Wizard(w)) = &mut self.dialog {
+                    w.vfs_offer = vfs_offer;
                     let out =
                         w.on_login_finished(*login, account.as_deref(), error.as_deref(), &home);
                     self.wizard_out(out);
@@ -571,7 +573,9 @@ impl App {
                 }
             }
             Call::AddAccount => {
+                let vfs_offer = self.vfs_offer().is_some();
                 if let Some(Dialog::Wizard(w)) = &mut self.dialog {
+                    w.vfs_offer = vfs_offer;
                     let out = w.on_account_added(&v, &home);
                     self.wizard_out(out);
                 }
@@ -750,13 +754,14 @@ impl App {
                     account,
                     local,
                     exclude,
+                    virtual_files,
                 } => self.call(
                     Call::AddFolder(exclude),
                     Request::AddFolder {
                         local_path: local,
                         remote_path: "/".to_owned(),
                         account: Some(account),
-                        virtual_files: false,
+                        virtual_files,
                     },
                 ),
                 wizard::Out::OpenUrl(u) => Self::open_url(&u),

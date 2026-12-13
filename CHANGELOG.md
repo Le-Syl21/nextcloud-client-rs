@@ -20,6 +20,8 @@ official Nextcloud desktop client v34.0.5.
     and macOS): `ncsync folder add --virtual-files`, `ncsync folder vfs F on|off`,
     `ncsync availability`, `ncsync hydrate`, the folder menu entries and the wizard checkbox
     with `showExperimentalOptions=true`; `nc-client` opens `.nextcloud` files.
+  - The account wizard offers "Virtual files — Download files on-demand" first, selected
+    by default, as upstream (on Windows; elsewhere with `showExperimentalOptions=true`).
   - The upstream virtual files tests are ported (`testsyncvirtualfiles.cpp`,
     `testsynccfapi.cpp`, the VFS rows of other tests).
 - `navigationPaneClsid` and `securityScopedBookmarkData` are kept when our client saves a

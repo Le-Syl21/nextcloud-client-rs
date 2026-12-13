@@ -48,6 +48,8 @@ pub enum Out {
         account: String,
         local: String,
         exclude: Vec<String>,
+        /// `_syncMode == VirtualFiles` (`createSyncFolder`).
+        virtual_files: bool,
     },
     OpenUrl(String),
     CopyText(String),
@@ -69,6 +71,13 @@ pub struct Wizard {
     pub reauth: Option<String>,
     pub local: String,
     pub choose: bool,
+    /// `canUseVirtualFiles()`: the "Virtual files" choice is offered
+    /// (`showVirtualFilesOption` and a VFS mode available). Set by the
+    /// application from the daemon's settings.
+    pub vfs_offer: bool,
+    /// `_syncMode == VirtualFiles`, the default when offered
+    /// (`AccountWizardController` constructor).
+    pub virtual_files: bool,
     pub tree: Option<Tree>,
     pub copied: bool,
     /// Local folders already synchronized (to pick a free default).
@@ -118,6 +127,8 @@ impl Wizard {
             reauth: None,
             local: String::new(),
             choose: false,
+            vfs_offer: false,
+            virtual_files: false,
             tree: None,
             copied: false,
             used,
@@ -202,6 +213,8 @@ impl Wizard {
             return vec![Out::SignIn(a.clone()), Out::Close(Some(a))];
         }
         self.local = default_local_folder(home, &self.used);
+        // AccountWizardController: VirtualFiles by default when offered
+        self.virtual_files = self.vfs_offer;
         self.step = Step::SyncOptions {
             account: account.to_owned(),
         };
@@ -397,9 +410,38 @@ impl Wizard {
             ui.colored_label(ui.visuals().warn_fg_color, t!("wizard_folder_not_empty"));
         }
         ui.add_space(8.0);
-        ui.radio_value(&mut self.choose, false, t!("wizard_sync_everything"));
-        ui.radio_value(&mut self.choose, true, t!("wizard_choose_what"));
-        if self.choose {
+        // SyncOptionsPage.qml: "Virtual files" first, when offered
+        if self.vfs_offer {
+            ui.radio_value(
+                &mut self.virtual_files,
+                true,
+                format!(
+                    "{} — {}",
+                    t!("wizard_virtual_files"),
+                    t!("wizard_virtual_files_description")
+                ),
+            );
+        } else {
+            self.virtual_files = false;
+        }
+        if ui
+            .radio(
+                !self.virtual_files && !self.choose,
+                t!("wizard_sync_everything"),
+            )
+            .clicked()
+        {
+            self.virtual_files = false;
+            self.choose = false;
+        }
+        if ui
+            .radio(!self.virtual_files && self.choose, t!("wizard_choose_what"))
+            .clicked()
+        {
+            self.virtual_files = false;
+            self.choose = true;
+        }
+        if self.choose && !self.virtual_files {
             let tree = self
                 .tree
                 .get_or_insert_with(|| Tree::new("/", Mode::Check, Vec::<String>::new()));
@@ -413,7 +455,13 @@ impl Wizard {
                     });
             });
         }
-        if let Some(size) = self.tree.as_ref().and_then(Tree::estimated_size) {
+        // requiredLocalSpace(): nothing to show for virtual files
+        if let Some(size) = self
+            .tree
+            .as_ref()
+            .and_then(Tree::estimated_size)
+            .filter(|_| !self.virtual_files)
+        {
             let size = if self.choose {
                 size
             } else {
@@ -436,7 +484,7 @@ impl Wizard {
             {
                 self.busy = true;
                 self.error = None;
-                let exclude = if self.choose {
+                let exclude = if self.choose && !self.virtual_files {
                     self.tree
                         .as_ref()
                         .map(|t| t.blacklist.iter().cloned().collect())
@@ -448,6 +496,7 @@ impl Wizard {
                     account: account.to_owned(),
                     local: self.local.trim().to_owned(),
                     exclude,
+                    virtual_files: self.virtual_files,
                 });
             }
             if self.busy {
@@ -494,6 +543,22 @@ mod tests {
         assert!(default_local_folder(home.path(), &used).ends_with("Nextcloud2"));
         std::fs::create_dir_all(home.path().join("Nextcloud2/x")).unwrap();
         assert!(default_local_folder(home.path(), &used).ends_with("Nextcloud3"));
+    }
+
+    #[test]
+    fn virtual_files_choice() {
+        let home = tempfile::tempdir().unwrap();
+        let mut w = Wizard::new(Vec::new());
+        w.vfs_offer = true;
+        w.on_login_started(&json!({"ok": true, "login": 1, "login_url": "u"}));
+        w.on_login_finished(1, Some("0"), None, home.path());
+        // offered: virtual files is the default sync mode
+        assert!(w.virtual_files);
+
+        let mut w = Wizard::new(Vec::new());
+        w.on_login_started(&json!({"ok": true, "login": 1, "login_url": "u"}));
+        w.on_login_finished(1, Some("0"), None, home.path());
+        assert!(!w.virtual_files);
     }
 
     #[test]

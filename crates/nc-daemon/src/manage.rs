@@ -405,6 +405,16 @@ pub fn add_folder_with(
     };
     check_path_validity_for_new_folder(&absolute, Some(&identity), &existing)
         .map_err(|(_, msg)| ManageError::Usage(msg))?;
+    // AccountWizardController::validateLocalSyncFolder and the folder
+    // wizard: Vfs::checkAvailability (a Windows drive root, a non-NTFS
+    // volume for cfapi).
+    if vfs_mode != nc_sync::vfs::VfsMode::Off {
+        nc_sync::vfs::check_availability(
+            &FolderDefinition::prepare_local_path(&absolute),
+            vfs_mode,
+        )
+        .map_err(ManageError::Usage)?;
+    }
     if !Path::new(&absolute).exists() {
         log::info!("Creating folder {absolute}");
         std::fs::create_dir_all(&absolute).map_err(|e| {
