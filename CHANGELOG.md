@@ -25,6 +25,16 @@ official Nextcloud desktop client v34.0.5.
 - Windows: a PDF that PowerPDF keeps open for signing is not uploaded yet; the sync says
   which program holds it and retries a minute later (the official client's Restart
   Manager check).
+- File manager menu: the entries of the official client 35 that were missing: who locked
+  a file and until when, Lock file / Unlock file, Leave this share, File actions (with the
+  official client's file actions window), Encrypt for an empty top-level folder, and for
+  conflicts and files the server refuses Resolve conflict, Move and upload, Delete local
+  changes.
+- Windows Explorer's right-click menu has the client's submenu (Share options, Activity,
+  Copy internal link, …): the socket API now listens on Windows too, and the shell
+  extension DLL carries the official client's context menu handler, registered by the
+  installer (or `regsvr32 nc_shellext.dll`). There was no such menu before, hence no
+  "Share" entry.
 
 ## 0.1.0-beta.8 (2026-12-14)
 

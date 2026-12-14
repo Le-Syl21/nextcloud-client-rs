@@ -42,6 +42,7 @@ mod e2ee_ui;
 mod legacy_ui;
 mod search_ui;
 mod share_ui;
+mod shell_ui;
 mod talk_ui;
 mod userstatus_ui;
 
@@ -119,6 +120,7 @@ pub enum Dialog {
     UserStatus(Box<userstatus_ui::UserStatusDialog>),
     LegacyImport(Box<legacy_ui::LegacyImport>),
     E2ee(Box<e2ee_ui::E2eeDialog>),
+    FileActions(Box<shell_ui::FileActionsDialog>),
 }
 
 /// A big folder waiting for the user's decision
@@ -620,7 +622,12 @@ impl App {
                 self.restored.push(folder.clone());
             }
             // the file managers' menu (socket API)
-            UiEvent::ShellAction { action, path, link } => match action.as_str() {
+            UiEvent::ShellAction {
+                action,
+                path,
+                link,
+                target,
+            } => match action.as_str() {
                 "share" | "activity" => {
                     self.open_share_dialog(path);
                     self.show_window(ctx);
@@ -644,7 +651,11 @@ impl App {
                         Self::open_url(&mailto);
                     }
                 }
-                _ => {}
+                other => {
+                    if self.shell_window_action(other, path, target.as_deref()) {
+                        self.show_window(ctx);
+                    }
+                }
             },
             _ => {}
         }
@@ -885,6 +896,7 @@ impl App {
             | Call::RenameInvalid(..)
             | Call::CaseClashCheck(..)
             | Call::SolveCaseClash(..) => self.rename_answer(call, &v),
+            Call::FileActions(_) | Call::FileAction(..) => self.file_actions_answer(call, &v),
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) | Call::ShareE2ee(..) => {
                 self.share_answer(call, &v)
             }
@@ -2248,6 +2260,7 @@ impl App {
             Some(Dialog::UserStatus(_)) => self.user_status_ui(ui),
             Some(Dialog::LegacyImport(_)) => self.legacy_ui(ui),
             Some(Dialog::E2ee(_)) => self.e2ee_ui(ui),
+            Some(Dialog::FileActions(_)) => self.file_actions_ui(ui),
         }
     }
 

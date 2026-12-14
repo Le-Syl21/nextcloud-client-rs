@@ -52,6 +52,10 @@ pub enum Call {
     CheckRename(String, String),
     /// The rename dialog's rename of an invalid name: (folder, file).
     RenameInvalid(String, String),
+    /// The file actions window's `parseEndpoints`: (local path).
+    FileActions(String),
+    /// A file action's request: (local path, row).
+    FileAction(String, usize),
     /// The case-clash dialog's `checkIfAllowedToRename`: (folder, file).
     CaseClashCheck(String, String),
     /// The case-clash dialog's `solveConflict`: (folder, file).

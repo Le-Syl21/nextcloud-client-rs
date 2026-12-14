@@ -275,6 +275,7 @@ fn window_pages_dialogs_theme_and_language() {
     }));
 
     case_clash_dialog(&mut h, &ctx, root);
+    shell_window_actions(&mut h, &ctx, root);
 
     share_dialog(&mut h, root);
     search_page(&mut h);
@@ -290,6 +291,7 @@ fn window_pages_dialogs_theme_and_language() {
             action: "share".into(),
             path: shared.clone(),
             link: None,
+            target: None,
         },
     );
     h.run_steps(3);
@@ -1199,3 +1201,80 @@ fn case_clash_dialog(h: &mut Harness<'_, App>, ctx: &egui::Context, root: &std::
     }));
 }
 
+/// The file managers' menu entries that the window answers: the file
+/// actions window and the deletion of local changes.
+fn shell_window_actions(h: &mut Harness<'_, App>, ctx: &egui::Context, root: &std::path::Path) {
+    let file = root.join("a.txt").to_string_lossy().into_owned();
+    std::mem::take(&mut h.state_mut().sent);
+    h.state_mut().apply_event(
+        ctx,
+        UiEvent::ShellAction {
+            action: "file-actions".into(),
+            path: file.clone(),
+            link: None,
+            target: None,
+        },
+    );
+    h.run_steps(3);
+    assert!(
+        h.state()
+            .sent
+            .contains(&Request::FileActions { path: file.clone() }),
+        "{:?}",
+        h.state().sent
+    );
+    h.state_mut().answer_for_test(
+        Call::FileActions(file.clone()),
+        serde_json::json!({"ok": true, "account": "1", "remote_folder": "https://nc.example/",
+            "actions": [{"name": "Convert to board", "url": "/ocs/v2.php/apps/deck/42",
+                "method": "POST", "params": [["fileId", "42"]], "icon": ""}]}),
+    );
+    h.run();
+    h.get_by_label("File actions for a.txt");
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Convert to board").click();
+    h.run_steps(3);
+    let request = Request::Ocs {
+        account: "1".into(),
+        method: "POST".into(),
+        path: "ocs/v2.php/apps/deck/42?fileId=42".into(),
+        body: None,
+    };
+    assert!(h.state().sent.contains(&request), "{:?}", h.state().sent);
+    h.state_mut().answer_for_test(
+        Call::FileAction(file.clone(), 0),
+        serde_json::json!({"ok": true, "ocs_status": 200,
+            "data": {"ocs": {"data": {"tooltip": "Board created"}}}}),
+    );
+    h.run();
+    h.get_by_label("Board created");
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
+
+    // "Delete local changes": confirmed, then asked of the engine
+    let local_only = root.join("local only.txt");
+    std::fs::write(&local_only, "x").unwrap();
+    let local_only = local_only.to_string_lossy().into_owned();
+    h.state_mut().apply_event(
+        ctx,
+        UiEvent::ShellAction {
+            action: "delete-item".into(),
+            path: local_only.clone(),
+            link: None,
+            target: None,
+        },
+    );
+    h.run();
+    h.get_by_label_contains("Do you want to delete the file \"local only.txt\" permanently?");
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(
+        h.state().sent.contains(&Request::DeleteLocal {
+            path: local_only.clone()
+        }),
+        "{:?}",
+        h.state().sent
+    );
+}

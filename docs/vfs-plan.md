@@ -1207,9 +1207,45 @@ extensions of `shell_integration/nautilus` and `shell_integration/dolphin`.
   but for a CMake prologue and a `config.h.in` that give it the names; it
   builds against KDE Frameworks 6 (or 5). The Linux archive carries the
   file manager directory; the AppImage cannot install either.
-- Not ported: lock and unlock, leave this share, file actions, labels,
-  conflict resolution, encryption, the `ASYNC_`/`V2/` and test commands,
-  the macOS FinderSync channel.
+- Since 2026-12-14, the menu entries of v35.0.5 that were missing: lock
+  owner and expiry, `LOCK_FILE`/`UNLOCK_FILE` (the folder's
+  `set_lock_file_state`, then a discovery of the file), `LEAVESHARE` (a
+  `DELETE` of the received share, then a sync; refused in an encrypted
+  folder), `ENCRYPT` (an empty top-level folder, with the E2EE
+  capability), `FILE_ACTIONS` (the `client_integration` capability:
+  the window lists the server's actions for the file's MIME type and runs
+  one as an OCS request, port of `FileActionsWindow.qml` and
+  `fileactionsmodel.cpp`), and for conflicts and files the server will
+  not take `RESOLVE_CONFLICT`, `MOVE_ITEM` and `DELETE_ITEM`. Texts are
+  title case, sentence case on Windows, as v35.0.5's `contextMenu*Text`.
+  Two deliberate differences: `MOVE_ITEM` really moves the file (upstream
+  builds a solver it never runs), and `LEAVESHARE` deletes the server
+  path of the file (upstream uses the DAV path plus the folder-relative
+  path, wrong for a folder synced below the root).
+- Windows: the socket API listens on `\\.\pipe\nc-client-<USERNAME>`
+  and `nc_shellext.dll` carries a port of upstream's `NCContextMenu`
+  (`IShellExtInit` + `IContextMenu`, CLSID
+  `{9365518D-67FF-43BB-A8FF-16CCC1DB6FB2}`, registered for
+  `AllFileSystemObjects` by the installer or `regsvr32`): the Explorer
+  right-click menu gets the client's submenu, Share included. Before it
+  there was no context menu handler at all, which is why Explorer showed
+  no "Share" entry.
+- Not ported: labels, the `ASYNC_`/`V2/` and test commands, the macOS
+  FinderSync channel.
+- Verified on Windows (2026-12-14, Windows 11 VM against the itest
+  server): `nc-client` listens on `\\.\pipe\nc-client-pm` and answers
+  `GET_MENU_ITEMS` in sentence case; Explorer's "Show more options" menu has
+  the `nc-client` submenu (Activity, Open in browser, Lock file, Share
+  options, Copy internal link, File actions disabled), and "Share options"
+  opens the client's share dialog. Two fixes came out of it: the client
+  that only sends a command (`SendRequest`) may be gone before the
+  registered paths are written, and its command is still read; paths
+  sent on Windows use backslashes (`QDir::toNativeSeparators`).
+- Known limit: the installer registers the handler for the user (HKCU).
+  With UAC disabled Explorer runs elevated and ignores per-user COM
+  classes, so the menu needs the keys under HKLM there (upstream's MSI
+  writes HKCR for the machine). Explorer also caches a failed handler
+  under `Shell Extensions\Cached` until that value is removed.
 - Verified: `rust_only_socket_api.rs`: the protocol as the extension
   speaks it (registered path, version, strings, statuses with and without
   the trailing slash, menus of one file and of files of two folders, the

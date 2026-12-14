@@ -30,13 +30,18 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62.2"
 windows-collections = "0.3.2"
+windows-registry.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 interprocess.workspace = true

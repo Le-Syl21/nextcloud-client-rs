@@ -1453,7 +1453,7 @@ impl Folder {
     /// `lockFileError` signals for each request (one connection kept per
     /// folder, so a reply can be taken for another request's); here each
     /// request gets its own result.
-    fn set_lock_file_state(
+    pub(crate) fn set_lock_file_state(
         &self,
         remote_file_path: String,
         etag: &str,

@@ -8,6 +8,7 @@
 //! provider (the server's previews of files that are not on the disk). Both
 //! ask the engine over [`protocol`].
 
+pub mod context_menu;
 pub mod protocol;
 
 #[cfg(windows)]

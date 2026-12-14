@@ -245,6 +245,21 @@ pub enum Request {
         file: String,
         new_name: String,
     },
+    /// `ConflictSolver::deleteLocalVersion` of the file manager's "Delete"
+    /// and "Delete local changes" (`DELETE_ITEM`), once the user confirmed:
+    /// the local file or folder `path`, which must be inside a synced
+    /// folder, is removed and the folder syncs.
+    DeleteLocal {
+        path: String,
+    },
+    /// The file actions window (`FileActionsModel::parseEndpoints`): the
+    /// server's `client_integration` actions for the type of the local file
+    /// `path`. Answered with `actions` (`name`, `url`, `method`, `params` as
+    /// `[name, value]` pairs, `icon`), `account`, and `response` (`label`,
+    /// `url`) when there are none or the file cannot have any.
+    FileActions {
+        path: String,
+    },
     /// `CaseClashFilenameDialog` opening (`checkIfAllowedToRename` of its
     /// `CaseClashConflictSolver`): `file` (relative to the folder) is the
     /// name the server has and the local file system cannot hold next to

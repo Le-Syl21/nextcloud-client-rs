@@ -276,6 +276,8 @@ pub fn handle(
             file,
             new_name,
         } => rename_invalid(fm, &folder, &file, &new_name, reply),
+        Request::DeleteLocal { path } => answer(reply, delete_local(fm, &path, tx)),
+        Request::FileActions { path } => answer(reply, file_actions(fm, &path)),
         Request::CaseClashCheck { folder, file } => case_clash_check(fm, &folder, &file, reply),
         Request::SolveCaseClash {
             folder,
@@ -1029,6 +1031,124 @@ fn check_rename(fm: &FolderMan, folder: &str, file: &str, reply: Reply) {
         };
         answer(reply, response);
     });
+}
+
+/// `ConflictSolver::deleteLocalVersion` (after `confirmDeletion`).
+fn delete_local(fm: &FolderMan, path: &str, tx: &UnboundedSender<Event>) -> Response {
+    let local = path.replace('\\', "/");
+    let Some(data) = fm.file_data(&local) else {
+        return error(format!("{path} is not inside a synced folder"));
+    };
+    if data.relative_path.is_empty() {
+        return error("the synced folder itself cannot be deleted");
+    }
+    if !nc_sync::filesystem::file_exists(&local) {
+        return error(format!("{path} does not exist"));
+    }
+    let removed = if Path::new(&local).is_dir() {
+        std::fs::remove_dir_all(&local).map_err(|e| e.to_string())
+    } else {
+        nc_sync::filesystem::remove(&local).map_err(|e| e.to_string())
+    };
+    match removed {
+        Ok(()) => {
+            schedule_sync(tx, data.alias);
+            json!({"ok": true})
+        }
+        Err(e) => error(e),
+    }
+}
+
+/// `FileActionsModel::setupFileProperties` and `parseEndpoints`.
+fn file_actions(fm: &FolderMan, path: &str) -> Response {
+    let local_path = path.replace('\\', "/");
+    let Some(data) = fm.file_data(&local_path) else {
+        return error(format!("{path} is not inside a synced folder"));
+    };
+    let Some(folder) = fm.folder(&data.alias) else {
+        return error(format!("no folder {}", data.alias));
+    };
+    let account = folder.account();
+    let account_url = account.url().to_credential_free_string();
+    let response = |label: String| {
+        json!({"ok": true, "account": folder.account_id(), "actions": [],
+               "response": {"label": label, "url": account_url}})
+    };
+    let file_path = data.relative_path.clone();
+    let record = folder
+        .journal()
+        .get_file_record(file_path.as_bytes())
+        .ok()
+        .flatten();
+    let file_id = record
+        .as_ref()
+        .map(|r| String::from_utf8_lossy(&r.file_id).into_owned())
+        .unwrap_or_default();
+    let connected = fm
+        .account_state(folder.account_id())
+        .is_some_and(|a| a.is_connected());
+    if !connected {
+        return response(format!("Your account is offline {account_url}."));
+    }
+    if file_id.is_empty() {
+        return response(format!("The file ID is empty for {local_path}."));
+    }
+    // `QMimeDatabase::mimeTypeForFile`, by extension: the type and the
+    // ancestors the capabilities' filters look at
+    let name = mime_guess::from_path(&local_path)
+        .first_raw()
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let mut ancestors = Vec::new();
+    if name.starts_with("text/") && name != "text/plain" {
+        ancestors.push("text/plain".to_owned());
+    }
+    if name != "application/octet-stream" {
+        ancestors.push("application/octet-stream".to_owned());
+    }
+    let mime_type = nc_dav::capabilities::MimeType {
+        name: name.clone(),
+        ancestors,
+    };
+    let context_menu_list = account.capabilities().file_actions_by_mime_type(&mime_type);
+    if context_menu_list.is_empty() {
+        return response(format!(
+            "No file actions were returned by the server for {name} files."
+        ));
+    }
+    let actions: Vec<Value> = context_menu_list
+        .iter()
+        .map(|menu| {
+            let text = |k: &str| menu.get(k).and_then(Value::as_str).unwrap_or_default();
+            let mut params = Vec::new();
+            if let Some(Value::Object(m)) = menu.get("params") {
+                let mut names: Vec<&String> = m.keys().collect();
+                names.sort();
+                for param in names {
+                    let value = match param.as_str() {
+                        "fileId" => file_id.as_str(),
+                        "filePath" => file_path.as_str(),
+                        _ => "",
+                    };
+                    if !value.is_empty() {
+                        params.push(json!([param, value]));
+                    }
+                }
+            }
+            let icon = text("icon");
+            json!({
+                "name": text("name"),
+                // parseUrl
+                "url": text("url").replace("{fileId}", &file_id),
+                "method": text("method"),
+                "params": params,
+                // parseIcon: the server's icon, or none (the window's default)
+                "icon": if icon.is_empty() { String::new() } else { format!("{account_url}{icon}") },
+            })
+        })
+        .collect();
+    json!({"ok": true, "account": folder.account_id(), "actions": actions,
+           "remote_folder": format!("{account_url}{}", folder.remote_path())})
 }
 
 /// What `CaseClashFilenameDialog` hands to its `CaseClashConflictSolver`:

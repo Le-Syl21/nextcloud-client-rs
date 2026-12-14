@@ -21,6 +21,10 @@ RequestExecutionLevel user
 !endif
 
 !define APP "nc-client"
+; nc_shellext::context_menu::{CONTEXT_MENU_CLSID, CONTEXT_MENU_REGKEY_NAME}
+!define CONTEXT_MENU_CLSID "{9365518D-67FF-43BB-A8FF-16CCC1DB6FB2}"
+!define CONTEXT_MENU_CLSID_KEY "Software\Classes\CLSID\${CONTEXT_MENU_CLSID}"
+!define CONTEXT_MENU_HANDLER_KEY "Software\Classes\AllFileSystemObjects\shellex\ContextMenuHandlers\nc-clientContextMenuHandler"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 ; autostart.rs APP_ID: the toast registration (notify.rs).
@@ -117,6 +121,13 @@ Section "nc-client"
   WriteRegStr HKCU "Software\Classes\nc" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\nc\DefaultIcon" "" "$INSTDIR\nc-client.exe"
   WriteRegStr HKCU "Software\Classes\nc\shell\open\command" "" '"$INSTDIR\nc-client.exe" "%1"'
+  ; The Explorer context menu handler (nc_shellext::context_menu, upstream's
+  ; NCContextMenu that its MSI registers): the same keys as the DLL's
+  ; DllRegisterServer, for this user.
+  WriteRegStr HKCU "${CONTEXT_MENU_CLSID_KEY}" "" "nc-client context menu handler"
+  WriteRegStr HKCU "${CONTEXT_MENU_CLSID_KEY}\InprocServer32" "" "$INSTDIR\nc_shellext.dll"
+  WriteRegStr HKCU "${CONTEXT_MENU_CLSID_KEY}\InprocServer32" "ThreadingModel" "Apartment"
+  WriteRegStr HKCU "${CONTEXT_MENU_HANDLER_KEY}" "" "${CONTEXT_MENU_CLSID}"
   SectionGetSize 0 $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
@@ -151,6 +162,8 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\CLSID\{A49F0300-F7B6-4334-B2A0-8E0D9B8E4775}"
   DeleteRegKey HKCU "Software\Classes\CLSID\{38032A4A-6E18-4D97-8FDF-93306A0A14FA}"
   DeleteRegKey HKCU "Software\Classes\AppID\{A795B619-0391-4856-9DC4-71033EF7B68C}"
+  DeleteRegKey HKCU "${CONTEXT_MENU_CLSID_KEY}"
+  DeleteRegKey HKCU "${CONTEXT_MENU_HANDLER_KEY}"
   ; Only our own handler: another client may have registered nc:// since.
   ReadRegStr $0 HKCU "Software\Classes\nc\shell\open\command" ""
   StrCmp $0 '"$INSTDIR\nc-client.exe" "%1"' 0 +2

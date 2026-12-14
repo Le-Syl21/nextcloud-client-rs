@@ -60,6 +60,8 @@ struct Server {
     window: tokio::sync::broadcast::Receiver<UiEvent>,
     path: std::path::PathBuf,
     _dir: tempfile::TempDir,
+    /// The folder's journal.
+    journal: std::sync::Arc<nc_journal::journal::SyncJournalDb>,
 }
 
 /// The engine of folder "0" on `fake_folder` (its records copied into a
@@ -116,6 +118,7 @@ fn server(fake_folder: &FakeFolder, local: &str) -> Server {
         window,
         path,
         _dir: dir,
+        journal,
     }
 }
 
@@ -135,6 +138,7 @@ fn rust_only_socket_api_for_the_file_manager_extensions() {
             mut window,
             path,
             _dir,
+            ..
         } = server(&fake_folder, &local);
         let (read, write) = tokio::net::UnixStream::connect(&path)
             .await
@@ -199,7 +203,9 @@ fn rust_only_socket_api_for_the_file_manager_extensions() {
         c.send(&format!("COPY_PRIVATE_LINK:{local}A/a1")).await;
         let action = loop {
             match window.recv().await.unwrap() {
-                UiEvent::ShellAction { action, path, link } => break (action, path, link),
+                UiEvent::ShellAction {
+                    action, path, link, ..
+                } => break (action, path, link),
                 _ => continue,
             }
         };
@@ -256,7 +262,7 @@ fn rust_only_socket_api_for_the_file_manager_extensions() {
         );
 
         // an unknown command
-        c.send("LOCK_FILE:x").await;
+        c.send("NO_SUCH_COMMAND:x").await;
         assert!(c.next().await.starts_with("ERROR:"));
         // a removed folder is unregistered
         ui.send(UiEvent::FolderRemoved { folder: "0".into() })
@@ -330,7 +336,8 @@ fn rust_only_nautilus_extension_against_the_socket_api() {
                 ["ACTIVITY", "Activity", true],
                 ["OPEN_PRIVATE_LINK", "Open in Browser", true],
                 ["SHARE", "Share Options", true],
-                ["COPY_PRIVATE_LINK", "Copy Internal Link", true]
+                ["COPY_PRIVATE_LINK", "Copy Internal Link", true],
+                ["FILE_ACTIONS", "File Actions", false]
             ])
         );
         let action = loop {
@@ -339,5 +346,197 @@ fn rust_only_nautilus_extension_against_the_socket_api() {
             }
         };
         assert_eq!(action, ("share".to_owned(), format!("{local}A/a1")));
+    });
+}
+
+/// The next window action of the socket API.
+async fn next_action(
+    window: &mut tokio::sync::broadcast::Receiver<UiEvent>,
+) -> (String, String, Option<String>) {
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(10), window.recv())
+            .await
+            .expect("an action within 10 s")
+            .unwrap();
+        if let UiEvent::ShellAction {
+            action,
+            path,
+            target,
+            ..
+        } = e
+        {
+            return (action, path, target);
+        }
+    }
+}
+
+/// The menu entries v35.0.5 adds for locks, shares the user received, file
+/// actions, conflicts, files in read-only folders and encryption, and their
+/// commands: `LOCK_FILE` and `UNLOCK_FILE` on the server, `LEAVESHARE` (a
+/// `DELETE`), the others to the window.
+#[test]
+fn rust_only_socket_api_lock_share_conflict_and_encrypt_entries() {
+    use nc_journal::remote_permissions::RemotePermissions;
+    let mut fake_folder = FakeFolder::new(FileInfo::A12_B12_C12_S12());
+    fake_folder.set_capabilities(serde_json::json!({
+        "files": {"locking": "1.0"},
+        "end-to-end-encryption": {"enabled": true, "api-version": "2.0"},
+        "client_integration": {"deck": {"version": 0.1, "context-menu": [
+            {"name": "Convert", "url": "/ocs/v2.php/apps/deck/{fileId}", "method": "POST",
+             "params": {"fileId": "{fileId}"}}
+        ]}},
+    }));
+    let conflict = "A/a1 (conflicted copy 2026-12-14 101500)";
+    fake_folder.local_modifier().insert(conflict, 8, b'L');
+    fake_folder.local_modifier().mkdir("E");
+    fake_folder.local_modifier().mkdir("R");
+    fake_folder.local_modifier().insert("R/new", 8, b'N');
+    let local = fake_folder.local_path();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    tokio::task::LocalSet::new().block_on(&rt, async move {
+        let Server {
+            mut window,
+            path,
+            _dir,
+            journal,
+            ..
+        } = server(&fake_folder, &local);
+        // the journal of the socket API's folder: a file somebody else
+        // locked, a share the user received, an empty top-level folder on
+        // the server and a read-only folder
+        let mut a1 = journal.get_file_record(b"A/a1").unwrap().unwrap();
+        a1.lockstate.locked = true;
+        a1.lockstate.lock_owner_display_name = "Alice\nSmith".into();
+        a1.lockstate.lock_owner_id = "alice".into();
+        a1.lockstate.lock_time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        a1.lockstate.lock_timeout = 1800 + 30;
+        journal.set_file_record(&a1).unwrap();
+        let mut a2 = journal.get_file_record(b"A/a2").unwrap().unwrap();
+        a2.is_shared = true;
+        a2.shared_by_me = false;
+        journal.set_file_record(&a2).unwrap();
+        let mut e = journal.get_file_record(b"A").unwrap().unwrap();
+        e.path = b"E".to_vec();
+        e.file_id = b"0000999ocabc".to_vec();
+        journal.set_file_record(&e).unwrap();
+        let mut r = e.clone();
+        r.path = b"R".to_vec();
+        r.remote_perm = RemotePermissions::from_server_string("");
+        journal.set_file_record(&r).unwrap();
+
+        let (read, write) = tokio::net::UnixStream::connect(&path)
+            .await
+            .unwrap()
+            .into_split();
+        let mut c = Client {
+            lines: BufReader::new(read).lines(),
+            write,
+        };
+        c.next().await; // REGISTER_PATH
+        let menu = async |c: &mut Client, file: &str| {
+            c.send(&format!("GET_MENU_ITEMS:{local}{file}")).await;
+            c.until("GET_MENU_ITEMS:END").await
+        };
+
+        // locked by somebody else: who and until when, no unlock
+        let m = menu(&mut c, "A/a1").await;
+        assert_eq!(m[1], "MENU_ITEM:LOCKED_FILE_OWNER:d:Locked by Alice Smith");
+        assert_eq!(m[2], "MENU_ITEM:LOCKED_FILE_DATE:d:Expires in 30 minutes");
+        assert!(!m.iter().any(|l| l.contains("LOCK_FILE")), "{m:?}");
+        assert!(m.contains(&"MENU_ITEM:FILE_ACTIONS::File Actions".to_owned()));
+        assert!(!m.iter().any(|l| l.contains("LEAVESHARE")), "{m:?}");
+        // a share received, unlocked
+        let m = menu(&mut c, "A/a2").await;
+        assert!(
+            m.contains(&"MENU_ITEM:LOCK_FILE::Lock File".to_owned()),
+            "{m:?}"
+        );
+        assert!(m.contains(&"MENU_ITEM:LEAVESHARE::Leave This Share".to_owned()));
+        // a conflict copy that is only local
+        let m = menu(&mut c, conflict).await;
+        assert!(
+            m.contains(&"MENU_ITEM:RESOLVE_CONFLICT::Resolve Conflict …".to_owned()),
+            "{m:?}"
+        );
+        // the empty top-level folder can be encrypted
+        let m = menu(&mut c, "E").await;
+        assert!(
+            m.contains(&"MENU_ITEM:ENCRYPT::Encrypt".to_owned()),
+            "{m:?}"
+        );
+        assert!(!m.iter().any(|l| l.contains("ACTIVITY")), "{m:?}");
+        // a new file in a read-only folder
+        let m = menu(&mut c, "R/new").await;
+        assert!(
+            m.contains(&"MENU_ITEM:MOVE_ITEM::Move and Upload …".to_owned()),
+            "{m:?}"
+        );
+        assert!(
+            m.contains(&"MENU_ITEM:DELETE_ITEM::Delete".to_owned()),
+            "{m:?}"
+        );
+
+        // the window's commands
+        c.send(&format!("RESOLVE_CONFLICT:{local}{conflict}")).await;
+        assert_eq!(
+            next_action(&mut window).await,
+            (
+                "resolve-conflict".to_owned(),
+                format!("{local}{conflict}"),
+                Some(format!("{local}A/a1"))
+            )
+        );
+        c.send(&format!("MOVE_ITEM:{local}R/new")).await;
+        assert_eq!(
+            next_action(&mut window).await,
+            (
+                "move-item".to_owned(),
+                format!("{local}R/new"),
+                // the parent does not accept new files: the root
+                Some(format!("{local}new"))
+            )
+        );
+        c.send(&format!("ENCRYPT:{local}E")).await;
+        assert_eq!(next_action(&mut window).await.0, "encrypt");
+        c.send(&format!("FILE_ACTIONS:{local}A/a1")).await;
+        assert_eq!(next_action(&mut window).await.0, "file-actions");
+
+        // lock on the server: the journal follows, the menu offers the
+        // unlock to its owner
+        c.send(&format!("LOCK_FILE:{local}A/a2")).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !journal
+            .get_file_record(b"A/a2")
+            .unwrap()
+            .unwrap()
+            .lockstate
+            .locked
+        {
+            assert!(std::time::Instant::now() < deadline, "the lock is recorded");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let m = menu(&mut c, "A/a2").await;
+        assert!(
+            m.contains(&"MENU_ITEM:LOCKED_FILE_OWNER:d:Locked by John Doe".to_owned()),
+            "{m:?}"
+        );
+        assert!(
+            m.contains(&"MENU_ITEM:UNLOCK_FILE::Unlock File".to_owned()),
+            "{m:?}"
+        );
+
+        // leave the share: the server's copy goes
+        c.send(&format!("LEAVESHARE:{local}A/a2")).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while fake_folder.current_remote_state().find("A/a2").is_some() {
+            assert!(std::time::Instant::now() < deadline, "the share is left");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     });
 }

@@ -15,6 +15,7 @@ pub mod calls;
 pub mod cloud_providers;
 pub mod conflict;
 pub mod engine;
+pub mod file_actions;
 pub mod folder_wizard;
 pub mod i18n;
 pub mod icons;

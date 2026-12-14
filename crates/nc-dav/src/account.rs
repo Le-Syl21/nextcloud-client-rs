@@ -650,6 +650,13 @@ impl Account {
         self.state().server_version = version.to_owned();
     }
 
+    /// `secureFileDropSupported()`: a server of version 26 or newer (an
+    /// unknown version is assumed fine).
+    pub fn secure_file_drop_supported(&self) -> bool {
+        let version = self.server_version_int();
+        version == 0 || version >= make_server_version(26, 0, 0)
+    }
+
     /// `serverVersionInt()`.
     pub fn server_version_int(&self) -> i32 {
         let v = self.server_version();

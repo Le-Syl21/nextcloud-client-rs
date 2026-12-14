@@ -438,6 +438,10 @@ pub enum UiEvent {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
+        /// `MOVE_ITEM`: the default target the save dialog proposes;
+        /// `RESOLVE_CONFLICT`: the conflict's base file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
     },
 }
 
