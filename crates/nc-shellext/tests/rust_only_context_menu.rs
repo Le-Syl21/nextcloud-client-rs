@@ -38,7 +38,8 @@ fn dll() -> std::path::PathBuf {
         return p.into();
     }
     let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
+    let found = exe
+        .ancestors()
         .skip(1)
         .flat_map(|d| {
             [
@@ -46,8 +47,26 @@ fn dll() -> std::path::PathBuf {
                 d.join("deps").join(nc_shellext::DLL_NAME),
             ]
         })
-        .find(|p| p.is_file())
-        .expect("nc_shellext.dll built next to the test (cargo build -p nc-shellext)")
+        .find(|p| p.is_file());
+    if let Some(found) = found {
+        return found;
+    }
+    // Not built (only the rlib was needed): build it into a target
+    // directory of its own, as rust_only_com.rs does, so the nested Cargo
+    // does not wait on the lock the running `cargo test` holds.
+    let target =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/nc-shellext-dll");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-p", "nc-shellext", "--lib"])
+        .env("CARGO_TARGET_DIR", &target)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()
+        .expect("cargo build -p nc-shellext");
+    assert!(status.success(), "cargo build -p nc-shellext failed");
+    let built = target.join("debug").join(nc_shellext::DLL_NAME);
+    assert!(built.is_file(), "{} not built", built.display());
+    built
 }
 
 /// The fake client: the socket API lines of `NCClientInterface`.
