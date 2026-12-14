@@ -25,6 +25,7 @@ pub mod folder_watcher;
 pub mod guard;
 pub mod gui_settings;
 pub mod instance;
+pub mod lock_watcher;
 pub mod manage;
 pub mod network_limits;
 pub mod operations;

@@ -48,7 +48,7 @@ the end-to-end encryption test files (out of scope).
 | test/testlocaldiscovery.cpp | 24 | 23 | 0 | 1 |
 | test/testpermissions.cpp | 18 | 17 | 0 | 1 |
 | test/testdatabaseerror.cpp | 2 | 1 | 0 | 1 |
-| test/testlockedfiles.cpp | 8 | 1 | 0 | 7 |
+| test/testlockedfiles.cpp | 8 | 7 | 0 | 1 |
 | test/testlongpath.cpp | 3 | 1 | 0 | 2 |
 | test/testchunkingng.cpp | 18 | 17 | 0 | 1 |
 | test/testuploadreset.cpp | 2 | 1 | 0 | 1 |
@@ -71,7 +71,7 @@ the end-to-end encryption test files (out of scope).
 | test/testcookies.cpp | 1 | 0 | 0 | 1 |
 | test/testconnectionvalidator.cpp | 2 | 0 | 0 | 2 |
 | test/testfolder.cpp | 2 | 0 | 0 | 2 |
-| **Total** | **505** | **416** | **0** | **89** |
+| **Total** | **505** | **422** | **0** | **83** |
 
 Phase 1 gate: every FakeFolder test file in the Phase 1 list
 (testsyncengine, testsyncmove, testsyncconflict, testchunkingng,
@@ -640,13 +640,13 @@ functions (testResetServer depends on it); each Rust test sets
 | Upstream | Rust | Status |
 |---|---|---|
 | initTestCase | — | n/a (test setup) |
-| testBasicLockFileWatcher | — | n/a (GUI `LockWatcher`; the rest is Windows-only) |
+| testBasicLockFileWatcher | nc-daemon `lock_watcher::tests::test_basic_lock_file_watcher` | adapted (the 50 ms timer and event loop are direct `check_files` calls; the Windows branch runs in the Windows VM) |
 | testLocalDirectoryDiscoveryReturnsAllEntries | test_local_directory_discovery_returns_all_entries | adapted (calls `discovery_single_local_directory_job` directly instead of a QThreadPool job + QSignalSpy) |
-| testLockDetectionUsesRealFileSystemCheck | — | n/a (Windows-only) |
-| testDirectoryLockChecks | — | n/a (Windows-only) |
-| testLockedFilePropagation | — | n/a (Windows-only) |
-| testPartialRecursiveRemoteRemovalNormalisesJournalPaths | — | n/a (Windows-only) |
-| testPartialRecursiveRemoteRemovalDoesNotDeleteRemoteFileOnNextSync | — | n/a (Windows-only) |
+| testLockDetectionUsesRealFileSystemCheck | test_lock_detection_uses_real_file_system_check | ported (Windows only, as upstream) |
+| testDirectoryLockChecks | test_directory_lock_checks | adapted (Windows only; the count of `nextcloud.sync.filesystem` warnings, taken by a Qt message handler upstream, is not asserted) |
+| testLockedFilePropagation | test_locked_file_propagation | ported (Windows only) |
+| testPartialRecursiveRemoteRemovalNormalisesJournalPaths | test_partial_recursive_remote_removal_normalises_journal_paths | adapted (Windows only; `execUntilBeforePropagation` is the `about_to_propagate` callback) |
+| testPartialRecursiveRemoteRemovalDoesNotDeleteRemoteFileOnNextSync | test_partial_recursive_remote_removal_does_not_delete_remote_file_on_next_sync | adapted (idem) |
 
 ## test/testlongpath.cpp → `crates/nc-testutils/tests/testlongpath.rs`
 

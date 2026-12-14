@@ -233,10 +233,11 @@ pub enum LockMode {
     SharedRead,
 }
 
-/// `FileSystem::isFileLocked(fileName)` (exclusive mode): only Windows has
-/// mandatory locks.
+/// `FileSystem::isFileLocked(fileName, LockMode::SharedRead)`, the mode of
+/// every upstream caller (discovery, downloads, uploads, the lock watcher):
+/// only Windows has mandatory locks.
 pub fn is_file_locked(path: &str) -> bool {
-    is_file_locked_mode(path, LockMode::Exclusive)
+    is_file_locked_mode(path, LockMode::SharedRead)
 }
 
 /// `FileSystem::FolderPermissions`.

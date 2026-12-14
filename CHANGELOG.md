@@ -25,6 +25,10 @@ official Nextcloud desktop client v34.0.5.
 - Windows: a PDF that PowerPDF keeps open for signing is not uploaded yet; the sync says
   which program holds it and retries a minute later (the official client's Restart
   Manager check).
+- Windows: a file the sync skipped because another program had it locked is checked every
+  20 seconds and synced once released, as the official client's lock watcher does; the
+  lock probe now uses the official client's mode (others may still read), so files open
+  in a program that shares them are no longer taken for locked.
 - File manager menu: the entries of the official client 35 that were missing: who locked
   a file and until when, Lock file / Unlock file, Leave this share, File actions (with the
   official client's file actions window), Encrypt for an empty top-level folder, and for

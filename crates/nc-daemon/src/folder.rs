@@ -736,6 +736,10 @@ impl Folder {
             p(FolderEvent::LockFileDetected(lock_file.to_owned()))
         }));
         let p = post(&self.tx);
+        cbs.seen_locked_file = Some(Box::new(move |file| {
+            p(FolderEvent::SeenLockedFile(file.to_owned()))
+        }));
+        let p = post(&self.tx);
         cbs.root_file_id_received =
             Some(Box::new(move |file_id| p(FolderEvent::RootFileId(file_id))));
         // slotNewBigFolderDiscovered and slotExistingFolderNowBig change the

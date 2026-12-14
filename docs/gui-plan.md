@@ -1256,7 +1256,7 @@ the `macos-15` CI job (D4).
 
 **Left:**
 
-- item 5: the `LockWatcher` (re-sync once a locked file is released);
+- item 5: the `LockWatcher` (re-sync once a locked file is released): done 2026-12-14 (`nc_daemon::lock_watcher`; `is_file_locked` probes in `SharedRead` mode like every upstream caller);
 - item 10: the Windows branches of the four `testCreateFileWithTrailingSpaces_*`
   tests and `maybe_rename_for_windows_compatibility` (those tests are
   `cfg(not(windows))` for now);

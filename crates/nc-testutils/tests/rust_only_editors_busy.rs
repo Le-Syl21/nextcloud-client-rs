@@ -56,7 +56,8 @@ fn pdf_open_in_power_pdf_is_not_uploaded() {
         helper_dir.path(),
     );
 
-    assert!(fake_folder.sync_once());
+    // the soft error fails the run where the editor is seen
+    assert_eq!(fake_folder.sync_once(), !cfg!(windows));
     let pdf = complete_spy.find_item("signed.pdf");
     assert_eq!(complete_spy.find_item("other.txt").status, Status::Success);
     if cfg!(windows) {

@@ -155,6 +155,9 @@ pub struct FolderMan {
     /// `_updateCloudStorageRegistryTimer`: groups the navigation pane
     /// updates of several changes in a row.
     navigation_pane_timer: Timer,
+    /// `_lockWatcher` and its timer.
+    lock_watcher: crate::lock_watcher::LockWatcher,
+    lock_watcher_timer: Timer,
 }
 
 impl FolderMan {
@@ -195,12 +198,43 @@ impl FolderMan {
             ui: tokio::sync::broadcast::channel(UI_EVENT_CAPACITY).0,
             edit_locally: Default::default(),
             navigation_pane_timer: Timer::new(Duration::from_millis(500), true),
+            lock_watcher: Default::default(),
+            lock_watcher_timer: Timer::new(crate::lock_watcher::CHECK_FREQUENCY, false),
         };
         fm.etag_poll_timer
             .start(tx, |g| Event::FolderMan(FolderManEvent::EtagPollTimer(g)));
         fm.time_scheduler
             .start(tx, |g| Event::FolderMan(FolderManEvent::TimeScheduler(g)));
+        fm.lock_watcher_timer.start(tx, |g| {
+            Event::FolderMan(FolderManEvent::LockWatcherTimer(g))
+        });
         fm
+    }
+
+    /// `slotSyncOnceFileUnlocks(path)`.
+    pub fn slot_sync_once_file_unlocks(&mut self, path: &str) {
+        self.lock_watcher.add_file(path);
+    }
+
+    /// Whether the `LockWatcher` watches `path`.
+    pub fn lock_watcher_contains(&self, path: &str) -> bool {
+        self.lock_watcher.contains(path)
+    }
+
+    /// `LockWatcher::checkFiles`, then `slotWatchedFileUnlocked` for each
+    /// released file: its folder treats it like a change the file watcher
+    /// reported (`ChangeReason::UnLock`).
+    pub fn check_locked_files(&mut self) {
+        for path in self.lock_watcher.check_files() {
+            let Some(id) = self.folder_for_path(&path).map(Folder::id) else {
+                continue;
+            };
+            let actions = match self.folder_by_id_mut(id) {
+                Some(f) => f.slot_watched_path_changed(&path, true),
+                None => continue,
+            };
+            self.run_actions(id, actions);
+        }
     }
 
     /// The edit-locally jobs ([`crate::edit_locally`]).
@@ -1882,6 +1916,11 @@ impl FolderMan {
                     self.update_cloud_storage_registry();
                 }
             }
+            FolderManEvent::LockWatcherTimer(g) => {
+                if self.lock_watcher_timer.fired(g) {
+                    self.check_locked_files();
+                }
+            }
         }
     }
 
@@ -1976,6 +2015,10 @@ impl FolderMan {
                 }
                 return;
             }
+            FolderEvent::SeenLockedFile(file) => {
+                self.slot_sync_once_file_unlocks(&file);
+                return;
+            }
             FolderEvent::ItemDiscovered(item) => {
                 crate::edit_locally::item_discovered(self, id, &item);
                 return;
@@ -1997,6 +2040,7 @@ impl FolderMan {
             | FolderEvent::ScheduledSyncTimer(_)
             | FolderEvent::LockFileStateFinished(_)
             | FolderEvent::LockFileDetected(_)
+            | FolderEvent::SeenLockedFile(_)
             | FolderEvent::ItemDiscovered(_) => Vec::new(),
             FolderEvent::ScheduleSelfTimer(g) => {
                 if f.schedule_self_timer_fired(g) {

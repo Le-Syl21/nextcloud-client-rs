@@ -78,6 +78,8 @@ pub enum FolderManEvent {
     DelayedStartSoon,
     /// `NavigationPaneHelper::_updateCloudStorageRegistryTimer` timeout.
     NavigationPaneTimer(u64),
+    /// The `LockWatcher`'s timer.
+    LockWatcherTimer(u64),
 }
 
 /// `Folder` timers, engine signals and job results.
@@ -97,6 +99,9 @@ pub enum FolderEvent {
     LockFileStateFinished(LockFileStateFinished),
     /// `SyncEngine::lockFileDetected(lockFile)`.
     LockFileDetected(String),
+    /// `SyncEngine::seenLockedFile(fileName)`, connected to
+    /// `FolderMan::slotSyncOnceFileUnlocks`.
+    SeenLockedFile(String),
     /// `SyncEngine::started()`.
     EngineStarted,
     /// `SyncEngine::itemDiscovered(item)`, for the files of
