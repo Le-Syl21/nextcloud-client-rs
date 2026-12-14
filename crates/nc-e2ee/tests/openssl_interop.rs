@@ -45,6 +45,7 @@ fn openssl_verifies_our_cms_and_we_verify_openssl_cms() {
     let cert_p = write(dir.path(), "cert.pem", CERT);
     let key_p = write(dir.path(), "key.pem", KEY);
     // CMS_verify(..., CMS_DETACHED | CMS_NO_SIGNER_CERT_VERIFY)
+    let verified_p = dir.path().join("verified").to_string_lossy().into_owned();
     let out = openssl(&[
         "cms",
         "-verify",
@@ -57,7 +58,7 @@ fn openssl_verifies_our_cms_and_we_verify_openssl_cms() {
         &data_p,
         "-noverify",
         "-out",
-        "/dev/null",
+        &verified_p,
     ])
     .unwrap();
     assert!(
