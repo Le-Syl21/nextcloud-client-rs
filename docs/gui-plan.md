@@ -885,7 +885,7 @@ form only at the Win32 boundary, with a port of `FileSystem::longWinPath()`
 | `nc-sync/src/engine.rs:640-654` Windows name compatibility only from capabilities | always on Windows (`UP/src/libsync/syncengine.cpp:685-688`) | add `cfg!(windows)` |
 | `nc-sync/src/discovery.rs:1478-1500,1559,3661-3670` trailing spaces, `maybe_rename_for_windows_compatibility` | Windows condition differs (`UP/src/libsync/discovery.cpp:283-288`) | add the Windows branch |
 | `nc-journal/src/exclude/mod.rs:175-186,275-295,577` reserved words, invalid characters, `wildcards_match_slash` | `UP/src/csync/csync_exclude.cpp:162` | already under `cfg(windows)` |
-| `discovery.rs:3029` `queryEditorsKeepingFileBusy` not ported | Restart Manager `RmGetList` (`UP/src/common/utility_win.cpp:37-100`); empty elsewhere | `windows` `Win32_System_RestartManager` in `nc-platform` |
+| `discovery.rs` `queryEditorsKeepingFileBusy` | Restart Manager `RmGetList` (`UP/src/common/utility_win.cpp:37-100`); empty elsewhere | done (2026-12-14): `nc_platform::process::query_process_infos_keeping_file_open` (`windows-sys` `Win32_System_RestartManager`); `rust_only_editors_busy.rs` |
 
 #### Paths and separators
 
@@ -1260,7 +1260,7 @@ the `macos-15` CI job (D4).
 - item 10: the Windows branches of the four `testCreateFileWithTrailingSpaces_*`
   tests and `maybe_rename_for_windows_compatibility` (those tests are
   `cfg(not(windows))` for now);
-- item 13: Restart Manager editors;
+- item 13: Restart Manager editors (done 2026-12-14);
 - item 16: whether QSettings writes CRLF on Windows is still unchecked
   (`ini-preserve` keeps whatever the file has);
 - the named pipe has the default DACL, no `FILE_FLAG_FIRST_PIPE_INSTANCE`;

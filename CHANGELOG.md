@@ -18,6 +18,9 @@ official Nextcloud desktop client v34.0.5.
   It is now stored as raw bytes, like the official client.
 - A Windows virtual files folder opened before its first sync no longer shows the
   files of an encrypted folder under their scrambled server names.
+- Windows: a PDF that PowerPDF keeps open for signing is not uploaded yet; the sync says
+  which program holds it and retries a minute later (the official client's Restart
+  Manager check).
 
 ## 0.1.0-beta.8 (2026-12-14)
 

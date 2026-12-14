@@ -41,6 +41,34 @@ pub fn process_is_alive(pid: u32) -> bool {
     }
 }
 
+/// `Utility::ProcessInfosForOpenFile`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfosForOpenFile {
+    pub process_id: u32,
+    pub process_name: String,
+}
+
+/// `Utility::queryProcessInfosKeepingFileOpen`: the processes that keep
+/// `file_path` open. Only Windows can tell (the Restart Manager); upstream's
+/// Unix and macOS versions answer an empty list, and so do these.
+pub fn query_process_infos_keeping_file_open(file_path: &str) -> Vec<ProcessInfosForOpenFile> {
+    #[cfg(windows)]
+    {
+        crate::windows::query_process_infos_keeping_file_open(file_path)
+            .into_iter()
+            .map(|(process_id, process_name)| ProcessInfosForOpenFile {
+                process_id,
+                process_name,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file_path;
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +92,27 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         assert!(!process_is_alive(pid));
+    }
+
+    /// Upstream has no test for it; the Restart Manager lists this very
+    /// process once it holds the file open. Elsewhere the list is empty.
+    #[test]
+    fn processes_keeping_a_file_open() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("open.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let held = std::fs::File::open(&path).unwrap();
+        let found = query_process_infos_keeping_file_open(&path);
+        if cfg!(windows) {
+            let me = found
+                .iter()
+                .find(|p| p.process_id == std::process::id())
+                .unwrap_or_else(|| panic!("{found:?}"));
+            assert!(me.process_name.to_lowercase().ends_with(".exe"), "{me:?}");
+        } else {
+            assert!(found.is_empty());
+        }
+        drop(held);
     }
 }

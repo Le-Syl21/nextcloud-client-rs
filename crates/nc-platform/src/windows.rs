@@ -79,6 +79,128 @@ pub fn process_is_alive(pid: u32) -> bool {
     ok != 0 && code == STILL_ACTIVE
 }
 
+/// `Utility::queryProcessInfosKeepingFileOpen` (`utility_win.cpp`): the
+/// processes the Restart Manager says keep `path` open, as (pid, image file
+/// name). Processes whose start time does not match (a recycled pid) or
+/// whose image name cannot be read are skipped; any failure gives an empty
+/// list.
+pub fn query_process_infos_keeping_file_open(path: &str) -> Vec<(u32, String)> {
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, MAX_PATH};
+    use windows_sys::Win32::Storage::FileSystem::CompareFileTime;
+    use windows_sys::Win32::System::RestartManager::{
+        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
+        RmStartSession,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
+    };
+
+    let mut results = Vec::new();
+    let mut session = 0u32;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    // SAFETY: `session` and `key` (CCH_RM_SESSION_KEY + 1 wide chars, as the
+    // API requires) outlive the call.
+    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != ERROR_SUCCESS {
+        return results;
+    }
+    let file = wide(path);
+    let files = [file.as_ptr()];
+    // SAFETY: `files` holds one NUL-terminated UTF-16 string that outlives
+    // the call; no applications or services are passed.
+    let status = unsafe {
+        RmRegisterResources(
+            session,
+            1,
+            files.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        // SAFETY: `session` was started above.
+        unsafe { RmEndSession(session) };
+        return results;
+    }
+    let mut reboot_reasons = 0u32;
+    let mut needed = 0u32;
+    let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
+    let mut count = 0u32;
+    // SAFETY: with a count of 0 the (empty) array is not written; the other
+    // out pointers are live locals.
+    let mut status = unsafe {
+        RmGetList(
+            session,
+            &mut needed,
+            &mut count,
+            infos.as_mut_ptr(),
+            &mut reboot_reasons,
+        )
+    };
+    if status == ERROR_MORE_DATA {
+        // SAFETY: RM_PROCESS_INFO is plain data, all-zero is a valid value.
+        infos.resize(needed as usize, unsafe { std::mem::zeroed() });
+        count = needed;
+        // SAFETY: `infos` has room for `count` entries.
+        status = unsafe {
+            RmGetList(
+                session,
+                &mut needed,
+                &mut count,
+                infos.as_mut_ptr(),
+                &mut reboot_reasons,
+            )
+        };
+        infos.truncate(count as usize);
+    }
+    if status != ERROR_SUCCESS || infos.is_empty() {
+        // SAFETY: `session` was started above.
+        unsafe { RmEndSession(session) };
+        return results;
+    }
+    for info in &infos {
+        let pid = info.Process.dwProcessId;
+        // SAFETY: plain query; the handle is closed below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            continue;
+        }
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut create, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `handle` has query access; the FILETIMEs are live locals.
+        let times =
+            unsafe { GetProcessTimes(handle, &mut create, &mut exit, &mut kernel, &mut user) };
+        // SAFETY: both pointers are to live FILETIMEs.
+        if times == 0 || unsafe { CompareFileTime(&info.Process.ProcessStartTime, &create) } != 0 {
+            // SAFETY: opened above, not used afterwards.
+            unsafe { CloseHandle(handle) };
+            continue;
+        }
+        let mut buf = [0u16; MAX_PATH as usize];
+        let mut len = MAX_PATH;
+        // SAFETY: `buf` holds `len` wide chars; `len` is updated in place.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+        };
+        if ok != 0 && len <= MAX_PATH {
+            let full = String::from_utf16_lossy(&buf[..len as usize]).replace('\\', "/");
+            let name = full.rsplit('/').next().unwrap_or_default().to_owned();
+            if !name.is_empty() {
+                results.push((pid, name));
+            }
+        }
+        // SAFETY: opened above, not used afterwards.
+        unsafe { CloseHandle(handle) };
+    }
+    // SAFETY: `session` was started above.
+    unsafe { RmEndSession(session) };
+    results
+}
+
 /// `FileSystem::setFileHidden`: sets or clears `FILE_ATTRIBUTE_HIDDEN`.
 pub fn set_file_hidden(path: &str, hidden: bool) -> bool {
     let w = wide(&long_win_path(path));

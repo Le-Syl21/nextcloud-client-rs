@@ -68,6 +68,12 @@ const LOG: &str = "nextcloud.sync.discovery";
 
 /// `delayIntervalForSyncRetryForFilesExceedQuotaSeconds`.
 const DELAY_INTERVAL_FOR_SYNC_RETRY_FOR_FILES_EXCEED_QUOTA_SECONDS: i64 = 60;
+/// `editorNamesForDelayedUpload`.
+const EDITOR_NAMES_FOR_DELAYED_UPLOAD: &[&str] = &["PowerPDF"];
+/// `fileExtensionsToCheckIfOpenForSigning`.
+const FILE_EXTENSIONS_TO_CHECK_IF_OPEN_FOR_SIGNING: &[&str] = &[".pdf"];
+/// `delayIntervalForSyncRetryForOpenedForSigningFilesSeconds`.
+const DELAY_INTERVAL_FOR_SYNC_RETRY_FOR_OPENED_FOR_SIGNING_FILES_SECONDS: i64 = 60;
 
 /// `LocalDiscoveryStyle`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3478,6 +3484,46 @@ impl DiscoveryPhase {
         self.post_schedule_more_jobs();
     }
 
+    /// `queryEditorsKeepingFileBusy`: the editors (only PowerPDF, for PDF
+    /// files being signed) that keep a file to upload open. Only Windows can
+    /// list the processes keeping a file open.
+    fn query_editors_keeping_file_busy(
+        &self,
+        item: &SyncFileItemPtr,
+        path: &PathTuple,
+    ) -> Vec<String> {
+        let mut matching_editors_keeping_file_busy = Vec::new();
+        {
+            let i = item.borrow();
+            if i.is_directory() || i.direction != Direction::Up {
+                return matching_editors_keeping_file_busy;
+            }
+        }
+        let local_lower = path.local.to_lowercase();
+        if !FILE_EXTENSIONS_TO_CHECK_IF_OPEN_FOR_SIGNING
+            .iter()
+            .any(|e| local_lower.ends_with(e))
+        {
+            return matching_editors_keeping_file_busy;
+        }
+        let full_local_path = format!("{}{}", self.local_dir, path.local);
+        for detected in
+            nc_platform::process::query_process_infos_keeping_file_open(&full_local_path)
+        {
+            let name_lower = detected.process_name.to_lowercase();
+            if EDITOR_NAMES_FOR_DELAYED_UPLOAD
+                .iter()
+                .any(|e| name_lower.starts_with(&e.to_lowercase()))
+            {
+                matching_editors_keeping_file_busy.push(detected.process_name);
+            }
+        }
+        if !matching_editors_keeping_file_busy.is_empty() {
+            matching_editors_keeping_file_busy.push("PowerPDF.exe".to_owned());
+        }
+        matching_editors_keeping_file_busy
+    }
+
     /// The `finalize` lambda of `processFileAnalyzeLocalInfo`.
     #[allow(clippy::too_many_arguments)]
     fn analyze_local_finalize(
@@ -3551,7 +3597,24 @@ impl DiscoveryPhase {
                 DELAY_INTERVAL_FOR_SYNC_RETRY_FOR_FILES_EXCEED_QUOTA_SECONDS,
             );
         }
-        // (queryEditorsKeepingFileBusy only finds editors on Windows.)
+        if item.borrow().item_type != ItemType::VirtualFile {
+            let found_editors_keeping_file_busy = self.query_editors_keeping_file_busy(item, &path);
+            if !found_editors_keeping_file_busy.is_empty() {
+                let editors_string = found_editors_keeping_file_busy.join(", ");
+                let mut i = item.borrow_mut();
+                i.instruction = Instruction::Error;
+                log::info!(target: LOG, "Failed, because it is open in the editor. {} direction {:?} {editors_string}", i.file, i.direction);
+                i.error_string =
+                    format!("Could not upload file, because it is open in \"{editors_string}\".");
+                i.status = Status::SoftError;
+                drop(i);
+                self.another_sync_needed = true;
+                self.files_needing_scheduled_sync.insert(
+                    path.original.clone(),
+                    DELAY_INTERVAL_FOR_SYNC_RETRY_FOR_OPENED_FOR_SIGNING_FILES_SECONDS,
+                );
+            }
+        }
         if db_entry.is_valid() && item.borrow().is_directory() {
             let mut i = item.borrow_mut();
             i.e2e_encryption_status = from_db_encryption_status(db_entry.e2e_encryption_status);
