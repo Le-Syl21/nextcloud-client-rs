@@ -4,7 +4,7 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 0.1.0-rc.1 (2026-12-14)
 
 - End-to-end encrypted folders with virtual files work like the official client: their
   files are placeholders of the real (decrypted) size, and on Windows opening one
