@@ -1485,3 +1485,22 @@ the folder only while added; `rust_only_file_drop_is_moved_into_the_folder`;
 `e2ee_folder_without_v2_metadata_is_not_shared`). Real server:
 `tools/e2ee/run-engine-interop.sh` (matrix rows 6–8; row 5 cannot run on a 2.x server) and the GUI walk
 `tools/guitest/e2ee.sh` (docs/e2ee-plan.md, E6).
+
+## E2EE with virtual files (`discovery.cpp` E2EE placeholder sizes, `propagatedownload.cpp` `GETEncryptedFileJob`, `vfs/cfapi/hydrationjob.cpp` encrypted hydration, `accountsettings.cpp` `showEnableE2eeWithVirtualFilesWarningDialog`; no upstream unit test)
+
+Upstream has no test for end-to-end encrypted folders with virtual files
+(`testsyncvirtualfiles.cpp`, `testsynccfapi.cpp` and the
+`testclientsideencryption*.cpp` files never meet). rust_only:
+`nc-testutils/tests/rust_only_e2ee.rs`
+(`rust_only_encrypted_virtual_files_with_suffix`: placeholders sized
+without the GCM tag, explicit hydration decrypts, dehydration, "always
+available locally" on the encrypted folder, no write to the server;
+`rust_only_encrypted_virtual_file_hydrates_on_open`, Windows only: encrypted
+folders are never virtual folders, a program opening a placeholder gets the
+plaintext through `FETCH_DATA`, the journal then has a plain file of the
+plaintext size), `nc-sync/src/propagator/download.rs`
+(`encrypted_file_device_decrypts_in_any_pieces`: `GETEncryptedFileJob::writeToDevice`
+with any split of the body, a bad tag, no `Content-Length`). Real server:
+`tools/e2ee/run-vfs-interop.sh` (the official engine and ncsyncd with
+suffix virtual files on the same encrypted folder, same files and journal
+rows at each step; docs/vfs-plan.md "E2EE + VFS").

@@ -419,7 +419,8 @@ become sync work with no extension at all.
 - `HydrationJob::start` (`hydrationjob.cpp:139-181`): two `QLocalServer`s.
   On connection it runs `GETFileJob` (`:352-362`) streaming
   `remoteRoot + path` straight into the socket. There is no temp file and
-  no checksum check. E2EE files take another path (n/a here).
+  no checksum check. E2EE files take another path (see "E2EE + VFS"
+  under §9).
 - `finalize` (`:244-286`): on success the record type becomes `File` (0), on
   error or cancel `VirtualFile` (4). The size is updated from disk. On
   cancel the partial file is removed and a fresh placeholder created.
@@ -1015,8 +1016,8 @@ Found by the manual check:
   upstream; to compare with the official client in V5.
 
 Left as known divergences:
-- end-to-end encrypted files are not hydrated (E2EE is out of scope: the
-  request is refused and logged);
+- (end-to-end encrypted files were not hydrated until the "E2EE + VFS"
+  item below was done on 2026-12-14);
 - `nextcloudcmd --isvfsenabled` writes the root pin state to the journal;
   with cfapi upstream sets it on the folder through `Folder::setRootPinState`
   (file system). To align in V5 with the Windows integration;
@@ -1224,9 +1225,88 @@ extensions of `shell_integration/nautilus` and `shell_integration/dolphin`.
 - Not verified: a running Nautilus, Nemo, Caja or Dolphin showing the
   emblems and the menu (no file manager on this machine).
 
+### E2EE + VFS (done 2026-12-14)
+
+What upstream does (v34.0.5), read before porting. There is no special
+case that keeps encrypted files out of virtual files: they are
+placeholders like any other file, and the hydration decrypts.
+
+- Discovery (`discovery.cpp`): a new remote encrypted file becomes a
+  virtual file (`postProcessServerNew`, `:715-732`) whose size is the
+  server size minus the 16-byte GCM tag, so the placeholder has the
+  plaintext size and an explicit hydration does not see "file has changed
+  during sync"; an existing E2EE placeholder whose journal size still has
+  the tag is migrated (`:832-836`, `:885-892`), and an encrypted folder
+  whose sizes add up to the server's is queried again for that
+  (`:894-918`). Encrypted folders never become virtual folders on cfapi
+  (`:688-696`), and `cfapiwrapper.cpp:438` never sets
+  `ENABLE_ON_DEMAND_POPULATION` on them: they are listed by the sync, not
+  on demand. Moves of online-only encrypted items on cfapi are a remove
+  plus a new placeholder (`:1610-1640`). All of this was ported with the
+  E2EE read path (E4) and is unchanged.
+- Propagation: `PropagateDownloadFile::start` fetches the parent's
+  metadata before `startAfterIsEncryptedIsChecked` creates or dehydrates
+  the placeholder; an explicit hydration (`VirtualFileDownload`, suffix
+  mode or a pin change) is the normal encrypted download, GET of the
+  mangled path then `decryptFile`. Encrypted items are kept out of the
+  cfapi bulk download (`owncloudpropagator.cpp:697-698`). Already ported.
+- cfapi implicit hydration (`vfs_cfapi.cpp:493-495`,
+  `hydrationjob.cpp:233-240,289-320,364-384`): the job knows the record is
+  encrypted and its mangled name; it looks up the top-level encrypted
+  folder record, fetches the containing folder's metadata
+  (`EncryptedFolderMetadataHandler`, `NonEmptyMetadata`), finds the file
+  by its mangled name and runs `GETEncryptedFileJob` on the mangled path,
+  which decrypts the body as it streams to the placeholder
+  (`propagatedownload.cpp:392-441`). `finalize` stores the size on disk,
+  the plaintext size.
+- GUI: "Encrypt" on a folder of a cfapi virtual files folder first shows
+  `showEnableE2eeWithVirtualFilesWarningDialog`
+  (`accountsettings.cpp:94-115,584-587`), which advises making the
+  encrypted folder "Always available locally".
+
+Done: our cfapi hydration takes the same path
+(`crates/nc-sync/src/vfs/cfapi.rs` `handle_new_connection_for_encrypted_file`,
+`EncryptedFileDevice` in `propagator/download.rs` for
+`GETEncryptedFileJob::writeToDevice`, with a `set_content_length` hook on
+`GetFileDevice` for its `_contentLength`); the refusal is gone. The Encrypt
+dialog shows the warning for a cfapi folder (`FolderSnapshot` now carries
+the folder's `virtual_files_mode`). Its text says what to do rather than
+upstream's "it is not possible to implicitly download" sentence, which
+the hydration job above contradicts. One deviation: when the metadata
+has no entry for the file, upstream starts nothing and the request waits
+for Windows' timeout; ours fails the hydration at once.
+
+A second deviation, found on the real Windows run: a folder opened in
+Explorer before the first sync is listed on demand
+(`Account::listRemoteFolder`, `account.cpp:1233-1316`), and upstream lists
+encrypted items there like any other, so the encrypted folder's children
+appear under their mangled names with the encrypted size; the sync then
+renames them, but a hydration before the size migration writes the
+plaintext into a placeholder 16 bytes too long. Our `list_remote_folder`
+skips end-to-end encrypted items and leaves them to the sync engine.
+
+Windows key storage: `ncsync e2ee setup` failed on Windows because the
+`keyring` crate stores a password as UTF-16 and the PEM private key goes
+over the Credential Manager's 2560-byte limit. QtKeychain writes raw bytes
+(`setBinaryData`); `SecretStore::get_raw`/`set_raw` now do the same on
+Windows (`KeyringStore` uses `get_secret`/`set_secret`) and `E2eeVault`
+uses them.
+
+Proof: `rust_only_e2ee.rs` (suffix on Linux, cfapi on Windows, see
+[test-parity.md](test-parity.md)) and `tools/e2ee/run-vfs-interop.sh`
+against a real server: the official engine with suffix virtual files and
+ncsyncd sync the same encrypted folder, written by the official client,
+and show the same files and journal rows after the first sync (no GET of
+an encrypted body), one hydration, "always available locally", "online
+only", and a remote edit; a file created in our virtual files folder is
+read by the official client. On Windows (VM, real server, ncsyncd.exe
+with a cfapi folder, keys in the Credential Manager): the encrypted folder
+stays a normal folder, its files are placeholders of the plaintext size,
+and opening a.txt, sub/b.txt and a 2 MB file hydrates and decrypts them
+(SHA-256 equal to the originals).
+
 ### LATER
 
-- E2EE + VFS branches (after E2EE exists).
 - macOS File Provider.
 
 ---

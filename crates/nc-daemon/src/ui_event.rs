@@ -268,6 +268,10 @@ pub struct FolderSnapshot {
     /// The availability of the folder's root, with virtual files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability: Option<Availability>,
+    /// `vfs().mode()` as its configuration string (`off`, `suffix`,
+    /// `wincfapi`).
+    #[serde(default)]
+    pub virtual_files_mode: String,
 }
 
 impl FolderSnapshot {
@@ -298,6 +302,7 @@ impl FolderSnapshot {
             virtual_files: f.virtual_files_enabled(),
             vfs_switch_pending: f.is_vfs_on_off_switch_pending(),
             availability: f.root_availability().map(Availability::from),
+            virtual_files_mode: f.vfs().mode().as_str().to_owned(),
         }
     }
 }

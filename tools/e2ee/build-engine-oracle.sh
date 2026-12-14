@@ -8,7 +8,10 @@
 # ClientSideEncryption::initialize reads from the keychain; nextcloudcmd
 # never sets them up), an NCRS_E2EE_ENCRYPT=path mode running the official
 # EncryptFolderJob like the settings' "Encrypt" action, and the
-# NCRS_E2EE_API_VERSION capability override. Everything else (discovery,
+# NCRS_E2EE_API_VERSION capability override, and the suffix virtual files
+# switches of tools/itest/nextcloudcmd-vfs.patch (NCRS_VFS_SUFFIX,
+# NCRS_VFS_PINS; the plugin comes from tools/itest/build-vfs-oracle.sh) for
+# run-vfs-interop.sh. Everything else (discovery,
 # propagation of encrypted uploads, downloads, moves, deletes, metadata,
 # locks) is the official libnextcloudsync.
 #
@@ -24,6 +27,7 @@ dir="${1:-$HOME/.cache/ncrs-oracle/nccmd-34.0.5}"
 mkdir -p "$dir/e2ee"
 cp "$dir/src/src/cmd/cmd.cpp" "$dir/e2ee/cmd.cpp"
 patch -s "$dir/e2ee/cmd.cpp" "$here/nextcloudcmd-e2ee.patch"
+patch -s "$dir/e2ee/cmd.cpp" "$here/../itest/nextcloudcmd-vfs.patch"
 cat > "$dir/e2ee/build-cmd.sh" <<'SH'
 #!/bin/sh
 set -e

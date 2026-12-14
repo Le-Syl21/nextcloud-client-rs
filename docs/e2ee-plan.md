@@ -538,7 +538,7 @@ end_to_end_encryption 2.6.0, API 2.1, Linux):
 | 8 | proven | a file dropped the way the server's file drop page does it (public upload link, `PUT …/filedrop` with the link token) is moved into the folder by ncsync (`UpdateE2eeFolderMetadataJob`) and read by the official engine afterwards |
 | GUI | proven | egui-mcp walk (`tools/guitest/e2ee.sh`): set up with new keys (mnemonic shown, confirmation required), display mnemonic, encrypt an empty folder, a file synced into it (only mangled names on the server), forget (the folder leaves the device), enter the mnemonic (the folder and the file come back), screenshots |
 | web, mobile | **not automated** | no browser or phone in the bench; the formats they read are the ones proven in rows 0–8 |
-| Windows | partly | E5's Windows VM run (read and write through `ncsync.exe`); E6/E7 rows not rerun on Windows (same code, no platform branch in the E2EE paths; the keyring items are covered by the unit tests of the Credential Manager store) |
+| Windows | partly | E5's Windows VM run (read and write through `ncsync.exe`); E6/E7 rows not rerun on Windows (same code, no platform branch in the E2EE paths). The 2026-12-14 cfapi run (vfs-plan.md, "E2EE + VFS") set up keys in the real Credential Manager from an interactive session and found that the private key did not fit as UTF-16 text; it is now stored as raw bytes, like QtKeychain |
 
 Not proven anywhere: hardware tokens (out of scope, D1), and a secure
 file drop made entirely by an anonymous browser (the tool uploads through

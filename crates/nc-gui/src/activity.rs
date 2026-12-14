@@ -511,6 +511,7 @@ mod tests {
                 virtual_files: false,
                 vfs_switch_pending: false,
                 availability: None,
+                virtual_files_mode: String::new(),
             }
         };
         let folders = vec![

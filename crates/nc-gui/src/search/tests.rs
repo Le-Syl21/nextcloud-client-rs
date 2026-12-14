@@ -674,6 +674,7 @@ fn file_result_opens_its_local_folder() {
         virtual_files: false,
         vfs_switch_pending: false,
         availability: None,
+        virtual_files_mode: String::new(),
     };
     let h = Harness::new();
     let url = "http://example.de/index.php/apps/files/?dir=/Documents&scrollto=a%20b.txt";

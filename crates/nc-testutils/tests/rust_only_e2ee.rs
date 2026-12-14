@@ -959,3 +959,222 @@ fn rust_only_metadata_1_2_is_migrated_to_2() {
     assert!(folder.sync_once());
     assert!(spy.is_empty(), "{:?}", spy.items());
 }
+
+// ---------------------------------------------------------------------------
+// End-to-end encryption with virtual files (docs/vfs-plan.md, "E2EE + VFS").
+// Upstream has no test for it; these follow its code: discovery turns new
+// encrypted files into placeholders without the tag (`postProcessServerNew`),
+// a hydration fetches the metadata of the parent and decrypts
+// (`PropagateDownloadEncrypted`, `HydrationJob::handleNewConnectionForEncryptedFile`).
+
+/// `"path" APPLICATION_DOTVIRTUALFILE_SUFFIX`.
+fn suffixed(path: &str) -> String {
+    format!("{path}{}", nc_sync::vfs::APPLICATION_DOTVIRTUALFILE_SUFFIX)
+}
+
+fn record(folder: &FakeFolder, path: &str) -> nc_journal::journal::SyncJournalFileRecord {
+    folder
+        .sync_journal()
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Sets the type of `path`'s record to `item_type` and schedules it, like
+/// `triggerDownload` / `markForDehydration` in testsyncvirtualfiles.cpp.
+fn set_record_type(folder: &FakeFolder, path: &str, item_type: nc_journal::csync::ItemType) {
+    let journal = folder.sync_journal();
+    let mut rec = record(folder, path);
+    assert!(rec.is_valid(), "no record for {path}");
+    rec.item_type = item_type;
+    assert!(journal.set_file_record(&rec).is_ok());
+    journal.schedule_path_for_remote_discovery(&rec.path);
+}
+
+/// Suffix mode: encrypted files arrive as placeholders whose size is the
+/// plaintext size, a hydration downloads and decrypts them, a dehydration
+/// turns them back into placeholders, and nothing is left to do after each
+/// step.
+#[test]
+fn rust_only_encrypted_virtual_files_with_suffix() {
+    use nc_journal::csync::ItemType;
+    use nc_sync::vfs::{PinState, VfsMode, create_vfs_from_plugin};
+
+    let mut folder = FakeFolder::with_options(FileInfo::default(), None, "", false);
+    folder.set_capabilities(e2ee_capabilities());
+    folder.account().set_e2e(Some(keys()));
+    let vfs = create_vfs_from_plugin(VfsMode::WithSuffix).expect("the suffix plugin");
+    folder.switch_to_vfs(vfs);
+    folder
+        .sync_journal()
+        .internal_pin_states()
+        .set_for_path(b"", PinState::Unspecified);
+    let tree = build_encrypted_tree(&folder);
+    let writes = serve(&folder, tree);
+
+    assert!(folder.sync_once());
+    for (plain, data) in [("Enc/a.txt", A_TXT), ("Enc/sub/b.txt", B_TXT)] {
+        let placeholder = suffixed(plain);
+        assert!(
+            folder.local_dir().join(&placeholder).is_file(),
+            "{placeholder}"
+        );
+        assert!(!folder.local_dir().join(plain).exists(), "{plain}");
+        let rec = record(&folder, &placeholder);
+        assert_eq!(rec.item_type, ItemType::VirtualFile, "{plain}");
+        assert!(rec.is_e2e_encrypted(), "{plain}");
+        assert!(!rec.e2e_mangled_name.is_empty(), "{plain}");
+        // The placeholder size leaves the GCM tag out.
+        assert_eq!(rec.file_size, data.len() as i64, "{plain}");
+    }
+    let spy = ItemCompletedSpy::new(&mut folder);
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
+
+    // Explicit hydration: the file is downloaded and decrypted.
+    set_record_type(
+        &folder,
+        &suffixed("Enc/a.txt"),
+        ItemType::VirtualFileDownload,
+    );
+    spy.clear();
+    assert!(folder.sync_once());
+    assert_eq!(local_contents(&folder, "Enc/a.txt"), A_TXT);
+    assert!(!folder.local_dir().join(suffixed("Enc/a.txt")).exists());
+    let rec = record(&folder, "Enc/a.txt");
+    assert_eq!(rec.item_type, ItemType::File);
+    assert!(rec.is_e2e_encrypted());
+    assert_eq!(rec.file_size, A_TXT.len() as i64);
+    assert!(!record(&folder, &suffixed("Enc/a.txt")).is_valid());
+    spy.clear();
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
+
+    // Dehydration: back to a placeholder of the plaintext size.
+    set_record_type(&folder, "Enc/a.txt", ItemType::VirtualFileDehydration);
+    assert!(folder.sync_once());
+    assert!(folder.local_dir().join(suffixed("Enc/a.txt")).is_file());
+    assert!(!folder.local_dir().join("Enc/a.txt").exists());
+    let rec = record(&folder, &suffixed("Enc/a.txt"));
+    assert_eq!(rec.item_type, ItemType::VirtualFile);
+    assert_eq!(rec.file_size, A_TXT.len() as i64);
+    spy.clear();
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
+
+    // "Always available locally" on the encrypted folder hydrates it all.
+    folder
+        .sync_journal()
+        .internal_pin_states()
+        .set_for_path(b"Enc", PinState::AlwaysLocal);
+    folder
+        .sync_journal()
+        .schedule_path_for_remote_discovery(b"Enc");
+    assert!(folder.sync_once());
+    assert_eq!(local_contents(&folder, "Enc/a.txt"), A_TXT);
+    assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
+    assert!(!folder.local_dir().join(suffixed("Enc/sub/b.txt")).exists());
+    spy.clear();
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
+
+    // Nothing of this changed the server.
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+}
+
+/// Windows Cloud Files API: encrypted folders are never virtual folders,
+/// their files are placeholders of the plaintext size, and a program
+/// opening one hydrates it through the FETCH_DATA callback: the hydration
+/// fetches the metadata, GETs the mangled path and decrypts on the fly
+/// (`HydrationJob::handleNewConnectionForEncryptedFile`,
+/// `GETEncryptedFileJob`); the journal then has a plain file of the
+/// plaintext size and the next sync is empty.
+#[cfg(windows)]
+#[test]
+fn rust_only_encrypted_virtual_file_hydrates_on_open() {
+    use nc_journal::csync::ItemType;
+    use nc_platform::cfapi::{self, SetPinRecurseMode};
+    use nc_sync::vfs::{VfsMode, create_vfs_from_plugin};
+
+    let mut folder = FakeFolder::with_options(FileInfo::default(), None, "", false);
+    folder.set_capabilities(e2ee_capabilities());
+    folder.account().set_e2e(Some(keys()));
+    let vfs = create_vfs_from_plugin(VfsMode::WindowsCfApi).expect("the cfapi plugin");
+    folder.switch_to_vfs(vfs);
+    let root = folder.local_path();
+    assert!(
+        cfapi::set_pin_state(
+            &root,
+            cfapi::PinState::Unspecified,
+            SetPinRecurseMode::NoRecurse
+        )
+        .is_ok()
+    );
+    assert!(
+        cfapi::set_pin_state(
+            &root,
+            cfapi::PinState::Inherited,
+            SetPinRecurseMode::ChildrenOnly
+        )
+        .is_ok()
+    );
+    let tree = build_encrypted_tree(&folder);
+    let writes = serve(&folder, tree);
+
+    assert!(folder.sync_once());
+    let local = |p: &str| format!("{root}{p}");
+    for dir in ["Enc", "Enc/sub"] {
+        assert_eq!(record(&folder, dir).item_type, ItemType::Directory, "{dir}");
+    }
+    for (plain, data) in [("Enc/a.txt", A_TXT), ("Enc/sub/b.txt", B_TXT)] {
+        let rec = record(&folder, plain);
+        assert_eq!(rec.item_type, ItemType::VirtualFile, "{plain}");
+        assert!(rec.is_e2e_encrypted(), "{plain}");
+        assert_eq!(rec.file_size, data.len() as i64, "{plain}");
+        assert!(cfapi::is_sparse_file(&local(plain)), "{plain}");
+        assert_eq!(
+            std::fs::metadata(local(plain))
+                .map(|m| m.len())
+                .unwrap_or(0),
+            data.len() as u64,
+            "{plain}"
+        );
+    }
+
+    let read_from_child = |path: &str| -> Vec<u8> {
+        std::process::Command::new("cmd")
+            .args(["/c", "type", &path.replace('/', "\\")])
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default()
+    };
+    for (plain, data) in [("Enc/a.txt", A_TXT), ("Enc/sub/b.txt", B_TXT)] {
+        assert_eq!(read_from_child(&local(plain)), data, "{plain}");
+        // finalizeHydrationJob runs once the transfer is complete
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while record(&folder, plain).item_type != ItemType::File
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let rec = record(&folder, plain);
+        assert_eq!(rec.item_type, ItemType::File, "{plain}");
+        assert_eq!(rec.file_size, data.len() as i64, "{plain}");
+        assert!(!cfapi::is_sparse_file(&local(plain)), "{plain}");
+    }
+
+    let spy = ItemCompletedSpy::new(&mut folder);
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
+    assert_eq!(local_contents(&folder, "Enc/a.txt"), A_TXT);
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+}

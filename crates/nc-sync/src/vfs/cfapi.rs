@@ -40,8 +40,9 @@ use super::{
 use crate::discovery::{RemoteInfo, property_map_to_remote_info};
 use crate::filesystem::{self, FileStat};
 use crate::item::{SyncFileItem, SyncFileItemPtr};
-use crate::propagator::{GetFileDevice, GetFileJob};
+use crate::propagator::{EncryptedFileDevice, GetFileDevice, GetFileJob};
 use crate::sync_file_status::SyncFileStatus;
+use nc_e2ee::metadata::EncryptedFile;
 
 const LOG: &str = "nextcloud.sync.vfs.cfapi";
 const LOG_HYDRATION: &str = "nextcloud.sync.vfs.hydrationjob";
@@ -288,11 +289,6 @@ impl Provider {
             log::warn!(target: LOG, "The OS submitted again a hydration request which is already on-going {request_id} {folder_path}");
             return None;
         }
-        if record.is_e2e_encrypted() {
-            // E2EE is not ported (HydrationJob::handleNewConnectionForEncryptedFile).
-            log::warn!(target: LOG, "Couldn't hydrate, encrypted files are not supported {folder_path}");
-            return None;
-        }
         let begin = jobs.is_empty();
         let (tx, rx) = channel();
         let job = Arc::new(HydrationJob {
@@ -310,25 +306,48 @@ impl Provider {
 
         let remote_sync_root_path = trailing_slash(no_leading_slash(&self.remote_path));
         let file_total_size = record.file_size;
+        // setIsEncryptedFile(record.isE2eEncrypted()), setE2eMangledName
+        let is_encrypted_file = record.is_e2e_encrypted();
+        let e2e_mangled_name = String::from_utf8_lossy(&record.e2e_mangled_name).into_owned();
         let provider = self.clone();
         hydration_spawn(Box::new(move || {
             Box::pin(async move {
-                log::info!(target: LOG_HYDRATION, "Got new connection starting GETFileJob {} {}", job.request_id, job.folder_path);
-                let mut get = GetFileJob::new(
-                    Target::Dav(format!("{remote_sync_root_path}{}", job.folder_path)),
-                    Default::default(),
-                    b"",
-                    0,
-                );
+                let device = ChannelDevice {
+                    events: job.events.clone(),
+                    job: job.clone(),
+                };
+                // onNewConnection
+                let (mut get, mut device): (GetFileJob, Box<dyn GetFileDevice>) =
+                    if is_encrypted_file {
+                        let Some(info) = provider
+                            .handle_new_connection_for_encrypted_file(&job, &e2e_mangled_name)
+                            .await
+                        else {
+                            provider.emit_finished(&job, HydrationStatus::Error);
+                            return;
+                        };
+                        let get = GetFileJob::new(
+                            Target::Dav(format!("{remote_sync_root_path}{e2e_mangled_name}")),
+                            Default::default(),
+                            b"",
+                            0,
+                        );
+                        (get, Box::new(EncryptedFileDevice::new(device, &info)))
+                    } else {
+                        log::info!(target: LOG_HYDRATION, "Got new connection starting GETFileJob {} {}", job.request_id, job.folder_path);
+                        let get = GetFileJob::new(
+                            Target::Dav(format!("{remote_sync_root_path}{}", job.folder_path)),
+                            Default::default(),
+                            b"",
+                            0,
+                        );
+                        (get, Box::new(device))
+                    };
                 if file_total_size >= 0 {
                     get.decompression_threshold_base = file_total_size;
                 }
                 get.cancel = Some(job.cancel.clone());
-                let mut device = ChannelDevice {
-                    events: job.events.clone(),
-                    job: job.clone(),
-                };
-                let result = get.run(&account, &mut device, &mut |_, _| {}).await;
+                let result = get.run(&account, device.as_mut(), &mut |_, _| {}).await;
                 // onGetFinished
                 let error_code = result.reply.error as i32;
                 let status_code = i32::from(result.reply.http_status);
@@ -364,6 +383,75 @@ impl Provider {
             })
         }));
         Some(rx)
+    }
+
+    /// `HydrationJob::handleNewConnectionForEncryptedFile` and
+    /// `slotFetchMetadataJobFinished`: the metadata of the folder holding
+    /// the file (keys from its top-level encrypted folder), then the
+    /// file's entry. `None` fails the hydration.
+    async fn handle_new_connection_for_encrypted_file(
+        &self,
+        job: &HydrationJob,
+        e2e_mangled_name: &str,
+    ) -> Option<EncryptedFile> {
+        log::info!(target: LOG_HYDRATION, "Got new connection for encrypted file. Getting required info for decryption...");
+        let (account, journal) = (self.account.as_ref()?, self.journal.as_ref()?);
+        let remote_folder = &self.remote_path;
+        let full_remote_path = format!(
+            "{}{e2e_mangled_name}",
+            trailing_slash(no_leading_slash(remote_folder))
+        );
+        let containing_folder_full_remote_path = full_remote_path
+            .rfind('/')
+            .map_or(full_remote_path.as_str(), |i| &full_remote_path[..i]);
+        let rec = journal.get_root_e2e_folder_record(
+            &crate::utility::full_remote_path_to_remote_sync_root_relative(
+                containing_folder_full_remote_path,
+                remote_folder,
+            ),
+        );
+        let Ok(Some(rec)) = rec else {
+            return None;
+        };
+        if !rec.is_valid() {
+            return None;
+        }
+        // EncryptedFolderMetadataHandler::fetchMetadata(NonEmptyMetadata)
+        let fetched = crate::e2ee::fetch_metadata(
+            account,
+            containing_folder_full_remote_path,
+            remote_folder,
+            &rec.path_str(),
+            None,
+            false,
+        )
+        .await;
+        // slotFetchMetadataJobFinished
+        let metadata = match fetched {
+            Ok(f) => f.metadata,
+            Err(e) => {
+                log::error!(target: LOG_HYDRATION, "Failed to find encrypted metadata information of remote file {e2e_mangled_name} {}", e.message);
+                return None;
+            }
+        };
+        log::debug!(target: LOG_HYDRATION, "Metadata Received reading {e2e_mangled_name}");
+        let encrypted_file_exact_name = e2e_mangled_name.rsplit('/').next().unwrap_or_default();
+        let found = metadata
+            .files()
+            .iter()
+            .find(|f| f.encrypted_filename == encrypted_file_exact_name)
+            .cloned();
+        match &found {
+            Some(_) => {
+                log::debug!(target: LOG_HYDRATION, "Found matching encrypted metadata for file, starting download {} {}", job.request_id, job.folder_path);
+            }
+            None => {
+                // Upstream starts nothing then and the request waits for
+                // Windows' timeout; it fails at once here.
+                log::error!(target: LOG_HYDRATION, "Failed to find encrypted metadata information of a remote file {e2e_mangled_name}");
+            }
+        }
+        found
     }
 
     /// `HydrationJob::finalize`.
@@ -571,6 +659,16 @@ impl cf::CfCallbacks for Provider {
                         && !info.remote_perm.has_permission(Permission::CanRead)
                     {
                         log::warn!(target: LOG_ACCOUNT, "skip non-readable item {absolute_item_path_name}");
+                        continue;
+                    }
+                    // Deviation: upstream lists end-to-end encrypted items here
+                    // too, so a folder browsed before the first sync gets
+                    // placeholders under their mangled names with the
+                    // encrypted size; hydrating one then leaves a file 16
+                    // bytes too long. They are left to the sync engine,
+                    // which creates them with their real names and sizes.
+                    if info.is_e2e_encrypted() {
+                        log::warn!(target: LOG_ACCOUNT, "skip end-to-end encrypted item {absolute_item_path_name}");
                         continue;
                     }
                     out.push(cf::NewPlaceholder {

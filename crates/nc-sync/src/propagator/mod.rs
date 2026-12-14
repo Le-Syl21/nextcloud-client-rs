@@ -34,8 +34,8 @@ mod download;
 mod encrypted;
 pub use bandwidth::{BandwidthManager, NetworkLimits};
 pub use download::{
-    CUSTOM_DECOMPRESSED_SAFETY_CHECK_THRESHOLD, GetFileDevice, GetFileJob, GetFileResult,
-    create_download_tmp_file_name,
+    CUSTOM_DECOMPRESSED_SAFETY_CHECK_THRESHOLD, EncryptedFileDevice, GetFileDevice, GetFileJob,
+    GetFileResult, create_download_tmp_file_name,
 };
 mod local;
 pub use local::is_path_inside_deleted_dir;

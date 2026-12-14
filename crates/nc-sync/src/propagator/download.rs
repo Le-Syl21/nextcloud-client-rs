@@ -70,6 +70,75 @@ pub trait GetFileDevice {
     fn flush_data(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+    /// The `Content-Length` of a successful reply, before its body
+    /// (`GETFileJob::slotMetaDataChanged` sets `_contentLength`).
+    fn set_content_length(&mut self, _content_length: i64) {}
+}
+
+/// `GETEncryptedFileJob::writeToDevice`: the body is decrypted as it
+/// arrives (the hydration of an end-to-end encrypted virtual file,
+/// `HydrationJob::slotFetchMetadataJobFinished`) and the plaintext goes to
+/// `inner`. The last [`nc_e2ee::gcm::TAG_SIZE`] bytes of the body are the
+/// tag; a tag that does not verify fails the write, so the GET fails.
+pub struct EncryptedFileDevice<D> {
+    pub inner: D,
+    key: Vec<u8>,
+    iv: Vec<u8>,
+    content_length: i64,
+    decryptor: Option<nc_e2ee::helper::StreamingDecryptor>,
+}
+
+impl<D> EncryptedFileDevice<D> {
+    /// `GETEncryptedFileJob(..., encryptedInfo)`.
+    pub fn new(inner: D, info: &EncryptedFile) -> Self {
+        Self {
+            inner,
+            key: info.encryption_key.clone(),
+            iv: info.initialization_vector.clone(),
+            content_length: -1,
+            decryptor: None,
+        }
+    }
+}
+
+impl<D: GetFileDevice> GetFileDevice for EncryptedFileDevice<D> {
+    fn write_data(&mut self, data: &[u8]) -> std::io::Result<()> {
+        // only initialize the decryptor once (upstream: `if (!_decryptor)`)
+        if self.decryptor.is_none() {
+            let total = u64::try_from(self.content_length).unwrap_or(0);
+            self.decryptor = nc_e2ee::helper::StreamingDecryptor::new(&self.key, &self.iv, total);
+        }
+        // `!_decryptor->isInitialized()`: no key, no IV, or no length.
+        let Some(decryptor) = self.decryptor.as_mut() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Decryption failed!",
+            ));
+        };
+        // Upstream gathers the last bytes itself so that the tag is never
+        // split; nc-e2ee's decryptor holds them back on its own.
+        let plain = decryptor.chunk_decryption(data).inspect_err(|_| {
+            log::error!(target: LOG_GET, "Decryption failed!");
+        })?;
+        if plain.is_empty() {
+            return Ok(());
+        }
+        self.inner.write_data(&plain)
+    }
+
+    fn reopen_truncated(&mut self) -> std::io::Result<()> {
+        self.decryptor = None;
+        self.inner.reopen_truncated()
+    }
+
+    fn flush_data(&mut self) -> std::io::Result<()> {
+        self.inner.flush_data()
+    }
+
+    fn set_content_length(&mut self, content_length: i64) {
+        self.content_length = content_length;
+        self.inner.set_content_length(content_length);
+    }
 }
 
 impl GetFileDevice for Vec<u8> {
@@ -284,6 +353,7 @@ impl GetFileJob {
                 let content_length = reply.raw_header_str("Content-Length");
                 if let Ok(len) = content_length.trim().parse::<i64>() {
                     result.content_length = len;
+                    device.set_content_length(len);
                     if self.expected_content_length != -1 && len != self.expected_content_length {
                         log::warn!(target: LOG_GET, "We received a different content length than expected! {} vs {len}", self.expected_content_length);
                         abort_with =
@@ -1597,5 +1667,47 @@ mod tests {
         let n = create_download_tmp_file_name(&long);
         assert!(n.encode_utf16().count() <= 254, "{}", n.len());
         assert!(n.starts_with(".xxx"));
+    }
+
+    fn encrypted(data: &[u8]) -> (nc_e2ee::metadata::EncryptedFile, Vec<u8>) {
+        let key = nc_e2ee::helper::generate_random(16);
+        let iv = nc_e2ee::helper::generate_random(16);
+        let mut body = Vec::new();
+        let tag = nc_e2ee::helper::file_encryption(&key, &iv, &mut &data[..], &mut body)
+            .expect("encrypt");
+        let info = nc_e2ee::metadata::EncryptedFile {
+            encryption_key: key,
+            initialization_vector: iv,
+            authentication_tag: tag.to_vec(),
+            ..Default::default()
+        };
+        (info, body)
+    }
+
+    /// `GETEncryptedFileJob::writeToDevice`: whatever the split of the
+    /// body, the device gets the plaintext; a bad tag or a missing
+    /// `Content-Length` fails the write.
+    #[test]
+    fn encrypted_file_device_decrypts_in_any_pieces() {
+        use super::{EncryptedFileDevice, GetFileDevice};
+        let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        let (info, body) = encrypted(&data);
+        for piece in [1, 7, 15, 16, 17, 4096, body.len()] {
+            let mut dev = EncryptedFileDevice::new(Vec::new(), &info);
+            dev.set_content_length(body.len() as i64);
+            for chunk in body.chunks(piece) {
+                dev.write_data(chunk).expect("decrypt");
+            }
+            assert_eq!(dev.inner, data, "pieces of {piece}");
+        }
+
+        let mut tampered = body.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        let mut dev = EncryptedFileDevice::new(Vec::new(), &info);
+        dev.set_content_length(tampered.len() as i64);
+        assert!(dev.write_data(&tampered).is_err());
+
+        let mut dev = EncryptedFileDevice::new(Vec::new(), &info);
+        assert!(dev.write_data(&body).is_err(), "no Content-Length");
     }
 }

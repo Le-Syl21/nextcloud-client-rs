@@ -4,6 +4,21 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- End-to-end encrypted folders with virtual files work like the official client: their
+  files are placeholders of the real (decrypted) size, and on Windows opening one
+  downloads and decrypts it on the spot (it used to be refused). On Linux and macOS
+  "Download" and "Always available locally" already decrypted them; this is now covered
+  by tests and checked side by side with the official client on a real server.
+- Encrypting a folder inside a Windows virtual files folder shows the official client's
+  advice to make the encrypted folder "Always available locally".
+- End-to-end encryption keys can be stored on Windows: the private key was longer than
+  what the Windows Credential Manager accepts as text, so `ncsync e2ee setup` failed.
+  It is now stored as raw bytes, like the official client.
+- A Windows virtual files folder opened before its first sync no longer shows the
+  files of an encrypted folder under their scrambled server names.
+
 ## 0.1.0-beta.8 (2026-12-14)
 
 - End-to-end encryption (docs/e2ee-plan.md): the `nc-e2ee` crate with the

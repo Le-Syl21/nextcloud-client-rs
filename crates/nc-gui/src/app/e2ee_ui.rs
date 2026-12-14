@@ -47,6 +47,10 @@ pub enum E2eeDialog {
         /// The folder being encrypted, then its result.
         busy: Option<String>,
         result: Option<Result<String, String>>,
+        /// The folder has virtual files on the Windows Cloud Files API:
+        /// `showEnableE2eeWithVirtualFilesWarningDialog`
+        /// (`folder->virtualFilesEnabled() && vfs().mode() == WindowsCfApi`).
+        cfapi_warning: bool,
     },
 }
 
@@ -194,6 +198,7 @@ impl App {
                 subfolders: Some(names),
                 busy: None,
                 result: None,
+                cfapi_warning: f.virtual_files && f.virtual_files_mode == "wincfapi",
             })));
             ui.close();
         }
@@ -353,9 +358,13 @@ impl App {
                 subfolders,
                 busy,
                 result,
+                cfapi_warning,
             } => {
                 ui.heading(t!("e2ee_encrypt_title"));
                 ui.label(t!("e2ee_encrypt_text"));
+                if *cfapi_warning {
+                    ui.colored_label(ui.visuals().warn_fg_color, t!("e2ee_encrypt_vfs_warning"));
+                }
                 ui.weak(nc_platform::paths::to_native_separators(root));
                 match result {
                     Some(Ok(p)) => {
