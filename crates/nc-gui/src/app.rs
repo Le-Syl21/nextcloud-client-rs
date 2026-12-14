@@ -38,6 +38,7 @@ use crate::wizard::{self, Wizard};
 
 mod activity_ui;
 mod assistant_ui;
+mod e2ee_ui;
 mod legacy_ui;
 mod search_ui;
 mod share_ui;
@@ -117,6 +118,7 @@ pub enum Dialog {
     Share(Box<share_ui::ShareDialog>),
     UserStatus(Box<userstatus_ui::UserStatusDialog>),
     LegacyImport(Box<legacy_ui::LegacyImport>),
+    E2ee(Box<e2ee_ui::E2eeDialog>),
 }
 
 /// A big folder waiting for the user's decision
@@ -177,6 +179,8 @@ pub struct App {
     pub settings: Option<Value>,
     /// The quota of the accounts: (used, available) bytes.
     quotas: HashMap<String, (i64, i64)>,
+    /// The end-to-end encryption state of each account (`e2ee-status`).
+    e2ee: HashMap<String, e2ee_ui::E2eeInfo>,
     /// Accounts that asked for new credentials.
     needs_login: BTreeSet<String>,
     pub big_folders: Vec<BigFolder>,
@@ -354,6 +358,7 @@ impl App {
             banner: None,
             settings: None,
             quotas: HashMap::new(),
+            e2ee: HashMap::new(),
             needs_login: BTreeSet::new(),
             big_folders: Vec::new(),
             restored: Vec::new(),
@@ -877,7 +882,13 @@ impl App {
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
             Call::TalkReply(..) | Call::CallState(..) => return self.talk_answer(call, &v),
             Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
-            Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) => self.share_answer(call, &v),
+            Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) | Call::ShareE2ee(..) => {
+                self.share_answer(call, &v)
+            }
+            Call::E2eeStatus(_)
+            | Call::E2eeSetup(_)
+            | Call::E2eeMnemonic(_)
+            | Call::EncryptFolder(_) => self.e2ee_answer(call, &v),
             Call::Search(..) | Call::SearchPeople(..) => self.search_answer(call, &v),
             Call::UserStatus(_) | Call::UserStatusOp(..) => self.user_status_answer(call, &v),
             Call::OfficialFolders | Call::TakeOver(_) => return self.legacy_answer(call, &v),
@@ -1352,6 +1363,7 @@ impl App {
             ui.close();
         }
         self.folder_vfs_menu(ui, f);
+        self.e2ee_folder_menu(ui, f);
     }
 
     /// The virtual files offer of the folder wizard and the folder menu:
@@ -1623,6 +1635,10 @@ impl App {
         egui::CollapsingHeader::new(t!("account_connection_settings"))
             .id_salt(("connection", id))
             .show(ui, |ui| self.connection_settings(ui, id));
+        egui::CollapsingHeader::new(t!("e2ee_section"))
+            .id_salt(("e2ee", id))
+            .default_open(true)
+            .show(ui, |ui| self.e2ee_section(ui, id, account.connected));
 
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -2228,6 +2244,7 @@ impl App {
             Some(Dialog::Share(_)) => self.share_ui(ui),
             Some(Dialog::UserStatus(_)) => self.user_status_ui(ui),
             Some(Dialog::LegacyImport(_)) => self.legacy_ui(ui),
+            Some(Dialog::E2ee(_)) => self.e2ee_ui(ui),
         }
     }
 
@@ -2259,6 +2276,19 @@ impl App {
                         self.quotas.remove(account);
                         self.limits.remove(account);
                         self.page = Page::Status;
+                    }
+                    if let Request::E2eeForget { account } = &c.request {
+                        // asked again once forgotten
+                        self.e2ee.insert(
+                            account.clone(),
+                            e2ee_ui::E2eeInfo {
+                                pending: true,
+                                ..Default::default()
+                            },
+                        );
+                        let account = account.clone();
+                        self.call(Call::E2eeSetup(account), c.request);
+                        return;
                     }
                     self.request(c.request);
                 }

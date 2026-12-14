@@ -66,6 +66,17 @@ pub enum Call {
     Search(u64, u64),
     /// A people request of the search page's person filter.
     SearchPeople(u64, u64),
+    /// `e2ee-status` of an account (the account page).
+    E2eeStatus(String),
+    /// `e2ee-setup` of an account.
+    E2eeSetup(String),
+    /// `e2ee-mnemonic` of an account ("Display mnemonic").
+    E2eeMnemonic(String),
+    /// `encrypt-folder` of a local folder ("Encrypt").
+    EncryptFolder(String),
+    /// The metadata step of an encrypted folder's share: (dialog id, what
+    /// follows).
+    ShareE2ee(u64, crate::share::E2eeThen),
     /// Anything else: only an error is shown.
     Other,
 }

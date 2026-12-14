@@ -28,6 +28,18 @@ official Nextcloud desktop client v34.0.5.
   lock with the folder metadata updated as the official client does; `ncsync sync
   --e2ee-encrypt PATH` encrypts an empty folder. A lock left behind by an interrupted sync
   is lifted at the next sync (the official client cannot, its stored token is unreadable).
+- End-to-end encryption in the window: the account page has an "End-to-end encryption"
+  section to set it up (new keys, with the 12-word mnemonic shown once and a confirmation
+  that it was written down, or the mnemonic of another device), display the mnemonic and
+  forget the setup (the encrypted folders then leave this device); the folder menu has
+  "Encrypt a folder…" for an empty synced folder. Taking over an account of the official
+  client brings its end-to-end encryption keys along.
+- An encrypted top-level folder (metadata 2.x) can be shared with users: the user is added
+  to (or removed from) the folder's metadata first, as the official client does (`ncsync
+  sync --e2ee-share PATH=USER` / `--e2ee-unshare` on the command line).
+- Files dropped into an encrypted folder through a secure file drop link are moved into the
+  folder at the next sync, and folders with 1.x metadata are migrated to 2.x when the server
+  supports it, as the official client does.
 
 ## 0.1.0-beta.7 (2026-12-13)
 

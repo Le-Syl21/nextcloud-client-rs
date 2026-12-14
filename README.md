@@ -428,11 +428,12 @@ Deliberate behavioural differences with the official client v34.0.5:
   ported; the lock watcher is not. macOS is **experimental**: built and tested in CI on GitHub's macOS runners only, never
   validated by hand on a real Mac (GUI window, menu-bar tray, Keychain prompt, takeover from
   the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
-- **End-to-end encryption, no sharing yet.** With the account's E2EE keys set up (`ncsync
-  e2ee`), encrypted folders are synced both ways, and `ncsync sync --e2ee-encrypt PATH`
-  encrypts an empty folder. Sharing an encrypted folder, file drops and the 1.x to 2.x
-  metadata migration are not there yet, nor an "Encrypt" action in the window. Without keys
-  encrypted folders are skipped, as the official client does when E2EE is not set up.
+- **End-to-end encryption.** With the account's E2EE keys set up (account page, or `ncsync
+  e2ee`), encrypted folders are synced both ways, an empty folder can be encrypted, an
+  encrypted top-level folder can be shared with users, secure file drops are taken in and
+  1.x metadata is migrated to 2.x. Hardware tokens (PKCS#11) and certificate migration are
+  not supported. Without keys encrypted folders are skipped, as the official client does
+  when E2EE is not set up.
 - **Assistant.** With the server's Assistant app: chat with it, or run its text tasks,
   from the account page.
 - **Import from the official client.** At first start, the official client's folders can

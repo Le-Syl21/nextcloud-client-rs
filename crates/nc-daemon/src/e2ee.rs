@@ -344,6 +344,55 @@ impl<'a> E2eeVault<'a> {
         })
     }
 
+    /// The takeover of an account's E2EE identity: the official client's
+    /// QtKeychain items (`<user>_e2e-private`, `_e2e-certificate`,
+    /// `_e2e-mnemonic`, written by `ClientSideEncryption::writePrivateKey`
+    /// and friends under its own account id) are read and saved as ours
+    /// when ours has none. The official items stay where they are, so the
+    /// hand-back has nothing to do. Returns whether keys were imported.
+    pub fn import_official(
+        &self,
+        official: &AccountDefinition,
+        ours: &AccountDefinition,
+    ) -> Result<bool, E2eeError> {
+        let Some(store) = self.store else {
+            return Ok(false);
+        };
+        if self.load(ours)?.is_some() {
+            return Ok(false);
+        }
+        let item = |suffix: &str| -> Result<Option<Vec<u8>>, E2eeError> {
+            let Some(key) = Self::item_key(official, suffix) else {
+                return Ok(None);
+            };
+            store
+                .official_item(&key)
+                .map_err(|e| E2eeError::Storage(e.to_string()))
+        };
+        let (Some(private), Some(cert), Some(mnemonic)) = (
+            item(SUFFIX_PRIVATE)?,
+            item(SUFFIX_CERTIFICATE)?,
+            item(SUFFIX_MNEMONIC)?,
+        ) else {
+            return Ok(false);
+        };
+        let private = Zeroizing::new(private);
+        let keys = E2eKeys {
+            mnemonic: Zeroizing::new(String::from_utf8_lossy(&mnemonic).trim().to_owned()),
+            certificate: Certificate::from_pem(&cert)
+                .map_err(|e| E2eeError::Storage(format!("official certificate: {e}")))?,
+            private_key: PrivateKey::from_pem(&private)
+                .map_err(|e| E2eeError::Storage(format!("official private key: {e}")))?,
+        };
+        if !keys.private_key.matches(&keys.certificate) {
+            return Err(E2eeError::Storage(
+                "the official client's certificate does not match its private key".to_owned(),
+            ));
+        }
+        self.save(ours, &keys)?;
+        Ok(true)
+    }
+
     /// `forgetSensitiveData`: deletes the stored items (the server keeps
     /// the keys). Returns how many items were deleted.
     pub fn forget(&self, acc: &AccountDefinition) -> Result<usize, E2eeError> {
@@ -385,6 +434,102 @@ fn write_private_file(path: &Path, value: &str) -> std::io::Result<()> {
 
 /// The keys an account uses, as the sync engine takes them.
 pub type SharedKeys = Arc<E2eKeys>;
+
+/// `AccountSettings::slotMarkSubfolderEncrypted` for one folder: the
+/// checks of `canEncryptOrDecrypt` (synced, keys set up, empty), then
+/// `EncryptFolderJob`. `path` is relative to the sync folder `source_dir`
+/// (whose server path is `remote_folder`).
+pub async fn encrypt_folder(
+    account: &Account,
+    journal: &nc_journal::journal::SyncJournalDb,
+    source_dir: &str,
+    remote_folder: &str,
+    path: &str,
+) -> Result<(), String> {
+    let path = path.trim_matches('/');
+    let rec = journal
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid() && r.is_directory() && !r.file_id.is_empty())
+        .ok_or("Please wait for the folder to sync before trying to encrypt it.")?;
+    if account.e2e().is_none() {
+        return Err("the end-to-end encryption is not set-up yet on this device.".to_owned());
+    }
+    if rec.is_e2e_encrypted() {
+        return Err("the folder is already encrypted.".to_owned());
+    }
+    let local = std::path::Path::new(source_dir).join(path);
+    let has_entries = std::fs::read_dir(&local)
+        .map_err(|e| e.to_string())?
+        .next()
+        .is_some();
+    if has_entries {
+        return Err("You cannot encrypt a folder with contents, please remove the files.\nWait for the new sync, then encrypt it.".to_owned());
+    }
+    let file_id = String::from_utf8_lossy(&rec.file_id).into_owned();
+    match nc_sync::e2ee::encrypt_folder(account, journal, path, path, remote_folder, &file_id, None)
+        .await
+    {
+        nc_sync::e2ee::EncryptFolderResult::Success(_) => Ok(()),
+        nc_sync::e2ee::EncryptFolderResult::Error(e) => Err(e),
+    }
+}
+
+/// `ShareManager::createE2EeShareJob` / `slotDeleteE2EeShare`, the
+/// metadata step: `UpdateE2eeFolderUsersMetadataJob` adding (or removing)
+/// `user` on the encrypted top-level folder `path` (relative to the sync
+/// folder whose server path is `remote_folder`). The share itself is made
+/// on the server afterwards (OCS), as upstream does.
+pub async fn update_folder_user(
+    account: &Account,
+    journal: &nc_journal::journal::SyncJournalDb,
+    remote_folder: &str,
+    path: &str,
+    user: &str,
+    remove: bool,
+) -> Result<(), String> {
+    let path = path.trim_matches('/');
+    if account.e2e().is_none() {
+        return Err("the end-to-end encryption is not set-up yet on this device.".to_owned());
+    }
+    let rec = journal
+        .get_file_record(path.as_bytes())
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid() && r.is_directory() && r.is_e2e_encrypted())
+        .ok_or("not a synced end-to-end encrypted folder")?;
+    if !rec.e2e_mangled_name.is_empty() {
+        return Err("only a top-level encrypted folder can be shared".to_owned());
+    }
+    let full_remote_path = format!(
+        "{}{path}",
+        nc_journal::utility::trailing_slash_path(nc_journal::utility::no_leading_slash_path(
+            remote_folder
+        ))
+    );
+    let operation = if remove {
+        nc_sync::e2ee::FolderUsersOperation::Remove
+    } else {
+        nc_sync::e2ee::FolderUsersOperation::Add
+    };
+    let outcome = nc_sync::e2ee::update_folder_users_metadata(
+        account,
+        journal,
+        remote_folder,
+        operation,
+        &full_remote_path,
+        user,
+        user,
+        None,
+    )
+    .await;
+    if outcome.code == 200 {
+        Ok(())
+    } else {
+        Err(format!("{} ({})", outcome.message, outcome.code))
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -447,6 +592,51 @@ mod tests {
         assert!(back.private_key.matches(&back.certificate));
         assert_eq!(vault.forget(&acc()).unwrap(), 3);
         assert!(vault.load(&acc()).unwrap().is_none());
+    }
+
+    #[test]
+    fn official_keychain_items_are_imported() {
+        use base64::Engine;
+        let store = MemoryStore::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = E2eeVault {
+            mode: ServiceMode::User,
+            store: Some(&store),
+            state_dir: dir.path().into(),
+            credentials_directory: None,
+        };
+        let official = AccountDefinition::new_webflow("3", "https://cloud.example.com", "alice");
+        let k = keys();
+        // Nothing to import yet.
+        assert!(!vault.import_official(&official, &acc()).unwrap());
+        // QtKeychain on Linux: binary data base64 with type=base64, text
+        // data plain (`setBinaryData` / `setTextData`).
+        let b64 = base64::engine::general_purpose::STANDARD;
+        for (suffix, secret, binary) in [
+            (SUFFIX_PRIVATE, k.private_key.to_pem().to_string(), true),
+            (SUFFIX_CERTIFICATE, k.certificate.to_pem(), true),
+            (SUFFIX_MNEMONIC, k.mnemonic.to_string(), false),
+        ] {
+            let key = E2eeVault::item_key(&official, suffix).unwrap();
+            assert!(key.ends_with(":3"), "{key}");
+            let mut attrs = vec![
+                ("user", key.as_str()),
+                ("server", crate::config_file::APP_NAME),
+            ];
+            let data = if binary {
+                attrs.push(("type", "base64"));
+                b64.encode(secret.as_bytes())
+            } else {
+                secret
+            };
+            store.insert(&attrs, data.as_bytes());
+        }
+        assert!(vault.import_official(&official, &acc()).unwrap());
+        let back = vault.load(&acc()).unwrap().unwrap();
+        assert_eq!(*back.mnemonic, "a b c");
+        assert_eq!(back.certificate_fingerprint(), k.certificate_fingerprint());
+        // Ours already has keys: nothing is overwritten.
+        assert!(!vault.import_official(&official, &acc()).unwrap());
     }
 
     #[test]

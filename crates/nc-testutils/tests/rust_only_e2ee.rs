@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // rust_only: the engine side of end-to-end encryption (docs/e2ee-plan.md,
-// phases E4 and E5). Upstream has no FakeServer test for it: the fake
+// phases E4 to E6). Upstream has no FakeServer test for it: the fake
 // server here serves an encrypted folder written with nc-e2ee (the format
 // proven against the official client by tools/e2ee/run-format-oracle.sh):
 // mangled names, `nc:is-encrypted`, the OCS metadata endpoint with its
@@ -14,12 +14,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nc_e2ee::helper::{file_encryption, generate_random, generate_random_filename};
+use nc_e2ee::helper::{
+    b64, file_encryption, generate_random, generate_random_filename, gzip_then_encrypt_data,
+};
 use nc_e2ee::metadata::{
     E2eKeys, EncryptedFile, FolderMetadata, FolderType, RootEncryptedFolderInfo, e2e_keys_from_pem,
     ocs_wrap,
 };
+use nc_journal::csync::JournalDbEncryptionStatus;
 use nc_journal::journal::SelectiveSyncListType;
+use nc_sync::e2ee::{FolderUsersOperation, update_folder_users_metadata};
 use nc_testutils::server::{get_with_data_reply, json_reply};
 use nc_testutils::{FakeFolder, FakeReply, FileInfo, FileModifier, ItemCompletedSpy};
 use serde_json::json;
@@ -79,7 +83,17 @@ const B_TXT: &[u8] = b"A nested encrypted file\n";
 
 /// Builds `Enc` on the fake server and returns what the override serves.
 fn build_encrypted_tree(folder: &FakeFolder) -> EncryptedTree {
-    let ctx = folder.account().e2e_context();
+    build_encrypted_tree_with(folder, folder.account().e2e_context(), None)
+}
+
+/// [`build_encrypted_tree`] written with `ctx` (another metadata version),
+/// with `file_drop` (name, contents) dropped into `Enc` by a file drop
+/// share: in the metadata's `filedrop`, not in its files.
+fn build_encrypted_tree_with(
+    folder: &FakeFolder,
+    ctx: nc_e2ee::metadata::E2eContext,
+    file_drop: Option<(&str, &[u8])>,
+) -> EncryptedTree {
     let (a, a_body) = encrypted_file("a.txt", A_TXT);
     let sub = encrypted_dir("sub");
     let (b, b_body) = encrypted_file("b.txt", B_TXT);
@@ -87,6 +101,36 @@ fn build_encrypted_tree(folder: &FakeFolder) -> EncryptedTree {
     let mut root = FolderMetadata::new_empty(ctx.clone(), FolderType::Root);
     assert!(root.add_encrypted_file(a.clone()));
     assert!(root.add_encrypted_file(sub.clone()));
+    let mut dropped = None;
+    if let Some((name, data)) = file_drop {
+        let (f, body) = encrypted_file(name, data);
+        // A file drop entry: the file's metadata gzipped and encrypted with
+        // a key of its own, that key encrypted for the folder's user.
+        let entry = json!({
+            "filename": f.original_filename,
+            "mimetype": f.mimetype,
+            "key": b64(&f.encryption_key),
+            "nonce": b64(&f.initialization_vector),
+            "authenticationTag": b64(&f.authentication_tag),
+        });
+        let key = generate_random(16);
+        let nonce = generate_random(16);
+        let (ciphertext, tag) = gzip_then_encrypt_data(&key, entry.to_string().as_bytes(), &nonce);
+        let encrypted_key = nc_e2ee::keys::encrypt_string_asymmetric(&keys().certificate, &key)
+            .expect("filedrop key");
+        let mut map = serde_json::Map::new();
+        map.insert(
+            f.encrypted_filename.clone(),
+            json!({
+                "ciphertext": b64(&ciphertext),
+                "nonce": b64(&nonce),
+                "authenticationTag": b64(&tag),
+                "users": [{"userId": ctx.dav_user, "encryptedFiledropKey": encrypted_key}],
+            }),
+        );
+        root.set_file_drop(map);
+        dropped = Some((f, body));
+    }
     let root_json = root.encrypted_metadata().expect("root metadata");
     let root_sig = root.metadata_signature().to_owned();
 
@@ -101,7 +145,12 @@ fn build_encrypted_tree(folder: &FakeFolder) -> EncryptedTree {
     assert!(root_back.is_valid());
     let mut info = RootEncryptedFolderInfo::new("Enc");
     info.apply_fetched_root(Some(&root_back), b"");
-    let mut nested = FolderMetadata::from_existing(ctx, b"", &info, b"", FolderType::Nested);
+    let mut nested = if root_back.is_version2_and_up() {
+        FolderMetadata::from_existing(ctx, b"", &info, b"", FolderType::Nested)
+    } else {
+        // Before 2.0 every folder has a metadata key of its own.
+        FolderMetadata::new_empty(ctx, FolderType::Root)
+    };
     assert!(nested.add_encrypted_file(b.clone()));
     let nested_json = nested.encrypted_metadata().expect("nested metadata");
     let nested_sig = nested.metadata_signature().to_owned();
@@ -109,17 +158,24 @@ fn build_encrypted_tree(folder: &FakeFolder) -> EncryptedTree {
     let sub_path = format!("Enc/{}", sub.encrypted_filename);
     let a_path = format!("Enc/{}", a.encrypted_filename);
     let b_path = format!("{sub_path}/{}", b.encrypted_filename);
+    let (a_len, b_len) = (a_body.len() as i64, b_body.len() as i64);
+    let mut bodies = HashMap::from([(a_path.clone(), a_body), (b_path.clone(), b_body)]);
     {
         let mut remote = folder.remote_modifier();
         remote.mkdir("Enc");
         remote.set_e2ee("Enc", true);
-        remote.insert(&a_path, a_body.len() as i64, b'x');
+        remote.insert(&a_path, a_len, b'x');
         remote.mkdir(&sub_path);
         remote.set_e2ee(&sub_path, true);
-        remote.insert(&b_path, b_body.len() as i64, b'x');
+        remote.insert(&b_path, b_len, b'x');
+    }
+    if let Some((f, body)) = dropped {
+        let p = format!("Enc/{}", f.encrypted_filename);
+        folder.remote_modifier().insert(&p, body.len() as i64, b'x');
+        bodies.insert(p, body);
     }
     EncryptedTree {
-        bodies: HashMap::from([(a_path, a_body), (b_path, b_body)]),
+        bodies,
         metadata: HashMap::from([
             ("Enc".to_owned(), (root_json, root_sig)),
             (sub_path, (nested_json, nested_sig)),
@@ -378,7 +434,13 @@ fn serve_writable(folder: &FakeFolder, tree: EncryptedTree) -> Arc<Mutex<E2eeSer
                     return Some(FakeReply::Response(reply));
                 }
                 ("meta-data", "POST" | "PUT") => {
-                    assert_eq!(srv.locks.get(id), Some(&token), "metadata of {id} sent without its lock");
+                    // A nested folder is written under the lock of its
+                    // top-level folder.
+                    assert!(
+                        srv.locks.get(id) == Some(&token)
+                            || (!token.is_empty() && srv.locks.values().any(|t| *t == token)),
+                        "metadata of {id} sent without its lock"
+                    );
                     assert_eq!(method == "POST", !srv.metadata.contains_key(id), "POST is for the first metadata");
                     let body = req.body().as_bytes().map(|b| b.to_vec()).unwrap_or_default();
                     let sig = req
@@ -665,4 +727,235 @@ fn rust_only_metadata_error_keeps_local_files() {
     fail.store(false, Ordering::SeqCst);
     assert!(folder.sync_once());
     assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
+}
+
+/// A second user's keys (certificate self-signed: only its public key
+/// matters to the metadata).
+fn other_user_keys(user: &str) -> Arc<E2eKeys> {
+    let key = nc_e2ee::PrivateKey::generate().expect("key");
+    let kp = rcgen::KeyPair::try_from(key.pkcs8_der()).expect("rcgen key");
+    let cert = rcgen::CertificateParams::new(vec![user.to_owned()])
+        .expect("params")
+        .self_signed(&kp)
+        .expect("certificate");
+    let cert = nc_e2ee::Certificate::from_der(cert.der()).expect("certificate");
+    Arc::new(
+        e2e_keys_from_pem(MNEMONIC, cert.to_pem().as_bytes(), key.to_pem().as_bytes())
+            .expect("keys"),
+    )
+}
+
+/// The top-level folder's metadata as `user` reads it with `keys`.
+fn read_root_as(
+    folder: &FakeFolder,
+    srv: &E2eeServer,
+    user: &str,
+    keys: &Arc<E2eKeys>,
+) -> FolderMetadata {
+    let mut ctx = folder.account().e2e_context();
+    ctx.dav_user = user.to_owned();
+    ctx.keys = Some(keys.clone());
+    let id = folder
+        .current_remote_state()
+        .find("Enc")
+        .unwrap()
+        .numeric_file_id();
+    let (json, sig) = srv.metadata.get(&id).unwrap();
+    FolderMetadata::from_existing(
+        ctx,
+        &ocs_wrap(json),
+        &RootEncryptedFolderInfo::make_default(),
+        sig.as_bytes(),
+        FolderType::Root,
+    )
+}
+
+/// `UpdateE2eeFolderUsersMetadataJob`: adding a user gives the folder a new
+/// metadata key encrypted for both users, and the nested folders are stored
+/// again with it under the same lock; removing the user rotates the key
+/// again and the removed user can no longer read the folder.
+#[test]
+fn rust_only_folder_users_are_added_and_removed() {
+    let mut folder = FakeFolder::with_options(FileInfo::A12_B12_C12_S12(), None, "", false);
+    folder.set_capabilities(e2ee_capabilities());
+    folder.account().set_e2e(Some(keys()));
+    let tree = build_encrypted_tree(&folder);
+    let srv = serve_writable(&folder, tree);
+    assert!(folder.sync_once());
+    let sub_path = mangled_path(&folder, &srv.lock().unwrap(), "Enc/sub");
+    let old_key = read_metadata(&folder, &srv.lock().unwrap(), "Enc")
+        .binary_metadata_key_for_encryption()
+        .to_vec();
+
+    let bob = other_user_keys("bob");
+    let account = folder.account().clone();
+    let journal = folder.sync_journal_handle();
+    let outcome = nc_testutils::folder::run_event_loop(update_folder_users_metadata(
+        &account,
+        &journal,
+        "/",
+        FolderUsersOperation::Add,
+        "Enc",
+        "bob",
+        "Bob",
+        Some(bob.certificate.clone()),
+    ));
+    assert_eq!(outcome.code, 200, "{outcome:?}");
+    assert_eq!(outcome.sub_folders.len(), 1, "{outcome:?}");
+    {
+        let s = srv.lock().unwrap();
+        assert!(s.locks.is_empty(), "locks left: {:?}", s.locks);
+        let root = read_metadata(&folder, &s, "Enc");
+        assert_ne!(root.binary_metadata_key_for_encryption(), &old_key[..]);
+        let mut users = root.folder_user_ids();
+        users.sort();
+        assert_eq!(users, vec!["admin".to_owned(), "bob".to_owned()]);
+        // Bob reads the folder and, with its key, the nested folder.
+        let bob_root = read_root_as(&folder, &s, "bob", &bob);
+        assert!(bob_root.is_valid());
+        assert_eq!(
+            bob_root.binary_metadata_key_for_decryption(),
+            root.binary_metadata_key_for_encryption()
+        );
+        let nested = read_metadata(&folder, &s, &sub_path);
+        assert!(
+            nested
+                .files()
+                .iter()
+                .any(|f| f.original_filename == "b.txt")
+        );
+        assert_eq!(
+            decrypt_on_server(&folder, &s, &sub_path, "b.txt").as_deref(),
+            Some(B_TXT)
+        );
+    }
+
+    let outcome = nc_testutils::folder::run_event_loop(update_folder_users_metadata(
+        &account,
+        &journal,
+        "/",
+        FolderUsersOperation::Remove,
+        "Enc",
+        "bob",
+        "Bob",
+        None,
+    ));
+    assert_eq!(outcome.code, 200, "{outcome:?}");
+    let s = srv.lock().unwrap();
+    assert!(s.locks.is_empty());
+    assert_eq!(
+        read_metadata(&folder, &s, "Enc").folder_user_ids(),
+        vec!["admin".to_owned()]
+    );
+    assert!(
+        !read_root_as(&folder, &s, "bob", &bob).is_valid(),
+        "bob still reads the folder"
+    );
+    assert_eq!(
+        decrypt_on_server(&folder, &s, &sub_path, "b.txt").as_deref(),
+        Some(B_TXT)
+    );
+    drop(s);
+    // The local tree does not change.
+    assert!(folder.sync_once());
+    assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
+}
+
+/// A file dropped through a secure file drop link sits in the folder's
+/// `filedrop` part: the sync moves it into the files under the folder lock
+/// (`UpdateE2eeFolderMetadataJob`), and the next sync downloads it.
+#[test]
+fn rust_only_file_drop_is_moved_into_the_folder() {
+    const DROPPED: &[u8] = b"Dropped through a file drop link\n";
+    let mut folder = FakeFolder::with_options(FileInfo::A12_B12_C12_S12(), None, "", false);
+    folder.set_capabilities(e2ee_capabilities());
+    folder.account().set_e2e(Some(keys()));
+    let ctx = folder.account().e2e_context();
+    let tree = build_encrypted_tree_with(&folder, ctx, Some(("dropped.txt", DROPPED)));
+    let srv = serve_writable(&folder, tree);
+    assert!(folder.sync_once());
+    {
+        let s = srv.lock().unwrap();
+        assert!(s.locks.is_empty(), "locks left: {:?}", s.locks);
+        let root = read_metadata(&folder, &s, "Enc");
+        assert!(!root.is_file_drop_present());
+        assert!(
+            root.files()
+                .iter()
+                .any(|f| f.original_filename == "dropped.txt")
+        );
+    }
+    // another sync needed: the dropped file comes down under its name.
+    for _ in 0..3 {
+        if local_contents(&folder, "Enc/dropped.txt") == DROPPED {
+            break;
+        }
+        assert!(folder.sync_once());
+    }
+    assert_eq!(local_contents(&folder, "Enc/dropped.txt"), DROPPED);
+    assert_eq!(local_contents(&folder, "Enc/a.txt"), A_TXT);
+    assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
+}
+
+/// A folder whose metadata is older than the server's version (1.2 on a
+/// 2.0 server) is migrated once its files are downloaded
+/// (`UpdateMigratedE2eeMetadataJob`): metadata 2.x with the user in it, the
+/// nested folder stored again with the top-level key, the journal records
+/// marked 2.0.
+#[test]
+fn rust_only_metadata_1_2_is_migrated_to_2() {
+    let mut folder = FakeFolder::with_options(FileInfo::A12_B12_C12_S12(), None, "", false);
+    folder.set_capabilities(e2ee_capabilities());
+    folder.account().set_e2e(Some(keys()));
+    let mut ctx = folder.account().e2e_context();
+    ctx.api_version = 1.2;
+    let tree = build_encrypted_tree_with(&folder, ctx, None);
+    let srv = serve_writable(&folder, tree);
+    {
+        let s = srv.lock().unwrap();
+        let id = folder
+            .current_remote_state()
+            .find("Enc")
+            .unwrap()
+            .numeric_file_id();
+        // 1.x: a metadata key of its own, no users.
+        assert!(
+            s.metadata[&id].0.contains("\"metadataKey\""),
+            "{}",
+            s.metadata[&id].0
+        );
+    }
+    for _ in 0..3 {
+        assert!(folder.sync_once());
+    }
+    assert_eq!(local_contents(&folder, "Enc/a.txt"), A_TXT);
+    assert_eq!(local_contents(&folder, "Enc/sub/b.txt"), B_TXT);
+    let s = srv.lock().unwrap();
+    assert!(s.locks.is_empty(), "locks left: {:?}", s.locks);
+    let root = read_metadata(&folder, &s, "Enc");
+    assert!(root.is_version2_and_up(), "not migrated");
+    assert_eq!(root.folder_user_ids(), vec!["admin".to_owned()]);
+    let sub_path = mangled_path(&folder, &s, "Enc/sub");
+    let nested = read_metadata(&folder, &s, &sub_path);
+    assert!(nested.is_version2_and_up(), "nested not migrated");
+    assert_eq!(
+        decrypt_on_server(&folder, &s, &sub_path, "b.txt").as_deref(),
+        Some(B_TXT)
+    );
+    drop(s);
+    let journal = folder.sync_journal_handle();
+    for path in ["Enc", "Enc/sub"] {
+        let rec = journal
+            .get_file_record(path.as_bytes())
+            .unwrap()
+            .expect("record");
+        assert_eq!(
+            rec.e2e_encryption_status,
+            JournalDbEncryptionStatus::EncryptedMigratedV2_0,
+            "{path}"
+        );
+    }
+    let spy = ItemCompletedSpy::new(&mut folder);
+    assert!(folder.sync_once());
+    assert!(spy.is_empty(), "{:?}", spy.items());
 }

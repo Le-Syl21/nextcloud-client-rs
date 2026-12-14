@@ -9,9 +9,11 @@
 //
 // The models do no I/O: each action returns the OCS requests to send
 // ([`Op`]), and the answers come back through `on_reply`. The engine sends
-// them (`Request::Ocs`). End-to-end encryption (secure file drop, the
-// metadata updates of encrypted folders) is not ported: this client does
-// not support encrypted folders.
+// them (`Request::Ocs`). Sharing an end-to-end encrypted top-level folder
+// with a user first adds the user to the folder's metadata
+// (`ShareManager::createE2EeShareJob`: [`ModelEvent::E2eeFolderUser`], run
+// by the engine), then creates the share; secure file drop links are not
+// offered.
 
 //! The share dialog's models: the shares of a file and the sharee search.
 
@@ -393,6 +395,24 @@ pub enum ModelEvent {
         code: i32,
         message: String,
     },
+    /// `ShareManager::createE2EeShareJob` / `slotDeleteE2EeShare`: the user
+    /// must first be added to (removed from) the encrypted folder's
+    /// metadata (`UpdateE2eeFolderUsersMetadataJob`); once done, the
+    /// share model goes on with [`ShareModel::after_e2ee_folder_user`].
+    E2eeFolderUser {
+        user: String,
+        remove: bool,
+        then: E2eeThen,
+    },
+}
+
+/// What follows the metadata step of an encrypted folder's share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eeThen {
+    /// `slotCreateE2eeShareJobFinised`: create the share.
+    Create { sharee: Sharee, password: String },
+    /// Delete the share with this id.
+    Delete(String),
 }
 
 /// The error code and message of a failed answer (`OcsJob::ocsError`).
@@ -1018,7 +1038,37 @@ impl ShareModel {
                 .push(ModelEvent::RequestPasswordForEmailSharee(sharee.clone()));
             return Vec::new();
         }
+        if self.is_secure_file_drop_supported_folder() {
+            // createE2EeShareJob
+            if self.manager {
+                self.events.push(ModelEvent::E2eeFolderUser {
+                    user: sharee.share_with.clone(),
+                    remove: false,
+                    then: E2eeThen::Create {
+                        sharee: sharee.clone(),
+                        password: String::new(),
+                    },
+                });
+            }
+            return Vec::new();
+        }
         self.create_share(sharee, "")
+    }
+
+    /// `isSecureFileDropSupportedFolder()`: an encrypted top-level folder
+    /// with metadata 2.x, which can be shared with users.
+    pub fn is_secure_file_drop_supported_folder(&self) -> bool {
+        self.info.shared_item_type == SharedItemType::EncryptedTopLevelFolder
+            && !self.info.share_disabled_encrypted_folder
+    }
+
+    /// The rest of a share of an encrypted folder once its metadata step
+    /// succeeded: the share is created (or deleted).
+    pub fn after_e2ee_folder_user(&mut self, then: E2eeThen) -> Vec<Op> {
+        match then {
+            E2eeThen::Create { sharee, password } => self.create_share(&sharee, &password),
+            E2eeThen::Delete(id) => self.delete_share_op(&id),
+        }
     }
 
     /// `createNewUserGroupShareWithPassword()`.
@@ -1058,6 +1108,27 @@ impl ShareModel {
         {
             return Vec::new();
         }
+        if self.is_encrypted_item()
+            && let Some(share) = self.share(id)
+            && Share::is_user_group_email_room_or_remote(share.share_type)
+        {
+            // slotDeleteE2EeShare
+            let user = share
+                .share_with
+                .as_ref()
+                .map(|s| s.share_with.clone())
+                .unwrap_or_default();
+            self.events.push(ModelEvent::E2eeFolderUser {
+                user,
+                remove: true,
+                then: E2eeThen::Delete(id.to_owned()),
+            });
+            return Vec::new();
+        }
+        self.delete_share_op(id)
+    }
+
+    fn delete_share_op(&self, id: &str) -> Vec<Op> {
         vec![Op {
             tag: Tag::Deleted { id: id.to_owned() },
             method: "DELETE",

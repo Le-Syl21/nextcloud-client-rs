@@ -1472,3 +1472,16 @@ token; the uploads decrypt with the metadata stored on the server);
 `nc-sync/src/e2ee.rs` (`encryption_status_from_metadata_version`). Both
 paths are proven against the official engine on a real server by
 `tools/e2ee/run-engine-interop.sh` (docs/e2ee-plan.md, E4 and E5).
+
+## E2EE migration, file drop, sharing and GUI (`updatee2eefolderusersmetadatajob.cpp`, `updatee2eefoldermetadatajob.cpp`, `updatemigratede2eemetadatajob.cpp`, `accountsettings.cpp` E2EE parts, `sharemanager.cpp` E2EE shares; no upstream unit test)
+
+rust_only: `nc-testutils/tests/rust_only_e2ee.rs`
+(`rust_only_folder_users_are_added_and_removed`: Add, then Remove, the
+nested folder re-encrypted under the top-level lock, the other user reads
+the folder only while added; `rust_only_file_drop_is_moved_into_the_folder`;
+`rust_only_metadata_1_2_is_migrated_to_2`), `nc-daemon/src/e2ee.rs`
+(`official_keychain_items_are_imported`), `nc-gui/src/share/tests.rs`
+(`e2ee_top_level_folder_share_updates_the_metadata_first`,
+`e2ee_folder_without_v2_metadata_is_not_shared`). Real server:
+`tools/e2ee/run-engine-interop.sh` (matrix rows 5–8) and the GUI walk
+`tools/guitest/e2ee.sh` (docs/e2ee-plan.md, E6).

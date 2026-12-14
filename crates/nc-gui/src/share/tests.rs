@@ -1293,3 +1293,65 @@ fn empty_search_does_not_fetch() {
     assert!(model.fetch().is_none());
     assert!(!model.fetch_ongoing);
 }
+
+/// `ShareManager::createE2EeShareJob` / `slotDeleteE2EeShare`: sharing an
+/// encrypted top-level folder first updates its metadata (an event for the
+/// engine), then the share is created or deleted.
+#[test]
+fn e2ee_top_level_folder_share_updates_the_metadata_first() {
+    let (mut h, _) = setup();
+    let mut info = h.info(TEST_FILE_NAME);
+    info.shared_item_type = SharedItemType::EncryptedTopLevelFolder;
+    let (mut model, ops) = ShareModel::new(info, today());
+    run(&mut model, &mut h, ops);
+    assert!(model.is_secure_file_drop_supported_folder());
+    model.events.clear();
+    let sharee = Sharee::new("bob", "Bob", st::USER);
+    assert!(model.create_new_user_group_share(&sharee).is_empty());
+    let then = match model.events.pop() {
+        Some(ModelEvent::E2eeFolderUser { user, remove, then }) => {
+            assert_eq!(user, "bob");
+            assert!(!remove);
+            then
+        }
+        e => panic!("expected the metadata step, got {e:?}"),
+    };
+    assert_eq!(h.share_count(), 0);
+    let ops = model.after_e2ee_folder_user(then);
+    run(&mut model, &mut h, ops);
+    assert_eq!(h.share_count(), 1);
+    let id = model
+        .shares()
+        .iter()
+        .find(|s| s.share_type == st::USER)
+        .map(|s| s.id.clone())
+        .expect("the user share");
+    assert!(model.delete_share(&id).is_empty());
+    let then = match model.events.pop() {
+        Some(ModelEvent::E2eeFolderUser { user, remove, then }) => {
+            assert_eq!(user, "bob");
+            assert!(remove);
+            then
+        }
+        e => panic!("expected the metadata step, got {e:?}"),
+    };
+    let ops = model.after_e2ee_folder_user(then);
+    run(&mut model, &mut h, ops);
+    assert_eq!(h.share_count(), 0);
+}
+
+/// A 1.x encrypted folder (`_isShareDisabledEncryptedFolder`) or a nested
+/// encrypted folder cannot be shared with users.
+#[test]
+fn e2ee_folder_without_v2_metadata_is_not_shared() {
+    let (h, _) = setup();
+    let mut info = h.info(TEST_FILE_NAME);
+    info.shared_item_type = SharedItemType::EncryptedTopLevelFolder;
+    info.share_disabled_encrypted_folder = true;
+    let (model, _) = ShareModel::new(info, today());
+    assert!(!model.is_secure_file_drop_supported_folder());
+    let mut info = h.info(TEST_FILE_NAME);
+    info.shared_item_type = SharedItemType::EncryptedFolder;
+    let (model, _) = ShareModel::new(info, today());
+    assert!(!model.is_secure_file_drop_supported_folder());
+}

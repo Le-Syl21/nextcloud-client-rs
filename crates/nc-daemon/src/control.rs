@@ -318,6 +318,44 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<TransferLimit>,
     },
+    /// The end-to-end encryption state of an account (the encryption
+    /// message of `AccountSettings`).
+    E2eeStatus {
+        account: String,
+    },
+    /// Sets end-to-end encryption up: the keys stored on the server, read
+    /// with `mnemonic`, or new keys (`generate`, first device; the answer
+    /// carries the new mnemonic, to show once). The encrypted folders then
+    /// leave the blacklist and sync.
+    E2eeSetup {
+        account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mnemonic: Option<Secret>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        generate: bool,
+    },
+    /// The stored mnemonic of an account ("Display mnemonic").
+    E2eeMnemonic {
+        account: String,
+    },
+    /// Forgets the keys on this device (`forgetSensitiveData`): the
+    /// encrypted folders go back to the blacklist (`removeLocalE2eFiles`).
+    E2eeForget {
+        account: String,
+    },
+    /// "Encrypt" on an empty synced folder (absolute local path).
+    EncryptFolder {
+        path: String,
+    },
+    /// Adds a user to (or removes one from) the metadata of an encrypted
+    /// top-level folder (absolute local path): the first step of sharing it
+    /// (`ShareManager::createE2EeShareJob`, `slotDeleteE2EeShare`).
+    E2eeFolderUser {
+        path: String,
+        user: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
+    },
 }
 
 /// The pin states a user can set (`PinState`).

@@ -655,6 +655,20 @@ impl SyncEngine {
             // TODO: We need to rollback changes done to metadata in case we have an active lock, this needs to be implemented on the server first
             crate::e2ee::unlock_stale_folders(&self.account, &self.journal).await;
         }
+        // Encrypted folders whose metadata is older than what the server
+        // wants are discovered again, so that they get migrated.
+        let current_encryption_status = crate::item::to_db_encryption_status(
+            crate::item::from_end_to_end_encryption_api_version(
+                self.account.capabilities().client_side_encryption_version(),
+            ),
+        );
+        let journal = self.journal.clone();
+        let _ = self
+            .journal
+            .list_all_e2ee_folders_with_encryption_status_less_than(
+                current_encryption_status as i32,
+                |record| journal.schedule_path_for_remote_discovery(&record.path),
+            );
         self.another_sync_needed = AnotherSyncNeeded::NoFollowUpSync;
         let state = Rc::new(RefCell::new(SyncState {
             sync_items: Vec::new(),

@@ -297,6 +297,28 @@ pub fn handle(
                 Err(e) => answer(reply, error(e.to_string())),
             }
         }
+        Request::E2eeStatus { account } => e2ee_status(ctx, account, reply),
+        Request::E2eeSetup {
+            account,
+            mnemonic,
+            generate,
+        } => e2ee_setup(fm, ctx, account, mnemonic.map(|m| m.0), generate, tx, reply),
+        Request::E2eeMnemonic { account } => {
+            let store = store_of(&ctx);
+            match manage::e2ee_stored_keys(&ctx, &account, store.as_deref()) {
+                Ok(Some(keys)) => answer(
+                    reply,
+                    json!({"ok": true, "mnemonic": keys.mnemonic.as_str()}),
+                ),
+                Ok(None) => answer(reply, error("end-to-end encryption is not set up here")),
+                Err(e) => answer(reply, error(e.to_string())),
+            }
+        }
+        Request::E2eeForget { account } => e2ee_forget(fm, ctx, &account, tx, reply),
+        Request::EncryptFolder { path } => encrypt_folder(fm, &path, tx, reply),
+        Request::E2eeFolderUser { path, user, remove } => {
+            e2ee_folder_user(fm, &path, user, remove, reply)
+        }
         Request::Show | Request::LoginLink { .. } => {
             answer(reply, error("this program has no window to show"))
         }
@@ -635,6 +657,200 @@ fn ocs(
                 "message": message,
             }),
         );
+    });
+}
+
+/// Asks the event loop for a sync of `alias` (`scheduleFolder`).
+fn schedule_sync(tx: &UnboundedSender<Event>, alias: String) {
+    let (answer_tx, _) = oneshot::channel();
+    let _ = tx.send(Event::Control(
+        Request::SyncNow {
+            folder: Some(alias),
+        },
+        answer_tx,
+    ));
+}
+
+/// The folders of an account: alias and journal.
+fn folders_of(
+    fm: &FolderMan,
+    account: &str,
+) -> Vec<(String, std::sync::Arc<nc_journal::journal::SyncJournalDb>)> {
+    fm.map()
+        .values()
+        .filter(|f| f.account_id() == account)
+        .map(|f| (f.alias().to_owned(), f.journal().clone()))
+        .collect()
+}
+
+/// `e2ee-status`.
+fn e2ee_status(ctx: Context, account: String, reply: Reply) {
+    tokio::task::spawn_local(async move {
+        let store = store_of(&ctx);
+        match manage::e2ee_status(&ctx, &account, store.as_deref()).await {
+            Ok(s) => answer(
+                reply,
+                json!({
+                    "ok": true,
+                    "available": s.available,
+                    "api_version": s.api_version,
+                    "set_up": s.stored_fingerprint.is_some(),
+                    "fingerprint": s.stored_fingerprint,
+                    "keys_on_server": s.keys_on_server,
+                }),
+            ),
+            Err(e) => answer(reply, error(e.to_string())),
+        }
+    });
+}
+
+/// `e2ee-setup`: `ClientSideEncryption::initialize` with the user's answer,
+/// the keys stored, given to the running account, then
+/// `slotPossiblyUnblacklistE2EeFoldersAndRestartSync`.
+fn e2ee_setup(
+    fm: &FolderMan,
+    ctx: Context,
+    account: String,
+    mnemonic: Option<String>,
+    generate: bool,
+    tx: &UnboundedSender<Event>,
+    reply: Reply,
+) {
+    let live = match account_of(fm, &account) {
+        Ok(a) => a,
+        Err(e) => return answer(reply, e),
+    };
+    let folders = folders_of(fm, &account);
+    let tx = tx.clone();
+    tokio::task::spawn_local(async move {
+        let store = store_of(&ctx);
+        let mnemonic = mnemonic.map(zeroize::Zeroizing::new);
+        match manage::e2ee_setup(
+            &ctx,
+            &account,
+            mnemonic.as_deref().map(String::as_str),
+            generate,
+            store.as_deref(),
+        )
+        .await
+        {
+            Ok((init, _source)) => {
+                live.set_e2e(Some(std::sync::Arc::new(init.keys().clone())));
+                for (alias, journal) in folders {
+                    let unblacklisted = crate::selective_sync::unblacklist_e2ee_folders(&journal);
+                    if !unblacklisted.is_empty() {
+                        log::info!(target: LOG, "{alias}: end-to-end encrypted folders leave the blacklist: {unblacklisted:?}");
+                    }
+                    schedule_sync(&tx, alias);
+                }
+                let generated = match &init {
+                    crate::e2ee::Initialized::Generated(k) => Some(k.mnemonic.to_string()),
+                    crate::e2ee::Initialized::Fetched(_) => None,
+                };
+                answer(reply, json!({"ok": true, "mnemonic": generated}));
+            }
+            Err(e) => answer(reply, error(e.to_string())),
+        }
+    });
+}
+
+/// `e2ee-forget`: `forgetSensitiveData`, then `removeLocalE2eFiles` on
+/// each folder of the account.
+fn e2ee_forget(
+    fm: &mut FolderMan,
+    ctx: Context,
+    account: &str,
+    tx: &UnboundedSender<Event>,
+    reply: Reply,
+) {
+    let store = store_of(&ctx);
+    match manage::e2ee_forget(&ctx, account, store.as_deref()) {
+        Ok(n) => {
+            if let Ok(live) = account_of(fm, account) {
+                live.set_e2e(None);
+            }
+            for (alias, journal) in folders_of(fm, account) {
+                let changed = crate::selective_sync::blacklist_e2ee_folders(&journal);
+                if !changed.is_empty() {
+                    log::info!(target: LOG, "{alias}: end-to-end encrypted folders go to the blacklist: {changed:?}");
+                    // as `FolderStatusModel::slotApplySelectiveSync`: the
+                    // local copies are found by the next local discovery
+                    if let Some(f) = fm.folder_mut(&alias) {
+                        if f.is_busy() {
+                            f.slot_terminate_sync();
+                        }
+                        for p in &changed {
+                            f.schedule_path_for_local_discovery(p.trim_end_matches('/'));
+                        }
+                    }
+                    schedule_sync(tx, alias);
+                }
+            }
+            answer(reply, json!({"ok": true, "deleted": n}));
+        }
+        Err(e) => answer(reply, error(e.to_string())),
+    }
+}
+
+/// The folder of a local path and the path inside it.
+fn folder_and_relative<'a>(
+    fm: &'a FolderMan,
+    path: &str,
+) -> Result<(&'a crate::folder::Folder, String), Response> {
+    let folder = fm
+        .folder_for_path(path)
+        .ok_or_else(|| error(format!("{path} is not in a synced folder")))?;
+    let clean = nc_sync::touched_files::clean_path(path);
+    let relative = clean
+        .strip_prefix(&folder.clean_path())
+        .unwrap_or_default()
+        .trim_matches('/')
+        .to_owned();
+    if relative.is_empty() {
+        return Err(error("the synced folder itself cannot be used here"));
+    }
+    Ok((folder, relative))
+}
+
+/// `encrypt-folder`: `AccountSettings::slotMarkSubfolderEncrypted`.
+fn encrypt_folder(fm: &FolderMan, path: &str, tx: &UnboundedSender<Event>, reply: Reply) {
+    let (folder, relative) = match folder_and_relative(fm, path) {
+        Ok(f) => f,
+        Err(e) => return answer(reply, e),
+    };
+    let account = folder.account().clone();
+    let journal = folder.journal().clone();
+    let local = folder.path().to_owned();
+    let remote = folder.remote_path().to_owned();
+    let alias = folder.alias().to_owned();
+    let tx = tx.clone();
+    tokio::task::spawn_local(async move {
+        match crate::e2ee::encrypt_folder(&account, &journal, &local, &remote, &relative).await {
+            Ok(()) => {
+                schedule_sync(&tx, alias);
+                answer(reply, json!({"ok": true, "path": relative}));
+            }
+            Err(e) => answer(reply, error(e)),
+        }
+    });
+}
+
+/// `e2ee-folder-user`: `UpdateE2eeFolderUsersMetadataJob` for a share.
+fn e2ee_folder_user(fm: &FolderMan, path: &str, user: String, remove: bool, reply: Reply) {
+    let (folder, relative) = match folder_and_relative(fm, path) {
+        Ok(f) => f,
+        Err(e) => return answer(reply, e),
+    };
+    let account = folder.account().clone();
+    let journal = folder.journal().clone();
+    let remote = folder.remote_path().to_owned();
+    tokio::task::spawn_local(async move {
+        match crate::e2ee::update_folder_user(&account, &journal, &remote, &relative, &user, remove)
+            .await
+        {
+            Ok(()) => answer(reply, json!({"ok": true})),
+            Err(e) => answer(reply, error(e)),
+        }
     });
 }
 

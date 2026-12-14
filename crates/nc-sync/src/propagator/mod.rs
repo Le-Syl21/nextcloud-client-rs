@@ -55,7 +55,7 @@ use futures_util::StreamExt;
 use futures_util::future::LocalBoxFuture;
 use futures_util::stream::FuturesUnordered;
 use nc_dav::{Account, NetworkError};
-use nc_journal::csync::ItemType;
+use nc_journal::csync::{ItemEncryptionStatus, ItemType};
 use nc_journal::journal::{
     ConflictRecord, ErrorCategory as BlacklistCategory, SyncJournalDb,
     SyncJournalErrorBlacklistRecord,
@@ -333,6 +333,15 @@ pub(crate) enum ItemKind {
     Download,
     UploadV1,
     UploadNg,
+    /// `UpdateE2eeFolderMetadataJob(item, encryptedRemotePath)`: a file
+    /// drop moved into the folder's files, or the metadata stored in the
+    /// version the server wants (below 2.0). A `PropagatorJob`: the item is
+    /// not reported done by it.
+    UpdateE2eeFolderMetadata(String),
+    /// `UpdateMigratedE2eeMetadataJob(item, fullRemotePath, remotePath)`:
+    /// a top-level encrypted folder and the folders below it moved to
+    /// metadata 2.x.
+    UpdateMigratedE2eeMetadata(String),
 }
 
 struct ItemJob {
@@ -342,6 +351,9 @@ struct ItemJob {
     delete_existing: bool,
     /// `PropagateLocalRemove::_deleteToClientTrashBin`.
     delete_to_client_trash_bin: Vec<String>,
+    /// `UpdateMigratedE2eeMetadataJob::_subJobItems`: the folders below
+    /// whose encryption status the migration sets, by encrypted name.
+    sub_job_items: Vec<(String, SyncFileItemPtr)>,
 }
 
 struct CompositeJob {
@@ -1134,6 +1146,7 @@ impl Propagator {
                 parallelism: Parallelism::WaitForFinished,
                 delete_existing: false,
                 delete_to_client_trash_bin: Vec::new(),
+                sub_job_items: Vec::new(),
             })));
         }
         let kind = match instruction {
@@ -1179,8 +1192,16 @@ impl Propagator {
                 }
             }
             Instruction::UpdateVfsMetadata => ItemKind::VfsUpdateMetadata,
-            // (UPDATE_ENCRYPTION_METADATA needs E2EE.)
-            Instruction::UpdateEncryptionMetadata => return None,
+            Instruction::UpdateEncryptionMetadata => {
+                let root = item
+                    .borrow()
+                    .file
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                ItemKind::UpdateMigratedE2eeMetadata(self.shared.full_remote_path(&root))
+            }
             Instruction::Ignore | Instruction::Error => ItemKind::Ignore,
             Instruction::None
             | Instruction::Eval
@@ -1200,6 +1221,7 @@ impl Propagator {
             parallelism,
             delete_existing,
             delete_to_client_trash_bin: Vec::new(),
+            sub_job_items: Vec::new(),
         })))
     }
 
@@ -1526,7 +1548,103 @@ impl Propagator {
             self.composite_append_job(sub, dir_job);
         }
         directories.push((format!("{destination}/"), dir_job));
-        // (file drop / E2EE metadata migration jobs need E2EE)
+        let (file_drop, need_update) = {
+            let i = item.borrow();
+            (i.is_file_drop_detected, i.is_encrypted_metadata_need_update)
+        };
+        if file_drop {
+            let job =
+                self.new_plain_item_job(item, ItemKind::UpdateE2eeFolderMetadata(file.clone()));
+            let sub = self.directory(dir_job).sub_jobs;
+            self.composite_append_job(sub, job);
+            item.borrow_mut().instruction = Instruction::UpdateMetadata;
+            self.shared.another_sync_needed.set(true);
+        } else if need_update {
+            self.process_e2ee_metadata_migration(item, directories);
+        }
+    }
+
+    /// An item job made by the propagator itself, waiting for the jobs
+    /// before it (`WaitForFinished`, like the E2EE update jobs).
+    fn new_plain_item_job(&mut self, item: &SyncFileItemPtr, kind: ItemKind) -> JobId {
+        self.add_node(NodeKind::Item(ItemJob {
+            item: item.clone(),
+            kind,
+            parallelism: Parallelism::WaitForFinished,
+            delete_existing: false,
+            delete_to_client_trash_bin: Vec::new(),
+            sub_job_items: Vec::new(),
+        }))
+    }
+
+    /// `processE2eeMetadataMigration`: one `UpdateMigratedE2eeMetadataJob`
+    /// per top-level folder (the nested folders join it), or an
+    /// `UpdateE2eeFolderMetadataJob` per folder below metadata 2.0.
+    fn process_e2ee_metadata_migration(
+        &mut self,
+        item: &SyncFileItemPtr,
+        directories: &[(String, JobId)],
+    ) {
+        let (capability, file, encrypted_file_name) = {
+            let i = item.borrow();
+            (
+                i.e2e_encryption_server_capability,
+                i.file.clone(),
+                i.encrypted_file_name.clone(),
+            )
+        };
+        let current_dir_job = directories.last().expect("root").1;
+        if capability as i32 >= ItemEncryptionStatus::EncryptedMigratedV2_0 as i32 {
+            // migrating to v2.0+
+            let root_path = file.split('/').next().unwrap_or_default().to_owned();
+            let root_with_slash = format!("{root_path}/");
+            let found = directories
+                .iter()
+                .rev()
+                .find(|(p, _)| *p == root_with_slash)
+                .map(|(_, d)| *d);
+            let mut top_level_item = item.clone();
+            let mut existing = None;
+            if let Some(d) = found {
+                top_level_item = self.directory(d).item.clone();
+                let sub = self.directory(d).sub_jobs;
+                existing = self.composite(sub).jobs_to_do.iter().copied().find(|j| {
+                    matches!(
+                        &self.nodes[*j].kind,
+                        NodeKind::Item(ItemJob {
+                            kind: ItemKind::UpdateMigratedE2eeMetadata(_),
+                            ..
+                        })
+                    )
+                });
+            }
+            let is_top = Rc::ptr_eq(item, &top_level_item);
+            let job = match existing {
+                Some(j) => j,
+                None => {
+                    let full = self.shared.full_remote_path(&root_path);
+                    let j = self.new_plain_item_job(
+                        &top_level_item,
+                        ItemKind::UpdateMigratedE2eeMetadata(full),
+                    );
+                    self.composite_append_job(self.directory(current_dir_job).sub_jobs, j);
+                    j
+                }
+            };
+            if !is_top && let NodeKind::Item(j) = &mut self.nodes[job].kind {
+                j.sub_job_items.push((encrypted_file_name, item.clone()));
+            }
+        } else {
+            // migrating to v1.2
+            let remote = if encrypted_file_name.is_empty() {
+                file
+            } else {
+                encrypted_file_name
+            };
+            let j = self.new_plain_item_job(item, ItemKind::UpdateE2eeFolderMetadata(remote));
+            self.composite_append_job(self.directory(current_dir_job).sub_jobs, j);
+        }
+        item.borrow_mut().instruction = Instruction::UpdateMetadata;
     }
 
     /// `startFilePropagation`.
@@ -2221,6 +2339,24 @@ impl Propagator {
                 self.spawn(id, Box::pin(upload::upload(ctx, true)));
                 None
             }
+            ItemKind::UpdateE2eeFolderMetadata(path) => {
+                self.spawn(
+                    id,
+                    Box::pin(encrypted::update_e2ee_folder_metadata(ctx, path)),
+                );
+                None
+            }
+            ItemKind::UpdateMigratedE2eeMetadata(path) => {
+                let subs = match &self.nodes[id].kind {
+                    NodeKind::Item(j) => j.sub_job_items.clone(),
+                    _ => Vec::new(),
+                };
+                self.spawn(
+                    id,
+                    Box::pin(encrypted::update_migrated_e2ee_metadata(ctx, path, subs)),
+                );
+                None
+            }
         };
         if let Some(outcome) = sync_outcome {
             self.apply_tree_ops();
@@ -2289,6 +2425,19 @@ impl Propagator {
         debug_assert!(self.nodes[id].state != JobState::Finished);
         self.nodes[id].state = JobState::Finished;
         let item = self.item_job(id).item.clone();
+        if matches!(
+            self.item_job(id).kind,
+            ItemKind::UpdateE2eeFolderMetadata(_)
+        ) {
+            // A PropagatorJob: `finished(status)` only, the directory job
+            // reports the item.
+            item.borrow_mut().status = done.status;
+            if item.borrow().error_string.is_empty() {
+                item.borrow_mut().error_string = done.error_string.clone();
+            }
+            self.emit_job_finished(id, done.status);
+            return;
+        }
         let status = {
             let mut i = item.borrow_mut();
             i.status = done.status;

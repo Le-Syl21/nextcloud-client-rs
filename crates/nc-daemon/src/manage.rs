@@ -928,6 +928,18 @@ pub fn take_over(
     let settings = ctx.load()?;
     let mut ours = crate::account_config::load_account(&settings, &out.account_id)
         .ok_or_else(|| ManageError::Usage(format!("account {} vanished", out.account_id)))?;
+    // The end-to-end encryption identity goes along (the official items
+    // are only read, so the hand-back has nothing to undo).
+    let vault =
+        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
+    match vault.import_official(&out.official_account, &ours) {
+        Ok(true) => log::info!(
+            "imported the official client's end-to-end encryption keys for account {}",
+            ours.id
+        ),
+        Ok(false) => {}
+        Err(e) => log::warn!("cannot import the official client's end-to-end encryption keys: {e}"),
+    }
     let secret = store.and_then(
         |s| match official_client_app_password(s, &out.official_account) {
             Ok(p) => p,

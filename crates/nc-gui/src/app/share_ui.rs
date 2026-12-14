@@ -18,8 +18,8 @@ use serde_json::Value;
 use super::{App, Dialog};
 use crate::calls::{Call, error_of};
 use crate::share::{
-    ModelEvent, Op, PermissionMode, Share, ShareIcon, ShareModel, Sharee, ShareeModel, Variant,
-    share_type as st,
+    E2eeThen, ModelEvent, Op, PermissionMode, Share, ShareIcon, ShareModel, Sharee, ShareeModel,
+    Variant, share_type as st,
 };
 
 /// `ShareeModel`'s `_searchRateLimitingTimer`.
@@ -91,10 +91,12 @@ impl ShareDialog {
             .unwrap_or_else(|| self.local_path.clone())
     }
 
-    /// The model's signals, shown.
-    fn drain_events(&mut self) {
+    /// The model's signals, shown; the metadata steps of an encrypted
+    /// folder's shares are returned for the engine.
+    fn drain_events(&mut self) -> Vec<(String, bool, E2eeThen)> {
+        let mut e2ee = Vec::new();
         let Some(model) = &mut self.model else {
-            return;
+            return e2ee;
         };
         for e in std::mem::take(&mut model.events) {
             match e {
@@ -120,8 +122,13 @@ impl ShareDialog {
                         .into_owned(),
                     );
                 }
+                ModelEvent::E2eeFolderUser { user, remove, then } => {
+                    self.info = Some(t!("share_e2ee_updating").into_owned());
+                    e2ee.push((user, remove, then));
+                }
             }
         }
+        e2ee
     }
 }
 
@@ -212,11 +219,44 @@ impl App {
                 }
                 Vec::new()
             }
+            // slotCreateE2eeShareJobFinised
+            Call::ShareE2ee(id, then) if id == d.id => {
+                d.info = None;
+                match (error_of(v), &mut d.model) {
+                    (None, Some(m)) => m.after_e2ee_folder_user(then),
+                    (Some(e), _) => {
+                        d.messages
+                            .push(t!("share_e2ee_failed", error = e).into_owned());
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
+            }
             _ => return,
         };
-        d.drain_events();
+        let e2ee = d.drain_events();
         let id = d.id;
         self.send_share_ops(id, ops);
+        self.send_e2ee_steps(id, e2ee);
+    }
+
+    /// `UpdateE2eeFolderUsersMetadataJob` of an encrypted folder's share,
+    /// run by the engine (`e2ee-folder-user`).
+    fn send_e2ee_steps(&mut self, id: u64, steps: Vec<(String, bool, E2eeThen)>) {
+        let Some(Dialog::Share(d)) = &self.dialog else {
+            return;
+        };
+        let path = d.local_path.clone();
+        for (user, remove, then) in steps {
+            self.call(
+                Call::ShareE2ee(id, then),
+                Request::E2eeFolderUser {
+                    path: path.clone(),
+                    user,
+                    remove,
+                },
+            );
+        }
     }
 
     pub(super) fn share_ui(&mut self, ui: &mut egui::Ui) {
@@ -228,10 +268,12 @@ impl App {
         match out {
             Some(Out::Close) => self.dialog = None,
             Some(Out::Ops(ops)) => {
-                if let Some(Dialog::Share(d)) = &mut self.dialog {
-                    d.drain_events();
-                }
+                let e2ee = match &mut self.dialog {
+                    Some(Dialog::Share(d)) => d.drain_events(),
+                    _ => Vec::new(),
+                };
                 self.send_share_ops(id, ops);
+                self.send_e2ee_steps(id, e2ee);
             }
             Some(Out::Sharees(op)) => self.send_share_ops(id, vec![op]),
             None => {}
@@ -294,7 +336,9 @@ fn share_dialog_ui(d: &mut ShareDialog, ui: &mut egui::Ui) -> Option<Out> {
     }
     if !model.sharing_enabled() {
         ui.label(t!("share_disabled"));
-    } else if model.info.share_disabled_encrypted_folder || model.is_encrypted_item() {
+    } else if model.info.share_disabled_encrypted_folder
+        || (model.is_encrypted_item() && !model.is_secure_file_drop_supported_folder())
+    {
         ui.label(t!("share_encrypted"));
     } else if !model.can_share() {
         ui.label(t!("share_not_allowed"));

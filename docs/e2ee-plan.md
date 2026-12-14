@@ -1,11 +1,11 @@
 # End-to-end encryption (E2EE) plan
 
-Status, 2026-12-14: E0–E5 done (crypto, folder metadata, account keys,
-engine read and write paths), each proven against the official client's
-own code; E6–E7 remain, and of E5 the `UPDATE_ENCRYPTION_METADATA` jobs
-(1.x → 2.x migration, file drop) are left for E6 with the sharing work.
-With keys, encrypted folders are synced both ways; without keys they stay
-blacklisted as before. Phases are marked done in §9 as they land.
+Status, 2026-12-14: E0–E6 done (crypto, folder metadata, account keys,
+engine read and write paths, migration, file drop, sharing, GUI), each
+proven against the official client's own code; E7 (acceptance) is the
+matrix of §8.3 scripted in `tools/itest/run-e2ee.sh`, with the rows that
+cannot be proven here listed there. With keys, encrypted folders are
+synced both ways; without keys they stay blacklisted as before.
 
 Goal: end-to-end encryption the way the official client does it, so that a
 folder encrypted by `nc-client`/`ncsyncd` is readable by the official
@@ -680,9 +680,8 @@ never works) and an unreadable one is dropped (upstream then never starts
 the sync); a failed metadata setup unlocks before reporting. The MIME type
 of a new file comes from its extension (`mime_guess`), upstream's
 `QMimeDatabase` also sniffs the content; the type is only informative.
-Not ported: `UpdateE2eeFolderMetadataJob` / `UpdateMigratedE2eeMetadataJob`
-(`UPDATE_ENCRYPTION_METADATA`: 1.x → 2.x migration and file drop), whose
-instruction is still skipped; with sharing in E6.
+`UpdateE2eeFolderMetadataJob` / `UpdateMigratedE2eeMetadataJob`
+(`UPDATE_ENCRYPTION_METADATA`) moved to E6.
 
 Proof (`tools/e2ee/run-engine-interop.sh`, 2026-12-14, NC 34.0.7 +
 end_to_end_encryption 2.6.0, metadata 2.x, 23 checks, 0 failure): after
@@ -705,11 +704,49 @@ FakeServer: `rust_only_local_changes_in_encrypted_folder_are_uploaded_encrypted`
 (token on every write and metadata upload, growing counters, all locks
 released, uploads decrypt with the stored metadata).
 
-### E6. Sharing and GUI
+### E6. Migration, file drop, sharing and GUI — done
 
 `UpdateE2eeFolderUsersMetadataJob`, share dialog, E2EE panel, mnemonic
 dialogs, "Encrypt" action, "Forget"; takeover/handback of the E2EE keychain
-entries. Proof: matrix row 7; GUI bench (`tools/guitest`).
+entries. Proof: matrix rows 5–8; GUI bench (`tools/guitest`).
+
+Done: `nc_sync::e2ee::update_folder_users_metadata`
+(`UpdateE2eeFolderUsersMetadataJob`: Add, Remove, ReEncrypt; the user's
+certificate fetched from the server when not given; the nested folders
+re-encrypted with the new metadata key under the top-level lock, then
+one unlock); in the propagator the `UPDATE_ENCRYPTION_METADATA` dispatch
+of `PropagateDirectory` (`UpdateE2eeFolderMetadataJob` for a file drop or
+a 1.x folder below API 2.0, `UpdateMigratedE2eeMetadataJob` per
+top-level folder from API 2.0, which adds the account's own certificate
+and re-encrypts the nested folders), and the sync start schedules every
+encrypted folder whose stored status is below the server's for remote
+discovery (`listAllE2eeFoldersWithEncryptionStatusLessThan`), without
+which the migration never starts. The daemon answers `e2ee-status`,
+`e2ee-setup` (new keys or the mnemonic; the keys go to the running
+account, the encrypted folders leave the blacklist and sync),
+`e2ee-mnemonic`, `e2ee-forget` (`removeLocalE2eFiles`: the top-most
+encrypted folders go to the blacklist and to
+`E2eFoldersToRemoveFromBlacklist`), `encrypt-folder` and
+`e2ee-folder-user`. The GUI has the account's encryption section (set
+up, enter the mnemonic of another device, display, forget with the
+upstream warning), the mnemonic dialog (selectable monospace block, copy,
+"I wrote the 12 words down" before closing after a generation), "Encrypt
+a folder…" in the folder menu, and the share dialog of an encrypted
+top-level folder with 2.x metadata creates and deletes user shares after
+the metadata step (`createE2EeShareJob`, `slotDeleteE2EeShare`); links
+stay unavailable there, as upstream offers no secure file drop link from
+the desktop. `ncsync sync --e2ee-share PATH=USER` / `--e2ee-unshare` are
+the command-line form. The takeover copies the official client's
+`_e2e-private`, `_e2e-certificate` and `_e2e-mnemonic` QtKeychain items
+(read only, checked to match) when ours has no keys; the hand-back has
+nothing to undo.
+
+Deviations: the entered mnemonic is lower-cased with single spaces
+before it is stored (upstream stores it as typed while the v1 metadata
+checksums use it as stored, so a mistyped case would make a 1.x folder
+unreadable to the other devices); "Encrypt a folder…" lists the first
+level of the synced folder (upstream has a context menu on any folder in
+the folder tree).
 
 ### E7. Acceptance
 

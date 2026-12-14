@@ -3314,6 +3314,7 @@ dependencies = [
  "nc-platform",
  "nc-sync",
  "percent-encoding",
+ "rcgen",
  "rusqlite",
  "serde_json",
  "tempfile",

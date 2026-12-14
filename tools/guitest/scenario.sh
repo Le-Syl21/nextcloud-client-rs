@@ -20,7 +20,8 @@ cfg=$XDG_CONFIG_HOME/ncsyncd/ncsyncd.cfg
 mkdir -p "$(dirname "$cfg")"
 if [ "$scenario" != wizard ]; then
     # no Secret Service in the container: the app password comes from a file
-    printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=admin\n0\\url=%s\n0\\webflow_user=admin\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' "${NCRS_URL:-http://127.0.0.1:18080}" > "$cfg"
+    u="${NCRS_USER:-admin}"
+    printf '[Accounts]\n0\\authType=webflow\n0\\dav_user=%s\n0\\url=%s\n0\\webflow_user=%s\n0\\ncsyncd_passwordFile=/w/app-password\nversion=13\n' "$u" "${NCRS_URL:-http://127.0.0.1:18080}" "$u" > "$cfg"
     ncsync folder add "$HOME/Nextcloud" >/dev/null
 fi
 case "$scenario" in

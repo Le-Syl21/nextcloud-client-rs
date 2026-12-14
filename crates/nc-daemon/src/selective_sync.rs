@@ -145,6 +145,58 @@ pub fn black_list(journal: &SyncJournalDb) -> Result<Vec<String>, SelectiveSyncE
 /// that discovery blacklisted because end-to-end encryption was not set up
 /// leave the blacklist and are scheduled for remote discovery. Returns the
 /// folders that left the blacklist.
+/// `Folder::removeLocalE2eFiles`: the top-most encrypted folders go to the
+/// blacklist (their local copies are removed by the next sync) and to
+/// `E2eFoldersToRemoveFromBlacklist`, so that setting E2EE up again brings
+/// them back. Returns the paths that changed (scheduled for discovery).
+pub fn blacklist_e2ee_folders(journal: &SyncJournalDb) -> Vec<String> {
+    let mut encrypted = Vec::new();
+    let _ = journal.get_files_below_path(b"", |rec| {
+        if rec.is_valid() && rec.is_e2e_encrypted() && rec.is_directory() {
+            encrypted.push(rec.path_str());
+        }
+    });
+    // only the root-most encrypted folders
+    let tops: Vec<String> = encrypted
+        .iter()
+        .filter(|p| {
+            !encrypted
+                .iter()
+                .any(|q| *q != **p && p.starts_with(&format!("{q}/")))
+        })
+        .map(|p| format!("{p}/"))
+        .collect();
+    if tops.is_empty() {
+        return Vec::new();
+    }
+    let existing = journal
+        .get_selective_sync_list(SelectiveSyncListType::BlackList)
+        .unwrap_or_default();
+    let mut expanded: Vec<String> = existing.clone();
+    for p in &tops {
+        if !expanded.contains(p) {
+            expanded.push(p.clone());
+        }
+    }
+    let changes: Vec<String> = expanded
+        .iter()
+        .filter(|p| !existing.contains(p))
+        .cloned()
+        .collect();
+    journal.set_selective_sync_list(SelectiveSyncListType::BlackList, &expanded);
+    journal.set_selective_sync_list(
+        SelectiveSyncListType::E2eFoldersToRemoveFromBlacklist,
+        &changes,
+    );
+    if !changes.is_empty() {
+        journal.set_selective_sync_list(SelectiveSyncListType::UndecidedList, &[]);
+        for p in &changes {
+            journal.schedule_path_for_remote_discovery(p.as_bytes());
+        }
+    }
+    changes
+}
+
 pub fn unblacklist_e2ee_folders(journal: &SyncJournalDb) -> Vec<String> {
     let to_remove = journal
         .get_selective_sync_list(SelectiveSyncListType::E2eFoldersToRemoveFromBlacklist)

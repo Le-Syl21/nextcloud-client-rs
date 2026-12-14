@@ -240,6 +240,131 @@ for api in "${apis[@]}"; do
     fi
     if same_tree "$up" "$rs"; then ok "both trees identical at the end"; else ko "final trees differ"; head -10 "$work/diff"; fi
 
+    # ---- E6, row 8: a secure file drop (file-drop.py: the filedrop entry
+    # appended by the server's filedrop endpoint, the file under a random
+    # name); ncsync moves it into the folder's files, the official client
+    # reads it.
+    printf 'dropped through a file drop link\n' > "$work/drop.txt"
+    if python3 "$here/file-drop.py" "$url" "$user" "$pass" Enc dropped.txt "$work/drop.txt" >> "$work/ours.log" 2>&1; then
+        ok "a file was dropped into Enc/ (filedrop entry, mangled upload)"
+    else
+        ko "file drop"; tail -5 "$work/ours.log"
+    fi
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync after the file drop"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync follow-up sync after the file drop"
+    if cmp -s "$rs/Enc/dropped.txt" "$work/drop.txt" && grep -q "UpdateE2eeFolderMetadata" "$work/ours.log"; then
+        ok "ncsync moved the file drop into the folder's files and downloaded it"
+    else
+        ko "file drop not moved"; grep -iE "filedrop|file drop|UpdateE2ee" "$work/ours.log" | tail -5
+    fi
+    retry official "$up" "$user" "$pass" || ko "official sync after the file drop"
+    if same_tree "$up" "$rs"; then ok "the official client read the folder after the file drop move"; else ko "official read after the file drop"; head -5 "$work/diff"; fi
+
+    # ---- E6, row 7: ncsync shares Enc/ with a second user (its keys made
+    # with `ncsync e2ee setup --generate`, read by the official code in
+    # run-keys-interop.sh): the user goes into the metadata (new key, the
+    # nested folders stored again), then the share is made on the server;
+    # the official engine and ncsync, as that user, read the folder.
+    userb="e2e-shr-${api//./}-$n"; passb="pw-$userb-123456"
+    add_user "$userb" "$passb"
+    printf '%s\n' "$passb" > "$work/pw-$userb"
+    nc account add "$url" -u "$userb" --app-password-file "$work/pw-$userb" >/dev/null
+    idb="$(nc account list --json | python3 -c "import json,sys; print([a['id'] for a in json.load(sys.stdin) if a['user']=='$userb'][0])")"
+    genb="$(nc e2ee setup "$idb" --generate)" || ko "key generation of the second user"
+    keysb="$work/keys-$userb"; mkdir -p "$keysb"
+    awk '/write it down/{getline; getline; sub(/^ +/, ""); print; exit}' <<<"$genb" > "$keysb/mnemonic"
+    cp "$(find "$cred" -name "*-$idb-e2e-certificate" | head -1)" "$keysb/cert"
+    cp "$(find "$cred" -name "*-$idb-e2e-private" | head -1)" "$keysb/key"
+    chmod 0644 "$keysb"/*
+    if ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" --e2ee-share "Enc=$userb" && grep -q "added $userb to Enc" "$work/ours.log"; then
+        ok "ncsync added $userb to the metadata of Enc/"
+    else
+        ko "ncsync --e2ee-share"; grep -E "users|WARN|ERROR" "$work/ours.log" | tail -10
+    fi
+    share="$(curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$user:$pass" -H "OCS-APIREQUEST: true" \
+        -X POST "$url/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" \
+        --data-urlencode path=/Enc -d shareType=0 --data-urlencode "shareWith=$userb" -d permissions=31)"
+    share_id="$(python3 -c "import json,sys; print(json.load(sys.stdin)['ocs']['data']['id'])" <<<"$share" 2>/dev/null || true)"
+    [[ -n "$share_id" ]] && ok "Enc/ shared with $userb on the server" || { ko "share creation"; echo "$share" | head -3; }
+    bup="$work/b-official"; brs="$work/b-ours"; mkdir -p "$bup" "$brs"
+    keys_owner="$keys"; keys="$keysb"
+    # twice: the test server answers 503 now and then, and nextcloudcmd
+    # still exits 0 after a folder it could not list
+    retry official "$bup" "$userb" "$passb" || ko "official sync of $userb"
+    retry official "$bup" "$userb" "$passb" || ko "official second sync of $userb"
+    keys="$keys_owner"
+    if diff -r "$up/Enc" "$bup/Enc" > "$work/diff" 2>&1; then
+        ok "the official client, as $userb, read the shared folder (nested folders included)"
+    else
+        ko "official read as $userb"; head -10 "$work/diff"; grep -iE "metadata|decrypt|users" "$work/official.log" | tail -5
+    fi
+    if retry ours "$brs" "$userb" --e2ee-mnemonic-file "$keysb/mnemonic" && diff -r "$up/Enc" "$brs/Enc" > "$work/diff" 2>&1; then
+        ok "ncsync, as $userb, read the shared folder"
+    else
+        ko "ncsync read as $userb"; head -10 "$work/diff"
+    fi
+    # The second user writes into the shared folder; the owner reads it.
+    mkdir -p "$bup/Enc" && printf 'written by %s\n' "$userb" > "$bup/Enc/from-b.txt"
+    keys="$keysb"; retry official "$bup" "$userb" "$passb" || ko "official upload as $userb"; keys="$keys_owner"
+    if retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" && cmp -s "$rs/Enc/from-b.txt" "$bup/Enc/from-b.txt"; then
+        ok "ncsync (owner) read the file $userb wrote with the official client"
+    else
+        ko "owner read of $userb's file"
+    fi
+    # ncsync takes the user out again (key rotated), then the share goes.
+    if ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" --e2ee-unshare "Enc=$userb" && grep -q "removed $userb from Enc" "$work/ours.log"; then
+        ok "ncsync removed $userb from the metadata of Enc/"
+    else
+        ko "ncsync --e2ee-unshare"
+    fi
+    [[ -n "$share_id" ]] && curl -s -o /dev/null -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$user:$pass" -H "OCS-APIREQUEST: true" \
+        -X DELETE "$url/ocs/v2.php/apps/files_sharing/api/v1/shares/$share_id"
+    retry official "$up" "$user" "$pass" || ko "official sync after the unshare"
+    if same_tree "$up" "$rs"; then ok "owner trees identical after the unshare (metadata key rotated)"; else ko "trees after the unshare"; head -5 "$work/diff"; fi
+
+    # ---- E6, rows 5 and 6: metadata 1.2. ncsync with the capability forced
+    # to 1.2 (NCRS_E2EE_API_VERSION, v1 endpoints) rewrites a folder it
+    # encrypted as 1.2; the official client reads it; then ncsync on the
+    # real 2.x capability migrates it (UpdateMigratedE2eeMetadataJob), and
+    # the official client reads the migrated folder.
+    meta() { # path -> the stored metadata document
+        local fid
+        fid="$(dav "$user" "$pass" 0 "$1" | grep -o '<oc:fileid>[0-9]*' | head -1 | sed 's/.*>//')"
+        curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$user:$pass" -H "OCS-APIREQUEST: true" \
+            "$url/ocs/v2.php/apps/end_to_end_encryption/api/v2/meta-data/$fid?format=json"
+    }
+    mkdir -p "$rs/Old"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync: upload of Old/"
+    ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" --e2ee-encrypt Old || ko "ncsync --e2ee-encrypt Old"
+    mkdir -p "$rs/Old/n"
+    printf 'old format\n' > "$rs/Old/o.txt"
+    printf 'old nested\n' > "$rs/Old/n/p.txt"
+    retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync upload into Old/"
+    printf 'written as 1.2\n' > "$rs/Old/v12.txt"
+    if api_env=1.2 ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" && meta Old | grep -q 'metadataKey'; then
+        ok "ncsync with capability 1.2 stored Old/ as metadata 1.2"
+        retry official "$up" "$user" "$pass" || ko "official sync of the 1.2 folder"
+        if diff -r "$up/Old" "$rs/Old" > "$work/diff" 2>&1; then ok "the official client read the 1.2 metadata ncsync wrote (row 5)"; else ko "official read of 1.2"; head -5 "$work/diff"; fi
+        retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync migration run"
+        retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync after the migration"
+        if meta Old | grep -q '\\"users\\"' && grep -q "UpdateMigratedE2eeMetadata" "$work/ours.log"; then
+            ok "ncsync migrated Old/ to metadata 2.x (row 6)"
+        else
+            ko "migration"; meta Old | head -c 300; echo
+        fi
+        retry official "$up" "$user" "$pass" || ko "official sync of the migrated folder"
+        if same_tree "$up" "$rs"; then ok "the official client read the migrated folder"; else ko "official read after the migration"; head -5 "$work/diff"; fi
+    else
+        # end_to_end_encryption 2.x answers the v1 endpoints with 403/500:
+        # rows 5-6 rest on the format oracle (1.2 both ways) and the
+        # FakeServer migration test there
+        if grep -q "api/v1/meta-data/.* 403\|api/v1/lock/.* 500" "$work/ours.log"; then
+            echo "SKIP rows 5-6: this server refuses the v1 (metadata 1.2) endpoints"
+        else
+            ko "1.2 write refused by the server"; grep -E "lock|metadata|WARN" "$work/ours.log" | tail -8
+        fi
+    fi
+
     # Without keys the folder is skipped, like nextcloudcmd does.
     nokeys="$work/nokeys-$user"; mkdir -p "$nokeys"
     if retry ours "$nokeys" "$user" && [[ -e "$nokeys/plain.txt" && ! -e "$nokeys/Enc" ]]; then

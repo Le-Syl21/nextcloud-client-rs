@@ -550,3 +550,142 @@ pub(super) async fn remote_delete_encrypted(ctx: &JobCtx) -> Outcome {
         ErrorCategory::GenericError,
     ))
 }
+
+/// `UpdateE2eeFolderMetadataJob::start` and its slots
+/// (`updatee2eefoldermetadatajob.cpp`): the folder's metadata fetched, its
+/// file drop moved into the files (or the metadata brought to the version
+/// the server wants), uploaded under a lock of its own, then the folder is
+/// discovered again in the next sync.
+pub(super) async fn update_e2ee_folder_metadata(
+    ctx: JobCtx,
+    encrypted_remote_path: String,
+) -> Outcome {
+    const LOG_UPDATE: &str = "nextcloud.sync.propagator.updatee2eefoldermetadatajob";
+    let shared = &ctx.shared;
+    let remote_root = shared.remote_folder.clone();
+    let full = no_leading_slash_path(&shared.full_remote_path(&encrypted_remote_path)).to_owned();
+    let failed = |message: &str| {
+        Some(Done::new(
+            Status::FatalError,
+            message.to_owned(),
+            ErrorCategory::GenericError,
+        ))
+    };
+    let relative = full_remote_path_to_remote_sync_root_relative(&full, &remote_root);
+    let Some(rec) = shared
+        .journal
+        .get_root_e2e_folder_record(&relative)
+        .ok()
+        .flatten()
+        .filter(SyncJournalFileRecord::is_valid)
+    else {
+        return failed("Failed to update folder metadata.");
+    };
+    log::debug!(target: LOG_UPDATE, "Folder is encrypted, let's fetch metadata.");
+    let mut handler = MetadataHandler::new(
+        &shared.account,
+        &shared.journal,
+        &full,
+        &remote_root,
+        &rec.path_str(),
+    );
+    // slotFetchMetadataJobFinished
+    if let Err(e) = handler.fetch(true).await {
+        log::warn!(target: LOG_UPDATE, "Error Getting the encrypted metadata.");
+        return failed(&e.message);
+    }
+    let changed = handler.metadata_mut().is_some_and(|m| {
+        m.is_valid() && (m.move_from_file_drop_to_files() || m.encrypted_metadata_need_update())
+    });
+    if !changed {
+        // unlockFolder(Failure) on a folder that is not locked.
+        return failed("Failed to update folder metadata.");
+    }
+    let result = handler.upload(false).await;
+    // slotUpdateMetadataFinished
+    let status = match &result {
+        Ok(()) => {
+            log::debug!(target: LOG_UPDATE, "Uploading of the metadata success, Encrypting the file");
+            Status::Success
+        }
+        Err(e) => {
+            log::warn!(target: LOG_UPDATE, "Update metadata error for folder {} with error {} {}", handler.folder_id(), e.code, e.message);
+            Status::FatalError
+        }
+    };
+    let file = ctx.item.borrow().file.clone();
+    shared
+        .journal
+        .schedule_path_for_remote_discovery(file.as_bytes());
+    shared.another_sync_needed.set(true);
+    Some(Done::new(
+        status,
+        result.err().map(|e| e.message).unwrap_or_default(),
+        ErrorCategory::NoError,
+    ))
+}
+
+/// `UpdateMigratedE2eeMetadataJob::start`: the top-level folder migrated
+/// to metadata 2.x by adding the user itself to it
+/// (`UpdateE2eeFolderUsersMetadataJob::Add` with the account's
+/// certificate), which stores every folder below again; the encryption
+/// status of the folders is then the new one.
+pub(super) async fn update_migrated_e2ee_metadata(
+    ctx: JobCtx,
+    full_remote_path: String,
+    sub_job_items: Vec<(String, crate::item::SyncFileItemPtr)>,
+) -> Outcome {
+    let shared = &ctx.shared;
+    let account = &shared.account;
+    let Some(keys) = account.e2e() else {
+        return Some(Done::new(
+            Status::NormalError,
+            "End-to-end encryption is not set up.",
+            ErrorCategory::GenericError,
+        ));
+    };
+    let outcome = crate::e2ee::update_folder_users_metadata(
+        account,
+        &shared.journal,
+        &shared.remote_folder,
+        crate::e2ee::FolderUsersOperation::Add,
+        &full_remote_path,
+        &account.dav_user(),
+        &account.dav_display_name(),
+        Some(keys.certificate.clone()),
+    )
+    .await;
+    // slotSubJobFinished: the nested folders' items get their new status.
+    let capability = from_end_to_end_encryption_api_version(
+        account.capabilities().client_side_encryption_version(),
+    );
+    for (path, status) in &outcome.sub_folders {
+        if let Some((_, item)) = sub_job_items.iter().find(|(k, _)| k == path) {
+            let mut i = item.borrow_mut();
+            i.e2e_encryption_status = item_encryption_status(*status);
+            i.e2e_encryption_status_remote = item_encryption_status(*status);
+            i.e2e_encryption_server_capability = capability;
+        }
+    }
+    if outcome.code == 200 {
+        let status = item_encryption_status(outcome.encryption_status);
+        let item = {
+            let mut i = ctx.item.borrow_mut();
+            i.e2e_encryption_status = status;
+            i.e2e_encryption_status_remote = status;
+            i.clone()
+        };
+        if let Err(e) =
+            shared.update_metadata_with(&item, crate::vfs::UpdateMetadataTypes::DATABASE_METADATA)
+        {
+            log::warn!(target: LOG, "Could not record the migrated folder {}: {e}", item.file);
+        }
+        Some(Done::ok())
+    } else {
+        Some(Done::new(
+            Status::NormalError,
+            outcome.message,
+            ErrorCategory::GenericError,
+        ))
+    }
+}

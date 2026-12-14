@@ -14,6 +14,7 @@ use std::pin::Pin;
 use nc_dav::account::Account;
 use nc_dav::client_status::ClientStatusReportingStatus;
 use nc_dav::jobs::{JobOptions, Target};
+use nc_e2ee::Certificate;
 use nc_e2ee::metadata::{FolderMetadata, FolderType, RootEncryptedFolderInfo};
 use nc_journal::utility::{no_leading_slash_path, no_trailing_slash_path, trailing_slash_path};
 
@@ -371,6 +372,34 @@ impl<'a> MetadataHandler<'a> {
         Ok(())
     }
 
+    /// `fetchMetadata(rootInfo, fetchMode)`: with the keys of the
+    /// top-level folder already known (a re-encryption after a user change).
+    pub async fn fetch_with_root_info(
+        &mut self,
+        root_info: RootEncryptedFolderInfo,
+        allow_empty_metadata: bool,
+    ) -> Result<(), MetadataFetchError> {
+        let fetched = fetch_metadata(
+            self.account,
+            &self.folder_full_remote_path,
+            &self.remote_folder_root,
+            &self.path_for_top_level_folder,
+            Some(root_info),
+            allow_empty_metadata,
+        )
+        .await?;
+        self.folder_id = fetched.folder_id;
+        self.is_new_metadata_created = fetched.is_new;
+        self.metadata = Some(fetched.metadata);
+        Ok(())
+    }
+
+    /// `setFolderToken(token)`: the lock token of the top-level folder,
+    /// for the metadata of a folder below it (no lock of its own).
+    pub fn set_folder_token(&mut self, token: &str) {
+        self.token = token.to_owned();
+    }
+
     /// `setPrefetchedMetadataAndId(metadata, id)`.
     pub fn set_prefetched_metadata_and_id(&mut self, metadata: FolderMetadata, id: &str) {
         if !metadata.is_valid() || id.is_empty() {
@@ -546,6 +575,261 @@ impl<'a> MetadataHandler<'a> {
         }
         status
     }
+}
+
+/// `UpdateE2eeFolderUsersMetadataJob::Operation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderUsersOperation {
+    /// Give a user access to a top-level folder (a share).
+    Add,
+    /// Take a user's access away (a share removed).
+    Remove,
+    /// Store a nested folder's metadata again with the new keys of its
+    /// top-level folder.
+    ReEncrypt,
+}
+
+/// `UpdateE2eeFolderUsersMetadataJob::finished(code, message)` with what
+/// the callers read from the job afterwards.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderUsersOutcome {
+    /// 200 on success, else an HTTP status or -1.
+    pub code: i32,
+    pub message: String,
+    /// `encryptionStatus()` of the folder (`encryptedMetadataEncryptionStatus`).
+    pub encryption_status: i32,
+    /// `encryptionStatus()` of each re-encrypted nested folder, by
+    /// `path()` (`_subJobSyncItems` of a migration is keyed the same way).
+    pub sub_folders: Vec<(String, i32)>,
+}
+
+impl FolderUsersOutcome {
+    fn failed(code: i32, message: String) -> Self {
+        Self {
+            code,
+            message,
+            ..Self::default()
+        }
+    }
+}
+
+/// `UpdateE2eeFolderUsersMetadataJob(account, journal, syncFolderRemotePath,
+/// operation, fullRemotePath, folderUserId, …, certificate)` then
+/// `start()`: on a top-level folder, adds or removes a user in its
+/// metadata under the folder lock (a new metadata key), stores every
+/// nested folder's metadata again with that key, then unlocks. For
+/// `Add` without a certificate, the user's certificate is fetched from the
+/// server (upstream looks in the keychain first and caches it there; the
+/// server is the source either way).
+// The arguments of upstream's constructor.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_folder_users_metadata(
+    account: &Account,
+    journal: &SyncJournalDb,
+    sync_folder_remote_path: &str,
+    operation: FolderUsersOperation,
+    full_remote_path: &str,
+    folder_user_id: &str,
+    folder_user_display_name: &str,
+    certificate: Option<Certificate>,
+) -> FolderUsersOutcome {
+    const LOG_USERS: &str = "nextcloud.gui.updatee2eefolderusersmetadatajob";
+    let sync_folder = normalized_root(sync_folder_remote_path);
+    let full_remote_path = no_leading_slash_path(full_remote_path).to_owned();
+    let error_updating = || format!("Error updating metadata for a folder {full_remote_path}");
+    let relative = full_remote_path_to_remote_sync_root_relative(&full_remote_path, &sync_folder);
+    let Some(top) = journal
+        .get_root_e2e_folder_record(&relative)
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid())
+    else {
+        log::warn!(target: LOG_USERS, "Could not get root E2ee folder recort for path {full_remote_path}");
+        return FolderUsersOutcome::failed(-1, error_updating());
+    };
+    let mut handler = MetadataHandler::new(
+        account,
+        journal,
+        &full_remote_path,
+        &sync_folder,
+        &top.path_str(),
+    );
+    // start
+    let certificate = match (operation, certificate) {
+        (FolderUsersOperation::Add, Some(c)) => Some(c),
+        (FolderUsersOperation::Add, None) => {
+            // getUsersPublicKeyFromServer
+            let (_, found) = nc_dav::e2ee_jobs::get_users_certificates(
+                account,
+                &[folder_user_id.to_owned()],
+                &JobOptions::default(),
+            )
+            .await;
+            let cert = found
+                .iter()
+                .find(|(u, _)| u == folder_user_id)
+                .and_then(|(_, pem)| Certificate::from_pem(pem.as_bytes()).ok());
+            if cert.is_none() {
+                return FolderUsersOutcome::failed(
+                    404,
+                    format!("Could not fetch public key for user {folder_user_display_name}"),
+                );
+            }
+            cert
+        }
+        (_, c) => c,
+    };
+    // slotStartE2eeMetadataJobs
+    let root_info = RootEncryptedFolderInfo::new(RootEncryptedFolderInfo::create_root_path(
+        &relative,
+        &top.path_str(),
+    ));
+    // slotFetchMetadataJobFinished
+    if let Err(e) = handler.fetch_with_root_info(root_info, true).await {
+        log::error!(target: LOG_USERS, "fetch metadata finished with error {} {}", e.code, e.message);
+        return FolderUsersOutcome::failed(-1, error_updating());
+    }
+    // startUpdate
+    {
+        let Some(metadata) = handler.metadata_mut() else {
+            return FolderUsersOutcome::failed(-1, error_updating());
+        };
+        let result = match operation {
+            FolderUsersOperation::Add => {
+                metadata.add_user(folder_user_id, certificate.as_ref().expect("certificate"))
+            }
+            FolderUsersOperation::Remove => metadata.remove_user(folder_user_id),
+            FolderUsersOperation::ReEncrypt => true,
+        };
+        if !result {
+            log::warn!(target: LOG_USERS, "Could not perform operation {operation:?} on metadata");
+            return FolderUsersOutcome::failed(-1, error_updating());
+        }
+    }
+    // uploadMetadata(KeepLock), then slotUpdateMetadataFinished
+    if let Err(e) = handler.upload(true).await {
+        log::warn!(target: LOG_USERS, "Update metadata error for folder {} with error {} {}", handler.folder_id(), e.code, e.message);
+        let status = handler.unlock().await;
+        if status != 200 {
+            log::warn!(target: LOG_USERS, "Failed to unlock a folder {} {status}", handler.folder_id());
+        }
+        return FolderUsersOutcome::failed(e.code, format!("{}:{}", error_updating(), e.message));
+    }
+    let (key_enc, key_dec, checksums) = {
+        let m = handler.metadata().expect("uploaded metadata");
+        (
+            m.binary_metadata_key_for_encryption().to_vec(),
+            m.binary_metadata_key_for_decryption().to_vec(),
+            m.key_checksums().clone(),
+        )
+    };
+    // scheduleSubJobs: every folder below, re-encrypted under this lock.
+    let mut nested = Vec::new();
+    let _ = journal.get_files_below_path(relative.as_bytes(), |record| {
+        if record.is_directory() {
+            nested.push(format!(
+                "{}{}",
+                trailing_slash_path(&sync_folder),
+                String::from_utf8_lossy(&record.e2e_mangled_name)
+            ));
+        }
+    });
+    let mut outcome = FolderUsersOutcome {
+        code: 200,
+        ..FolderUsersOutcome::default()
+    };
+    let token = handler.folder_token().to_owned();
+    let mut success = true;
+    // `_subJobs.values().last()->start()` one after the other.
+    for path in nested.iter().rev() {
+        match reencrypt_nested_folder(
+            account,
+            journal,
+            &sync_folder,
+            path,
+            &token,
+            (&key_enc, &key_dec, &checksums),
+        )
+        .await
+        {
+            Ok(status) => outcome
+                .sub_folders
+                .push((no_leading_slash_path(path).to_owned(), status)),
+            Err(message) => {
+                log::warn!(target: LOG_USERS, "sub job finished with error {message}");
+                success = false;
+                break;
+            }
+        }
+    }
+    // unlockFolder / slotFolderUnlocked
+    let status = handler.unlock().await;
+    if status != 200 {
+        log::warn!(target: LOG_USERS, "Failed to unlock a folder {} {status}", handler.folder_id());
+        outcome.code = i32::from(status);
+        outcome.message = "Failed to unlock a folder.".to_owned();
+    } else if !success {
+        // upstream reports the unlock status here; the folder is left
+        // half re-encrypted, which the caller must know.
+        outcome.code = -1;
+        outcome.message = error_updating();
+    }
+    outcome.encryption_status = handler
+        .metadata()
+        .filter(|m| m.is_valid())
+        .map_or(0, FolderMetadata::encrypted_metadata_encryption_status);
+    outcome
+}
+
+/// A `ReEncrypt` sub job of [`update_folder_users_metadata`]: the nested
+/// folder's metadata read with the top-level folder's keys and stored again
+/// under its lock. Returns `encryptionStatus()`.
+async fn reencrypt_nested_folder(
+    account: &Account,
+    journal: &SyncJournalDb,
+    sync_folder: &str,
+    full_remote_path: &str,
+    token: &str,
+    keys: (&[u8], &[u8], &std::collections::BTreeSet<String>),
+) -> Result<i32, String> {
+    let full_remote_path = no_leading_slash_path(full_remote_path).to_owned();
+    let error_updating = || format!("Error updating metadata for a folder {full_remote_path}");
+    let relative = full_remote_path_to_remote_sync_root_relative(&full_remote_path, sync_folder);
+    let Some(top) = journal
+        .get_root_e2e_folder_record(&relative)
+        .ok()
+        .flatten()
+        .filter(|r| r.is_valid())
+    else {
+        return Err(error_updating());
+    };
+    let mut handler = MetadataHandler::new(
+        account,
+        journal,
+        &full_remote_path,
+        sync_folder,
+        &top.path_str(),
+    );
+    let mut root_info = RootEncryptedFolderInfo::new(RootEncryptedFolderInfo::create_root_path(
+        &relative,
+        &top.path_str(),
+    ));
+    root_info.binary_key_for_encryption = keys.0.to_vec();
+    root_info.binary_key_for_decryption = keys.1.to_vec();
+    root_info.key_checksums = keys.2.clone();
+    handler
+        .fetch_with_root_info(root_info, true)
+        .await
+        .map_err(|_| error_updating())?;
+    handler.set_folder_token(token);
+    handler
+        .upload(true)
+        .await
+        .map_err(|e| format!("{}:{}", error_updating(), e.message))?;
+    Ok(handler
+        .metadata()
+        .filter(|m| m.is_valid())
+        .map_or(0, FolderMetadata::encrypted_metadata_encryption_status))
 }
 
 /// `EncryptFolderJob::finished` status.
