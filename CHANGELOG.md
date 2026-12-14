@@ -18,6 +18,10 @@ official Nextcloud desktop client v34.0.5.
   It is now stored as raw bytes, like the official client.
 - A Windows virtual files folder opened before its first sync no longer shows the
   files of an encrypted folder under their scrambled server names.
+- Case clashes on Windows and macOS: the "Rename" of a case-clash activity opens the
+  official client's case clash dialog (both files with their size and date, open links)
+  and renames the server's copy before the local one goes, as the official client does;
+  the two upstream "create conflict and solve it" tests now run the solver there.
 - Windows: a PDF that PowerPDF keeps open for signing is not uploaded yet; the sync says
   which program holds it and retries a minute later (the official client's Restart
   Manager check).

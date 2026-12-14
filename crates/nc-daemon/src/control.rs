@@ -245,6 +245,25 @@ pub enum Request {
         file: String,
         new_name: String,
     },
+    /// `CaseClashFilenameDialog` opening (`checkIfAllowedToRename` of its
+    /// `CaseClashConflictSolver`): `file` (relative to the folder) is the
+    /// name the server has and the local file system cannot hold next to
+    /// another one. Answered with `conflict`, the case-clash copy (relative
+    /// to the folder, from the journal's record; empty without one), and
+    /// `allowed`; `error` is the solver's error string when it is refused.
+    CaseClashCheck {
+        folder: String,
+        file: String,
+    },
+    /// `CaseClashFilenameDialog::accept`: `CaseClashConflictSolver::
+    /// solveConflict` renames `file` on the server to `new_name` (in the same
+    /// directory), then the conflict record and the case-clash copy go.
+    /// A refusal carries `error`, the solver's error string.
+    SolveCaseClash {
+        folder: String,
+        file: String,
+        new_name: String,
+    },
     /// The import from the official client (the GUI's
     /// `restoreFromLegacySettings`): its folders that ours does not sync
     /// (`folders`: alias, local and remote path, virtual files mode,

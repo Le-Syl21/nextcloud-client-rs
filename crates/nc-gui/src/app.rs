@@ -881,7 +881,10 @@ impl App {
             | Call::User(_)
             | Call::NotificationAction(_) => return self.activity_answer(call, v),
             Call::TalkReply(..) | Call::CallState(..) => return self.talk_answer(call, &v),
-            Call::CheckRename(..) | Call::RenameInvalid(..) => self.rename_answer(call, &v),
+            Call::CheckRename(..)
+            | Call::RenameInvalid(..)
+            | Call::CaseClashCheck(..)
+            | Call::SolveCaseClash(..) => self.rename_answer(call, &v),
             Call::ShareInfo(_) | Call::Share(..) | Call::Sharees(_) | Call::ShareE2ee(..) => {
                 self.share_answer(call, &v)
             }

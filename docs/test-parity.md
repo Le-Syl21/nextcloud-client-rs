@@ -355,7 +355,7 @@ failure (`LsColError::partial`); subfolders and success only on `Ok`.
 | testServer_subFolderCaseClash_createConflict | test_server_sub_folder_case_clash_create_conflict | ported |
 | testServer_caseClash_createConflictOnMove | test_server_case_clash_create_conflict_on_move | ported |
 | testServer_subFolderCaseClash_createConflictOnMove | test_server_sub_folder_case_clash_create_conflict_on_move | ported |
-| testServer_caseClash_createConflictAndSolveIt | test_server_case_clash_create_conflict_and_solve_it | ported (Linux branch: no case clash; the `CaseClashConflictSolver` branch does not run on Linux upstream either) |
+| testServer_caseClash_createConflictAndSolveIt | test_server_case_clash_create_conflict_and_solve_it | ported (the `CaseClashConflictSolver` branch runs where upstream runs it: Windows and macOS, not Linux) |
 | testServer_subFolderCaseClash_createConflictAndSolveIt | test_server_sub_folder_case_clash_create_conflict_and_solve_it | ported (idem) |
 | testServer_caseClash_createConflict_thenRemoveOneRemoteFile | test_server_case_clash_create_conflict_then_remove_one_remote_file | ported |
 | testServer_caseClash_createDiverseConflictsInsideOneFolderAndSolveThem | test_server_case_clash_create_diverse_conflicts_inside_one_folder_and_solve_them | ported (Linux branch only builds the tree, like upstream) |

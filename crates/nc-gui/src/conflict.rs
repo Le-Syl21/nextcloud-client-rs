@@ -181,24 +181,34 @@ pub fn invalid_name(name: &str) -> Option<String> {
     None
 }
 
-/// Renames a file with an invalid or clashing name (`file` relative to
-/// `root`) to `new_name` in the same folder; returns the new relative path.
-pub fn rename(root: &Path, file: &str, new_name: &str) -> Result<String, String> {
-    if let Some(e) = invalid_name(new_name) {
-        return Err(e);
+/// `CaseClashFilenameDialog::caseClashConflictFile`: the file under the
+/// directory of `path` (searched recursively, as upstream's `QDirIterator`
+/// with `Subdirectories`) whose name equals the name of `path` but for
+/// letter case; a directory is only matched by a directory.
+pub fn case_clash_conflict_file(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let looking_for_directory = path.is_dir();
+    let mut stack = vec![path.parent()?.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir {
+                stack.push(p.clone());
+                if !looking_for_directory {
+                    continue;
+                }
+            }
+            let current = e.file_name().to_string_lossy().into_owned();
+            if current.to_lowercase() == name.to_lowercase() && current != name {
+                return Some(p);
+            }
+        }
     }
-    let rel = Path::new(file);
-    let target = rel
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join(new_name)
-        .to_string_lossy()
-        .replace('\\', "/");
-    if root.join(&target).exists() {
-        return Err(rust_i18n::t!("rename_exists", name = new_name).into_owned());
-    }
-    std::fs::rename(root.join(rel), root.join(&target)).map_err(|e| e.to_string())?;
-    Ok(target)
+    None
 }
 
 #[cfg(test)]
@@ -263,11 +273,21 @@ mod tests {
     #[test]
     fn renames() {
         crate::i18n::apply(Some("en"));
-        let d = tree();
         assert!(invalid_name("a:b").is_some());
         assert!(invalid_name("a. ").is_some());
-        assert!(rename(d.path(), "b.txt", "sub").is_err());
-        assert_eq!(rename(d.path(), "b.txt", "c.txt").unwrap(), "c.txt");
-        assert!(d.path().join("c.txt").exists());
+    }
+
+    #[test]
+    fn finds_the_case_clash_conflict_file() {
+        let d = tree();
+        std::fs::write(d.path().join("sub/Doc.txt"), "x").unwrap();
+        assert_eq!(
+            case_clash_conflict_file(&d.path().join("sub/doc.txt")),
+            Some(d.path().join("sub/Doc.txt"))
+        );
+        assert_eq!(
+            case_clash_conflict_file(&d.path().join("sub/Doc.txt")),
+            None
+        );
     }
 }

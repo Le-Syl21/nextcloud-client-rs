@@ -276,6 +276,12 @@ pub fn handle(
             file,
             new_name,
         } => rename_invalid(fm, &folder, &file, &new_name, reply),
+        Request::CaseClashCheck { folder, file } => case_clash_check(fm, &folder, &file, reply),
+        Request::SolveCaseClash {
+            folder,
+            file,
+            new_name,
+        } => solve_case_clash(fm, &folder, &file, &new_name, reply),
         Request::GetSettings => match ctx.load() {
             Ok(s) => {
                 let mut v = crate::gui_settings::read(&s);
@@ -1022,6 +1028,117 @@ fn check_rename(fm: &FolderMan, folder: &str, file: &str, reply: Reply) {
             Err(r) => json!({"ok": true, "allowed": false, "status": r.http_status}),
         };
         answer(reply, response);
+    });
+}
+
+/// What `CaseClashFilenameDialog` hands to its `CaseClashConflictSolver`:
+/// the folder's account, journal and paths, and the case-clash copy the
+/// journal recorded for `file`.
+struct CaseClashTarget {
+    account: std::sync::Arc<nc_dav::Account>,
+    journal: std::sync::Arc<nc_journal::journal::SyncJournalDb>,
+    /// `Folder::path()`, with its trailing slash.
+    local_path: String,
+    remote_path: String,
+    /// `file`, relative to the folder.
+    file: String,
+    /// The case-clash copy, relative to the folder.
+    conflict: String,
+}
+
+impl CaseClashTarget {
+    fn of(fm: &FolderMan, folder: &str, file: &str) -> Result<Self, Response> {
+        let f = fm
+            .folder(folder)
+            .ok_or_else(|| error(format!("no folder {folder}")))?;
+        let file = file.trim_start_matches('/').to_owned();
+        // `caseConflictRecordByBasePath`
+        let record = f.journal().case_conflict_record_by_base_path(&file);
+        let mut local_path = f.path().to_owned();
+        if !local_path.ends_with('/') {
+            local_path.push('/');
+        }
+        Ok(Self {
+            account: f.account().clone(),
+            journal: f.journal().clone(),
+            local_path,
+            // Upstream passes `Folder::remotePath()`, which has no trailing
+            // slash: its solver then glues the name to the folder's name
+            // when the folder is not the root. The trailing-slash form gives
+            // the path it means.
+            remote_path: f.remote_path_trailing_slash(),
+            file,
+            conflict: String::from_utf8_lossy(&record.path).into_owned(),
+        })
+    }
+
+    fn solver(&self) -> nc_sync::case_clash_solver::CaseClashConflictSolver<'_> {
+        nc_sync::case_clash_solver::CaseClashConflictSolver::new(
+            &format!("{}{}", self.local_path, self.file),
+            &format!("{}{}", self.local_path, self.conflict),
+            &self.remote_path,
+            &self.local_path,
+            &self.account,
+            &self.journal,
+        )
+    }
+}
+
+/// `CaseClashFilenameDialog`'s constructor: the conflict record, then
+/// `CaseClashConflictSolver::checkIfAllowedToRename`.
+fn case_clash_check(fm: &FolderMan, folder: &str, file: &str, reply: Reply) {
+    let target = match CaseClashTarget::of(fm, folder, file) {
+        Ok(t) => t,
+        Err(e) => return answer(reply, e),
+    };
+    tokio::task::spawn_local(async move {
+        let name = target
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let check = target.solver().check_if_allowed_to_rename(&name).await;
+        answer(
+            reply,
+            json!({
+                "ok": true,
+                "conflict": target.conflict,
+                "allowed": check.allowed_to_rename,
+                "error": check.error_string,
+            }),
+        );
+    });
+}
+
+/// `CaseClashFilenameDialog::accept`, then `successfulRename`'s
+/// `Folder::acceptCaseClashConflictFileName` (the folder syncs when the
+/// GUI asks).
+fn solve_case_clash(fm: &FolderMan, folder: &str, file: &str, new_name: &str, reply: Reply) {
+    let target = match CaseClashTarget::of(fm, folder, file) {
+        Ok(t) => t,
+        Err(e) => return answer(reply, e),
+    };
+    // `_relativeFilePath + filenameLineEdit->text().trimmed()`
+    let relative_dir = target
+        .file
+        .rsplit_once('/')
+        .map_or(String::new(), |(d, _)| format!("{d}/"));
+    let new_file = format!("{relative_dir}{}", new_name.trim());
+    tokio::task::spawn_local(async move {
+        match target.solver().solve_conflict(&new_file).await {
+            Ok(()) => {
+                // acceptCaseClashConflictFileName: the record is keyed by
+                // the case-clash copy (the solver's own deletion uses the
+                // absolute path and misses it).
+                log::info!(target: LOG, "going to delete case clash conflict record {}", target.conflict);
+                target
+                    .journal
+                    .delete_case_clash_conflict_by_path_record(&target.conflict);
+                answer(reply, json!({"ok": true, "path": new_file}));
+            }
+            Err(e) => answer(reply, json!({"ok": false, "error": e.0})),
+        }
     });
 }
 

@@ -210,7 +210,7 @@ plan (`docs/vfs-plan.md`, V0-V5), and the rows below say where.
 | 7 | Selective sync dialog | `selectivesyncdialog.cpp` | MUST |
 | 8 | Conflict dialog (one file) and Resolve conflicts (many) | `conflictdialog.cpp/.ui`, `conflictsolver.cpp`, `ResolveConflictsDialog.qml`, `ConflictDelegate.qml`, `syncconflictsmodel.cpp` | MUST |
 | 9 | Invalid filename dialog | `invalidfilenamedialog.cpp/.ui` | MUST |
-| 9b | Case-clash filename dialog | `caseclashfilenamedialog.cpp/.ui` | MUST on Windows/macOS (case-insensitive file systems), LATER on Linux |
+| 9b | Case-clash filename dialog | `caseclashfilenamedialog.cpp/.ui` | Done 2026-12-14: the activity's "Rename" opens it (both files, open links); the daemon's `CaseClashCheck`/`SolveCaseClash` run `CaseClashConflictSolver` |
 | 10 | SSL error dialog "Untrusted Certificate" | `sslerrordialog.cpp/.ui` | MUST |
 | 11 | Ignore list editors (global and per folder) | `ignorelisteditor.cpp/.ui`, `ignorelisttablewidget.cpp/.ui` | MUST |
 | 12 | Log browser | `logbrowser.cpp` | MUST |
@@ -958,7 +958,7 @@ From `docs/test-parity.md` (upstream files under `UP/test/`).
 | `testlocaldiscovery.cpp` | the four `testCreateFileWithTrailingSpaces_*` | non-Windows branch | port the `Q_OS_WINDOWS` branches (:445,475,546,632) |
 | `testexcludedfiles.cpp` | `check_csync_excluded`, `check_csync_excluded_traversal` | `cfg(windows)` blocks ported | they finally run |
 | `testsyncengine.cpp` | `testInvalidFilenameRegex`, `testPropagatePermissions` | ported | gate the `#ifndef Q_OS_WIN` parts |
-| `testsyncengine.cpp` | 8 `testServer_caseClash_*` / `testServer_subFolderCaseClash_*` | Linux branch | upstream expects case-clash conflicts on Windows **and** macOS: needs `UP/src/libsync/caseclashconflictsolver.cpp` (not ported) |
+| `testsyncengine.cpp` | 8 `testServer_caseClash_*` / `testServer_subFolderCaseClash_*` | Linux branch | done: `nc_sync::case_clash_solver` (2026-11-03); the two `…AndSolveIt` tests run the solver on Windows and macOS since 2026-12-14 |
 | `testdownload.cpp` | `testMoveFailsInAConflict` | adapted | QSKIP on Windows, as upstream |
 | `testfolderman.cpp` | `testCheckPathValidityForNewFolder` | adapted | add the Windows and drive-letter rows (:272, :381) |
 | `testfolder.cpp` | `test_sidebarDisplayName` | n/a | the name is the pane entry's title (§10 "Explorer navigation pane"); not ported |

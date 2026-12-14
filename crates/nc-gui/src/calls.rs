@@ -52,6 +52,10 @@ pub enum Call {
     CheckRename(String, String),
     /// The rename dialog's rename of an invalid name: (folder, file).
     RenameInvalid(String, String),
+    /// The case-clash dialog's `checkIfAllowedToRename`: (folder, file).
+    CaseClashCheck(String, String),
+    /// The case-clash dialog's `solveConflict`: (folder, file).
+    SolveCaseClash(String, String),
     /// The share dialog's `share-info` (its id).
     ShareInfo(u64),
     /// An OCS request of the share dialog's share model.

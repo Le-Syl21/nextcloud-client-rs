@@ -274,6 +274,8 @@ fn window_pages_dialogs_theme_and_language() {
         folder: Some("1".into())
     }));
 
+    case_clash_dialog(&mut h, &ctx, root);
+
     share_dialog(&mut h, root);
     search_page(&mut h);
     user_status(&mut h);
@@ -1122,3 +1124,78 @@ fn first_start_import_from_the_official_client() {
     h.run();
     assert!(h.state().dialog.is_none());
 }
+
+/// `CaseClashFilenameDialog`: a case clash reported by the sync opens the
+/// dialog from its row; the daemon's solver checks the permissions, then
+/// renames the server's copy.
+fn case_clash_dialog(h: &mut Harness<'_, App>, ctx: &egui::Context, root: &std::path::Path) {
+    // the file the system kept and the case-clash copy of the other one
+    std::fs::write(root.join("Clash.txt"), "kept").unwrap();
+    let copy = "clash (case clash from 2026-12-14 101500).txt";
+    std::fs::write(root.join(copy), "incoming").unwrap();
+    h.state_mut().apply_event(
+        ctx,
+        UiEvent::ItemCompleted {
+            folder: "1".into(),
+            item: nc_daemon::ui_event::CompletedItem {
+                file: "clash.txt".into(),
+                rename_target: String::new(),
+                instruction: "CSYNC_INSTRUCTION_CASE_CLASH_CONFLICT".into(),
+                direction: "Down".into(),
+                status: "FileNameClash".into(),
+                error_string: "case clash".into(),
+                size: 8,
+                category: "NoError".into(),
+            },
+        },
+    );
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    let check = Request::CaseClashCheck {
+        folder: "1".into(),
+        file: "clash.txt".into(),
+    };
+    assert!(h.state().sent.contains(&check), "{:?}", h.state().sent);
+    h.get_by_label_contains("could not be synced because of a case clash conflict");
+    h.state_mut().answer_for_test(
+        Call::CaseClashCheck("1".into(), "clash.txt".into()),
+        serde_json::json!({"ok": true, "conflict": copy, "allowed": true, "error": ""}),
+    );
+    h.run();
+    // both file groups: the existing file and the clashing one, under its
+    // incoming name
+    h.get_by_label("Clash.txt");
+    h.get_by_label("Open existing file");
+    h.get_by_label("Open clashing file");
+    h.state_mut().rename_to("clash2.txt");
+    h.run();
+    std::mem::take(&mut h.state_mut().sent);
+    h.get_by_label("Rename file").click();
+    h.run_steps(3);
+    let solve = Request::SolveCaseClash {
+        folder: "1".into(),
+        file: "clash.txt".into(),
+        new_name: "clash2.txt".into(),
+    };
+    assert!(h.state().sent.contains(&solve), "{:?}", h.state().sent);
+    h.state_mut().answer_for_test(
+        Call::SolveCaseClash("1".into(), "clash.txt".into()),
+        serde_json::json!({"ok": false, "error": "Cannot rename file because a file with the same name already exists on the server. Please pick another name."}),
+    );
+    h.run_steps(3);
+    h.get_by_label(
+        "Cannot rename file because a file with the same name already exists on the server. Please pick another name.",
+    );
+    h.state_mut().answer_for_test(
+        Call::SolveCaseClash("1".into(), "clash.txt".into()),
+        serde_json::json!({"ok": true, "path": "clash2.txt"}),
+    );
+    h.run();
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().sent.contains(&Request::SyncNow {
+        folder: Some("1".into())
+    }));
+}
+

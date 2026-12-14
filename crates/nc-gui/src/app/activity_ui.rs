@@ -76,6 +76,64 @@ pub struct RenameDialog {
     /// left.
     pub refused: bool,
     pub error: Option<String>,
+    /// The case-clash copy (relative to the folder) the journal recorded,
+    /// once the daemon answered.
+    pub case_clash_copy: Option<String>,
+}
+
+/// `QSysInfo::prettyProductName()`, as far as the case-clash explanation
+/// needs it.
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
+/// `CaseClashFilenameDialog`'s two file groups: the existing local file
+/// (`caseClashConflictFile`, the name that differs only in case) and the
+/// clashing one (the case-clash copy, shown under its incoming name), each
+/// with its size, modification time and an "open" link.
+fn case_clash_cards(ui: &mut egui::Ui, d: &RenameDialog) {
+    let incoming = d.root.join(&d.file);
+    let existing = conflict::case_clash_conflict_file(&incoming);
+    let clashing = d.case_clash_copy.as_ref().map(|c| d.root.join(c));
+    let name_of = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    ui.columns(2, |cols| {
+        let groups = [
+            (existing, t!("case_clash_open_existing"), None),
+            (
+                clashing,
+                t!("case_clash_open_clashing"),
+                Some(name_of(&incoming)),
+            ),
+        ];
+        for (col, (path, link, shown)) in cols.iter_mut().zip(groups) {
+            egui::Frame::group(col.style()).show(col, |ui| {
+                ui.set_width(ui.available_width());
+                let Some(path) = path else {
+                    ui.weak("—");
+                    return;
+                };
+                let v = conflict::version(&path);
+                ui.strong(shown.unwrap_or_else(|| name_of(&path)));
+                ui.weak(format!(
+                    "{} · {}",
+                    human_size(v.size as i64),
+                    format_time(v.modified)
+                ));
+                if ui.link(link).clicked() {
+                    App::open_path(&path.to_string_lossy());
+                }
+            });
+        }
+    });
 }
 
 /// `explanationLabel` of `InvalidMode::ServerInvalid`: the server's
@@ -452,7 +510,7 @@ impl App {
         self.activities.dismiss(&item.account, item.id);
     }
 
-    fn open_conflicts(&mut self, folder: &str, base: Option<&str>) {
+    pub(super) fn open_conflicts(&mut self, folder: &str, base: Option<&str>) {
         let Some(root) = self.folder_root(folder) else {
             return;
         };
@@ -481,7 +539,7 @@ impl App {
                     let case_clash = item.kind == Kind::CaseClash;
                     let server_invalid = item.kind == Kind::InvalidNameOnServer;
                     let explanation = if case_clash {
-                        String::new()
+                        t!("rename_case_clash_explanation", os = os_name()).into_owned()
                     } else if server_invalid {
                         self.model
                             .snapshot
@@ -494,7 +552,8 @@ impl App {
                         t!("rename_system_characters").into_owned()
                     };
                     // `checkIfAllowedToRename`, unless it is a new local file
-                    let check = !case_clash && !server_invalid;
+                    // (the case-clash dialog always asks its solver)
+                    let check = !server_invalid;
                     self.dialog = Some(Dialog::Rename(Box::new(RenameDialog {
                         folder: item.folder.clone(),
                         root,
@@ -506,8 +565,17 @@ impl App {
                         busy: check,
                         refused: false,
                         error: None,
+                        case_clash_copy: None,
                     })));
-                    if check {
+                    if case_clash {
+                        self.call(
+                            Call::CaseClashCheck(item.folder.clone(), item.file.clone()),
+                            Request::CaseClashCheck {
+                                folder: item.folder.clone(),
+                                file: item.file.clone(),
+                            },
+                        );
+                    } else if check {
                         self.call(
                             Call::CheckRename(item.folder.clone(), item.file.clone()),
                             Request::CheckRename {
@@ -774,7 +842,6 @@ impl App {
             return;
         };
         let mut close = false;
-        let mut renamed = None;
         let mut send = None;
         let mut accept_invalid = false;
         ui.heading(if d.case_clash {
@@ -792,6 +859,9 @@ impl App {
         if !d.explanation.is_empty() {
             ui.weak(&d.explanation);
         }
+        if d.case_clash {
+            case_clash_cards(ui, d);
+        }
         let editable = !d.busy && !d.refused;
         ui.horizontal(|ui| {
             let l = ui.label(t!("rename_new_name"));
@@ -803,12 +873,8 @@ impl App {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let problem = conflict::invalid_name(&d.new_name);
-        let spaces = if d.case_clash {
-            None
-        } else {
-            spaces_warning(&d.new_name)
-        };
-        if d.busy && !d.case_clash {
+        let spaces = spaces_warning(&d.new_name);
+        if d.busy {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(t!("rename_checking"));
@@ -826,6 +892,7 @@ impl App {
             }
             // "Use invalid name": the other systems accept these spaces
             if !cfg!(windows)
+                && !d.case_clash
                 && spaces.is_some()
                 && editable
                 && ui.button(t!("rename_use_invalid")).clicked()
@@ -837,16 +904,15 @@ impl App {
                 .clicked()
             {
                 d.error = None;
+                d.busy = true;
                 if d.case_clash {
-                    match conflict::rename(&d.root, &d.file, d.new_name.trim()) {
-                        Ok(_) => {
-                            renamed = Some((d.folder.clone(), d.file.clone()));
-                            close = true;
-                        }
-                        Err(e) => d.error = Some(e),
-                    }
+                    // CaseClashFilenameDialog::accept: solveConflict
+                    send = Some(Request::SolveCaseClash {
+                        folder: d.folder.clone(),
+                        file: d.file.clone(),
+                        new_name: d.new_name.trim().to_owned(),
+                    });
                 } else {
-                    d.busy = true;
                     send = Some(Request::RenameInvalid {
                         folder: d.folder.clone(),
                         file: d.file.clone(),
@@ -865,10 +931,12 @@ impl App {
             close = true;
         }
         if let Some(request) = send {
-            self.call(Call::RenameInvalid(folder, file), request);
-        }
-        if let Some((folder, file)) = renamed {
-            self.renamed(folder, file);
+            let call = if matches!(request, Request::SolveCaseClash { .. }) {
+                Call::SolveCaseClash(folder, file)
+            } else {
+                Call::RenameInvalid(folder, file)
+            };
+            self.call(call, request);
         }
         if close {
             self.dialog = None;
@@ -891,7 +959,11 @@ impl App {
 
     /// The answers of the rename dialog's requests.
     pub(super) fn rename_answer(&mut self, call: Call, v: &Value) {
-        let (Call::CheckRename(folder, file) | Call::RenameInvalid(folder, file)) = &call else {
+        let (Call::CheckRename(folder, file)
+        | Call::RenameInvalid(folder, file)
+        | Call::CaseClashCheck(folder, file)
+        | Call::SolveCaseClash(folder, file)) = &call
+        else {
             return;
         };
         let Some(Dialog::Rename(d)) = &mut self.dialog else {
@@ -901,6 +973,41 @@ impl App {
             return;
         }
         d.busy = false;
+        if matches!(call, Call::CaseClashCheck(..)) {
+            // allowedToRenameChanged / errorStringChanged
+            if let Some(e) = error_of(v) {
+                d.refused = true;
+                d.error = Some(e);
+                return;
+            }
+            d.case_clash_copy = v["conflict"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+            if v["allowed"] == false {
+                d.refused = true;
+                let e = v["error"].as_str().unwrap_or_default();
+                d.error = (!e.is_empty()).then(|| e.to_owned());
+            }
+            return;
+        }
+        if matches!(call, Call::SolveCaseClash(..)) {
+            if v["ok"] == true {
+                // successfulRename: the folder syncs
+                let (folder, file) = (folder.clone(), file.clone());
+                self.dialog = None;
+                self.renamed(folder, file);
+            } else {
+                // failed() leaves Rename disabled until the name changes
+                let e = v["error"].as_str().unwrap_or_default();
+                d.error = Some(if e.is_empty() {
+                    error_of(v).unwrap_or_else(|| t!("rename_move_failed").into_owned())
+                } else {
+                    e.to_owned()
+                });
+            }
+            return;
+        }
         if matches!(call, Call::CheckRename(..)) {
             // onCheckIfAllowedToRenameComplete
             if let Some(e) = error_of(v) {

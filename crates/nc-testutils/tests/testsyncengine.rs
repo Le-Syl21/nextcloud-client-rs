@@ -2077,8 +2077,7 @@ fn test_server_sub_folder_case_clash_create_conflict_on_move() {
 }
 
 /// The `CaseClashConflictSolver` part only runs where case clashes exist
-/// (not on Linux), like upstream; the solver itself is a GUI class not
-/// ported yet.
+/// (not on Linux), like upstream.
 #[test]
 fn test_server_case_clash_create_conflict_and_solve_it() {
     use nc_sync::discovery::LocalDiscoveryStyle;
@@ -2128,6 +2127,28 @@ fn test_server_case_clash_create_conflict_and_solve_it() {
             0
         }
     );
+    if SHOULD_HAVE_CASE_CLASH_CONFLICT {
+        let local_path = fake_folder.local_path().to_owned();
+        let solver = nc_sync::case_clash_solver::CaseClashConflictSolver::new(
+            &format!("{local_path}{test_lower_case_file}"),
+            &format!("{local_path}{}", conflicts[0]),
+            "/",
+            &local_path,
+            fake_folder.account(),
+            fake_folder.sync_journal(),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // `done()`
+        rt.block_on(solver.solve_conflict("test2")).unwrap();
+
+        assert!(fake_folder.sync_once());
+
+        let conflicts = find_case_clash_conflicts(&fake_folder.current_local_state());
+        assert_eq!(conflicts.len(), 0);
+    }
 }
 
 /// Same as above: the solver part does not run on Linux.
@@ -2184,6 +2205,29 @@ fn test_server_sub_folder_case_clash_create_conflict_and_solve_it() {
             0
         }
     );
+    if SHOULD_HAVE_CASE_CLASH_CONFLICT {
+        let local_path = fake_folder.local_path().to_owned();
+        let solver = nc_sync::case_clash_solver::CaseClashConflictSolver::new(
+            &format!("{local_path}{test_lower_case_file}"),
+            &format!("{local_path}{}", conflicts[0]),
+            "/",
+            &local_path,
+            fake_folder.account(),
+            fake_folder.sync_journal(),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // `done()`
+        rt.block_on(solver.solve_conflict("a/b/test2")).unwrap();
+
+        assert!(fake_folder.sync_once());
+
+        let conflicts =
+            find_case_clash_conflicts(fake_folder.current_local_state().find("a/b").unwrap());
+        assert_eq!(conflicts.len(), 0);
+    }
 }
 
 fn server_case_clash_create_conflict_then_remove_one_remote_file(move_to_trash_enabled: bool) {
