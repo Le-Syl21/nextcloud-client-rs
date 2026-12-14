@@ -289,7 +289,7 @@ impl<'a> E2eeVault<'a> {
             let key = Self::item_key(acc, suffix)
                 .ok_or_else(|| E2eeError::Storage("no keychain key".to_owned()))?;
             return store
-                .get(KEYRING_SERVICE, &key)
+                .get_raw(KEYRING_SERVICE, &key)
                 .map(|v| v.map(Zeroizing::new))
                 .map_err(|e| E2eeError::Storage(e.to_string()));
         }
@@ -305,7 +305,7 @@ impl<'a> E2eeVault<'a> {
             let key = Self::item_key(acc, suffix)
                 .ok_or_else(|| E2eeError::Storage("no keychain key".to_owned()))?;
             return store
-                .set(KEYRING_SERVICE, &key, value)
+                .set_raw(KEYRING_SERVICE, &key, value)
                 .map_err(|e| E2eeError::Storage(e.to_string()));
         }
         write_private_file(&self.file(acc, suffix), value)

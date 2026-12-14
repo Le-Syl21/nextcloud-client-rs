@@ -180,6 +180,17 @@ pub trait SecretStore: Send + Sync {
     /// Items whose attributes contain all of `attributes` (Secret Service
     /// search, used to read QtKeychain items).
     fn search(&self, attributes: &[(&str, &str)]) -> Result<Vec<FoundSecret>, CredentialsError>;
+    /// [`get`](Self::get) for a secret written by [`set_raw`](Self::set_raw).
+    fn get_raw(&self, service: &str, user: &str) -> Result<Option<String>, CredentialsError> {
+        self.get(service, user)
+    }
+    /// [`set`](Self::set) for the end-to-end encryption items, which QtKeychain
+    /// writes as raw bytes (`WritePasswordJob::setBinaryData`). The same
+    /// as `set` but on Windows, where the Credential Manager's 2560-byte
+    /// blob holds a PEM private key as UTF-8 but not as UTF-16 (`set`).
+    fn set_raw(&self, service: &str, user: &str, secret: &str) -> Result<(), CredentialsError> {
+        self.set(service, user, secret)
+    }
     /// The secret QtKeychain stored for the official client under `key`
     /// (`WebFlowCredentials`' keychain key), as raw bytes with the base64
     /// layer removed; `None` when there is none.
@@ -263,6 +274,25 @@ impl SecretStore for KeyringStore {
     fn set(&self, service: &str, user: &str, secret: &str) -> Result<(), CredentialsError> {
         let entry = self.store.build(service, user, None).map_err(store_error)?;
         entry.set_password(secret).map_err(store_error)
+    }
+
+    /// Windows: the blob is the UTF-8 text (see [`SecretStore::set_raw`]).
+    #[cfg(windows)]
+    fn get_raw(&self, service: &str, user: &str) -> Result<Option<String>, CredentialsError> {
+        let entry = self.store.build(service, user, None).map_err(store_error)?;
+        match entry.get_secret() {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|e| CredentialsError::Store(e.to_string())),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(e) => Err(store_error(e)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_raw(&self, service: &str, user: &str, secret: &str) -> Result<(), CredentialsError> {
+        let entry = self.store.build(service, user, None).map_err(store_error)?;
+        entry.set_secret(secret.as_bytes()).map_err(store_error)
     }
 
     fn delete(&self, service: &str, user: &str) -> Result<bool, CredentialsError> {
