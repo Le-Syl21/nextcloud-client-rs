@@ -1483,5 +1483,5 @@ the folder only while added; `rust_only_file_drop_is_moved_into_the_folder`;
 (`official_keychain_items_are_imported`), `nc-gui/src/share/tests.rs`
 (`e2ee_top_level_folder_share_updates_the_metadata_first`,
 `e2ee_folder_without_v2_metadata_is_not_shared`). Real server:
-`tools/e2ee/run-engine-interop.sh` (matrix rows 5–8) and the GUI walk
+`tools/e2ee/run-engine-interop.sh` (matrix rows 6–8; row 5 cannot run on a 2.x server) and the GUI walk
 `tools/guitest/e2ee.sh` (docs/e2ee-plan.md, E6).

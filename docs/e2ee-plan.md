@@ -1,11 +1,12 @@
 # End-to-end encryption (E2EE) plan
 
-Status, 2026-12-14: E0–E6 done (crypto, folder metadata, account keys,
-engine read and write paths, migration, file drop, sharing, GUI), each
-proven against the official client's own code; E7 (acceptance) is the
-matrix of §8.3 scripted in `tools/itest/run-e2ee.sh`, with the rows that
-cannot be proven here listed there. With keys, encrypted folders are
-synced both ways; without keys they stay blacklisted as before.
+Status, 2026-12-14: E0–E7 done (crypto, folder metadata, account keys,
+engine read and write paths, migration, file drop, sharing, GUI,
+acceptance), each proven against the official client's own code; the
+matrix of §8.3 is scripted in `tools/itest/run-e2ee.sh`, and the rows
+that cannot be proven here are listed there with the reason. With keys,
+encrypted folders are synced both ways; without keys they stay
+blacklisted as before.
 
 Goal: end-to-end encryption the way the official client does it, so that a
 folder encrypted by `nc-client`/`ncsyncd` is readable by the official
@@ -523,6 +524,27 @@ The web (Files app E2EE viewer) and the mobile apps are not automated; the
 format proofs against upstream code stand in for them, and a manual check
 in a browser against the docker stack is listed for E7.
 
+Status (`tools/itest/run-e2ee.sh`, 2026-12-14, NC 34.0.7 +
+end_to_end_encryption 2.6.0, API 2.1, Linux):
+
+| # | Status | How |
+|---|---|---|
+| 0 | proven | format oracle: 1.2 and 2.0 written by each side and read by the other, a 2.0 folder shared to a second key pair (15 checks) |
+| 1–2 | proven | keys interop: keys of the official `ClientSideEncryption` read by ncsync with the mnemonic, ncsync's keys read by the official code (same certificate both ways) |
+| 3–4 | proven | engine interop: the official engine and ncsync on the same folders (names, bytes, nested folders, 12 MB and 25 MB chunked files, edits, deletes, renames, stale lock) |
+| 5 | **not provable on this server** | end_to_end_encryption 2.x answers the v1 endpoints a 1.2 client uses with 403 (metadata) and 500 (lock of a folder without metadata), for the official engine as for ncsync; 1.2 rests on the format oracle (row 0) and the FakeServer tests |
+| 6 | proven, with a planted folder | a folder with metadata 1.2 written by nc-e2ee (the format oracle shows it is upstream's format) is stored through the v2 endpoints and its signature file dropped, as a folder of the v1 era has none; ncsync reads it, migrates it (`UpdateMigratedE2eeMetadataJob`) and the official engine reads the migrated folder. A folder really written by an official client through the v1 API needs a 1.x server (not tested) |
+| 7 | proven | ncsync adds user B (keys made by ncsync, B's client is the official engine) to `Enc/`, the server share is created; the official engine and ncsync as B read the whole folder (nested folders included), B writes a file the owner reads, ncsync removes B (metadata key rotated) and the owner's trees stay identical |
+| 8 | proven | a file dropped the way the server's file drop page does it (public upload link, `PUT …/filedrop` with the link token) is moved into the folder by ncsync (`UpdateE2eeFolderMetadataJob`) and read by the official engine afterwards |
+| GUI | proven | egui-mcp walk (`tools/guitest/e2ee.sh`): set up with new keys (mnemonic shown, confirmation required), display mnemonic, encrypt an empty folder, a file synced into it (only mangled names on the server), forget (the folder leaves the device), enter the mnemonic (the folder and the file come back), screenshots |
+| web, mobile | **not automated** | no browser or phone in the bench; the formats they read are the ones proven in rows 0–8 |
+| Windows | partly | E5's Windows VM run (read and write through `ncsync.exe`); E6/E7 rows not rerun on Windows (same code, no platform branch in the E2EE paths; the keyring items are covered by the unit tests of the Credential Manager store) |
+
+Not proven anywhere: hardware tokens (out of scope, D1), and a secure
+file drop made entirely by an anonymous browser (the tool uploads through
+the public link anonymously, as the page does, but adds the `filedrop`
+entry signed in as the owner, with the link token).
+
 ---
 
 ## 9. Phased implementation plan
@@ -708,7 +730,7 @@ released, uploads decrypt with the stored metadata).
 
 `UpdateE2eeFolderUsersMetadataJob`, share dialog, E2EE panel, mnemonic
 dialogs, "Encrypt" action, "Forget"; takeover/handback of the E2EE keychain
-entries. Proof: matrix rows 5–8; GUI bench (`tools/guitest`).
+entries. Proof: matrix rows 6–8 (row 5 cannot run on a 2.x server, §8.3); GUI bench (`tools/guitest`).
 
 Done: `nc_sync::e2ee::update_folder_users_metadata`
 (`UpdateE2eeFolderUsersMetadataJob`: Add, Remove, ReEncrypt; the user's
@@ -748,10 +770,26 @@ unreadable to the other devices); "Encrypt a folder…" lists the first
 level of the synced folder (upstream has a context menu on any folder in
 the folder tree).
 
-### E7. Acceptance
+Proof (2026-12-14, NC 34.0.7 + end_to_end_encryption 2.6.0): the
+engine interop rows 6–8 of §8.3 and the GUI walk, all green in
+`tools/itest/run-e2ee.sh`; FakeServer tests
+`rust_only_folder_users_are_added_and_removed`,
+`rust_only_file_drop_is_moved_into_the_folder`,
+`rust_only_metadata_1_2_is_migrated_to_2`; unit tests of the share model
+(`e2ee_top_level_folder_share_updates_the_metadata_first`) and of the
+keychain import (`official_keychain_items_are_imported`). Two things the
+real server taught: a file drop must not take the folder lock (an aborted
+lock left its counter behind and every later lock got 412; the server's
+own file drop page uploads through a public link instead), and the
+migration only starts because the sync start re-schedules the folders
+whose stored encryption status is behind the server's.
 
-The full matrix (§8.3) scripted in `tools/itest/run-e2ee.sh`, docs,
-CHANGELOG, test-parity tables.
+### E7. Acceptance — done
+
+The full matrix (§8.3) scripted in `tools/itest/run-e2ee.sh` (format
+oracle, keys interop, engine interop, GUI walk), docs, CHANGELOG,
+test-parity tables. Status per row in §8.3; rows 5 (server refuses the
+v1 API), web and mobile are not provable here.
 
 ### LATER
 

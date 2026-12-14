@@ -16,7 +16,11 @@
 # the official engine must read the same names and bytes, and ncsync must
 # follow the official client's changes there; ncsync killed during an
 # upload leaves a lock that its next run lifts (D9); ncsync deletes its
-# top-level encrypted folder. Without keys the folder is skipped.
+# top-level encrypted folder. Phase E6: a secure file drop (file-drop.py)
+# is moved into the folder by ncsync (row 8); ncsync shares the folder
+# with a second user, whom the official engine and ncsync both serve, then
+# removes the user (row 7); a 1.2 folder is migrated (row 6). Without keys
+# the folder is skipped.
 #
 #   tools/e2ee/run-engine-interop.sh [URL] [CONTAINER] [API...]
 #
@@ -25,8 +29,11 @@
 # "native": the server's api-version (2.x, metadata 2.x); 1.2 forces
 # metadata 1.2 on both clients (NCRS_E2EE_API_VERSION), but end_to_end_encryption
 # 2.6.0 refuses the official EncryptFolderJob then (its v1 lock of a folder
-# without metadata answers 500), so 1.2 is only covered by the format oracle
-# (run-format-oracle.sh: metadata 1.2 written by the official code). The keys
+# without metadata answers 500), so writing 1.2 is only covered by the
+# format oracle (run-format-oracle.sh: metadata 1.2 written by the official
+# code); the migration row plants a 1.2 folder through the v2 endpoints
+# (plant-legacy-folder.py) and drops its signature file in the test
+# container, as a folder of the v1 era has none. The keys
 # are made by `ncsync e2ee setup --generate` (the official client reading
 # them is run-keys-interop.sh) and handed to nextcloudcmd-e2ee as files.
 set -euo pipefail
@@ -41,7 +48,9 @@ image=ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
 dir="${ORACLE_DIR:-$HOME/.cache/ncrs-oracle/nccmd-34.0.5}"
 [[ -x "$dir/e2ee/nextcloudcmd-e2ee" ]] || { echo "no $dir/e2ee/nextcloudcmd-e2ee (build-engine-oracle.sh)" >&2; exit 1; }
 cargo build -q --manifest-path "$repo/Cargo.toml" -p ncsync
+cargo build -q --manifest-path "$repo/Cargo.toml" -p nc-e2ee --example format_peer
 ncsync="$repo/target/debug/ncsync"
+peer="$repo/target/debug/examples/format_peer"
 work="$(mktemp -d "${TMPDIR:-/tmp}/ncrs-e2ee-engine.XXXXXX")"
 # KEEP=1 keeps the work directory (logs, trees) for a look afterwards.
 trap '[[ -n "${KEEP:-}" ]] && echo "kept $work" || rm -rf "$work"' EXIT
@@ -84,6 +93,11 @@ same_tree() { # a b: same names and bytes, journals aside
 }
 dav() { # user password depth path -> PROPFIND XML
     curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$1:$2" -X PROPFIND -H "Depth: $3" "$url/remote.php/dav/files/$1/$4"
+}
+file_id() { # user password path -> its oc:fileid
+    curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$1:$2" -X PROPFIND -H "Depth: 0" \
+        --data '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>' \
+        "$url/remote.php/dav/files/$1/$3" | grep -o '<oc:fileid>[0-9]*' | head -1 | sed 's/.*>//' || true
 }
 is_encrypted() { # user password path -> PROPFIND of nc:is-encrypted
     curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$1:$2" -X PROPFIND -H "Depth: 0" \
@@ -329,7 +343,7 @@ for api in "${apis[@]}"; do
     # the official client reads the migrated folder.
     meta() { # path -> the stored metadata document
         local fid
-        fid="$(dav "$user" "$pass" 0 "$1" | grep -o '<oc:fileid>[0-9]*' | head -1 | sed 's/.*>//')"
+        fid="$(file_id "$user" "$pass" "$1")"
         curl -s -A "Mozilla/5.0 (Linux) mirall/34.0.5" -u "$user:$pass" -H "OCS-APIREQUEST: true" \
             "$url/ocs/v2.php/apps/end_to_end_encryption/api/v2/meta-data/$fid?format=json"
     }
@@ -359,7 +373,35 @@ for api in "${apis[@]}"; do
         # rows 5-6 rest on the format oracle (1.2 both ways) and the
         # FakeServer migration test there
         if grep -q "api/v1/meta-data/.* 403\|api/v1/lock/.* 500" "$work/ours.log"; then
-            echo "SKIP rows 5-6: this server refuses the v1 (metadata 1.2) endpoints"
+            echo "SKIP row 5: this server refuses the v1 (metadata 1.2) endpoints"
+            # Row 6 on this server: a folder with metadata 1.2 (written by
+            # nc-e2ee, the same format as upstream's per the format oracle)
+            # stored through the v2 endpoints, its signature dropped as a
+            # folder of the v1 era has none; ncsync reads and migrates it,
+            # the official client reads the result.
+            legacy="$work/legacy-$user"
+            printf 'stored as 1.2\n' > "$work/l12.txt"
+            ORACLE_API=1.2 ORACLE_USER="$user" ORACLE_CERT="$keys/cert" ORACLE_KEY="$keys/key" \
+                ORACLE_MNEMONIC="$(cat "$keys/mnemonic")" "$peer" write "$legacy" "l12.txt=$work/l12.txt" || ko "format_peer write 1.2"
+            python3 "$here/plant-legacy-folder.py" "$url" "$user" "$pass" Legacy "$legacy" >/dev/null || ko "planting the 1.2 folder"
+            lfid="$(file_id "$user" "$pass" Legacy)"
+            if [[ "$lfid" =~ ^[0-9]+$ ]]; then
+                docker exec -u www-data "$container" find /var/www/html/data -path "*/end_to_end_encryption/meta-data/$lfid/meta.data.signature" -delete
+                docker exec -u www-data "$container" php occ files:scan-app-data end_to_end_encryption >/dev/null
+            else
+                ko "no file id for Legacy/"
+            fi
+            before="$(wc -l < "$work/ours.log")"
+            retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync on the 1.2 folder"
+            retry ours "$rs" "$user" --e2ee-mnemonic-file "$keys/mnemonic" || ko "ncsync after the migration"
+            if cmp -s "$rs/Legacy/l12.txt" "$work/l12.txt" && tail -n +"$before" "$work/ours.log" | grep -q "UpdateMigratedE2eeMetadata" \
+                && meta Legacy | grep -q '\\"users\\"'; then
+                ok "ncsync read the 1.2 folder and migrated it to metadata 2.x (row 6)"
+            else
+                ko "migration of the 1.2 folder"; meta Legacy | head -c 300; echo
+            fi
+            retry official "$up" "$user" "$pass" || ko "official sync of the migrated folder"
+            if diff -r "$up/Legacy" "$rs/Legacy" > "$work/diff" 2>&1; then ok "the official client read the migrated folder"; else ko "official read after the migration"; head -5 "$work/diff"; fi
         else
             ko "1.2 write refused by the server"; grep -E "lock|metadata|WARN" "$work/ours.log" | tail -8
         fi
