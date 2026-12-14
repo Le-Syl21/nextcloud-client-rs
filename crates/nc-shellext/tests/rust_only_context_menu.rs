@@ -167,7 +167,16 @@ fn rust_only_context_menu_in_explorer_s_way() {
         .ok()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("report.txt");
+    // Explorer hands the handler the long form of the path: on a runner
+    // whose %TEMP% is an 8.3 name (C:\Users\RUNNER~1) compare with that.
+    let long = std::fs::canonicalize(dir.path()).unwrap();
+    let long = long
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .map(std::path::PathBuf::from)
+        .unwrap_or(long.clone());
+    let file = long.join("report.txt");
     std::fs::write(&file, b"x").unwrap();
     let file_text = file.to_string_lossy().into_owned();
     // SAFETY: COM is initialized; the class is registered; the menu and
