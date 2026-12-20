@@ -1454,4 +1454,4 @@ impl MountFs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

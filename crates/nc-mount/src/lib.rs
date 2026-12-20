@@ -7,7 +7,7 @@
 //!
 //! [`fs::MountFs`] is the platform-neutral filesystem; each platform has a
 //! thin backend that turns its requests into calls of it: FUSE on Linux
-//! and macOS ([`fuse`]), WinFsp on Windows (to come).
+//! and macOS ([`fuse`]), WinFsp on Windows (`win`).
 
 pub mod cache;
 pub mod fs;
@@ -15,6 +15,8 @@ pub mod fs;
 pub mod fuse;
 pub mod inode;
 pub mod remote;
+#[cfg(windows)]
+pub mod win;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -103,7 +105,17 @@ fn serve(
     fuse::serve(rt, fs, mountpoint, allow_other)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn serve(
+    rt: &tokio::runtime::Runtime,
+    fs: Arc<MountFs>,
+    mountpoint: &Path,
+    _allow_other: bool,
+) -> Result<(), String> {
+    win::serve(rt, fs, mountpoint)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn serve(
     _rt: &tokio::runtime::Runtime,
     _fs: Arc<MountFs>,

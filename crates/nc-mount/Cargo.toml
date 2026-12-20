@@ -23,6 +23,13 @@ tokio-util = { workspace = true, features = ["io"] }
 fuser = { version = "0.23.0", features = ["tokio"] }
 libc = "0.2.191"
 
+[target.'cfg(windows)'.dependencies]
+# Default features: delayload (winfsp-x64.dll loaded on first use, see
+# build.rs), not "system" (it reads the registry at build time).
+winfsp = "0.13.3"
+windows-registry.workspace = true
+nc-platform.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

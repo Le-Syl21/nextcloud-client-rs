@@ -1031,6 +1031,70 @@ pub fn set_acl_permission(path: &str, read_only: bool) -> bool {
     true
 }
 
+/// A self-relative security descriptor built from its SDDL string (for
+/// filesystems that answer security queries, `ncsync mount`).
+pub fn security_descriptor_from_sddl(sddl: &str) -> std::io::Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: `wide` is NUL-terminated and outlives the call; `sd` and `len`
+    // are valid out pointers.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            &mut len,
+        )
+    };
+    if ok == 0 || sd.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: on success `sd` points to `len` bytes allocated by LocalAlloc.
+    let bytes = unsafe { std::slice::from_raw_parts(sd.cast::<u8>(), len as usize) }.to_vec();
+    // SAFETY: allocated by the call above with LocalAlloc, freed once.
+    unsafe { LocalFree(sd) };
+    Ok(bytes)
+}
+
+/// Copies `bytes` to the start of a buffer a C API typed as `void` (the
+/// security descriptor buffers of WinFsp). Returns false, writing nothing,
+/// when `out` is too small.
+pub fn copy_to_void_buffer(out: &mut [std::ffi::c_void], bytes: &[u8]) -> bool {
+    if out.len() < bytes.len() {
+        return false;
+    }
+    // SAFETY: `out` is a valid, exclusively borrowed buffer of at least
+    // `bytes.len()` bytes (`c_void` slices count bytes); the two cannot
+    // overlap since one is borrowed mutably and the other shared.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr().cast::<u8>(), bytes.len());
+    }
+    true
+}
+
+/// Loads a DLL by full path and keeps it loaded (so that the delay-loaded
+/// imports naming it find it).
+pub fn load_library(path: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call; the
+    // module handle is deliberately never freed.
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if module.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

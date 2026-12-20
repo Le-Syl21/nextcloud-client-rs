@@ -16,7 +16,9 @@ use crate::config_cmds::{self, ConfigArgs, HttpArgs, fail};
 
 #[derive(Args, Debug)]
 pub struct MountArgs {
-    /// Empty folder to show the files in.
+    /// Where to show the files: an empty folder (Linux, macOS); a free
+    /// drive letter such as N: or a folder that does not exist yet
+    /// (Windows, with WinFsp from https://winfsp.dev).
     mountpoint: PathBuf,
     /// Account id (needed when several accounts are configured; see
     /// `ncsync account list`).
@@ -40,7 +42,7 @@ pub struct MountArgs {
     #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = parse_duration)]
     dir_cache_ttl: Duration,
     /// Let other users access the files too (needs user_allow_other in
-    /// /etc/fuse.conf).
+    /// /etc/fuse.conf; ignored on Windows).
     #[arg(long)]
     allow_other: bool,
     #[command(flatten)]
@@ -100,6 +102,24 @@ fn cache_name(remote: &str) -> String {
         .collect()
 }
 
+/// FUSE mounts on an empty folder.
+#[cfg(not(windows))]
+fn check_mountpoint(mountpoint: &std::path::Path) -> Result<(), String> {
+    match std::fs::read_dir(mountpoint) {
+        Ok(mut rd) => match rd.next() {
+            Some(_) => Err(format!("{} is not empty", mountpoint.display())),
+            None => Ok(()),
+        },
+        Err(e) => Err(format!("{}: {e}", mountpoint.display())),
+    }
+}
+
+/// WinFsp mounts on a free drive letter or makes the folder.
+#[cfg(windows)]
+fn check_mountpoint(mountpoint: &std::path::Path) -> Result<(), String> {
+    nc_mount::win::check_mountpoint(mountpoint)
+}
+
 pub fn run(args: MountArgs, config: ConfigArgs) -> ExitCode {
     config_cmds::init_logging();
     let ctx = match config_cmds::context(&config, Some(&args.http)) {
@@ -117,13 +137,8 @@ pub fn run(args: MountArgs, config: ConfigArgs) -> ExitCode {
         (None, []) => return fail("no account configured (see `ncsync account add`)"),
         (None, _) => return fail("several accounts are configured: choose one with --account"),
     };
-    match std::fs::read_dir(&args.mountpoint) {
-        Ok(mut rd) => {
-            if rd.next().is_some() {
-                return fail(format!("{} is not empty", args.mountpoint.display()));
-            }
-        }
-        Err(e) => return fail(format!("{}: {e}", args.mountpoint.display())),
+    if let Err(e) = check_mountpoint(&args.mountpoint) {
+        return fail(e);
     }
     let cache_dir = match args.cache_dir.clone().or_else(|| {
         dirs::cache_dir().map(|d| {

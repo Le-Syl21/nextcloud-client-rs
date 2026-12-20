@@ -18,13 +18,13 @@ struct FakeNode {
     mtime: i64,
 }
 
-/// An in-memory server.
+/// An in-memory server (also used by the backends' tests).
 #[derive(Default)]
-struct FakeRemote {
+pub(crate) struct FakeRemote {
     tree: Mutex<BTreeMap<String, FakeNode>>,
     next: AtomicU64,
     gets: AtomicUsize,
-    puts: Mutex<Vec<(String, Precondition)>>,
+    pub(crate) puts: Mutex<Vec<(String, Precondition)>>,
     lists: AtomicUsize,
     proppatches: AtomicUsize,
 }
@@ -37,14 +37,14 @@ fn parent_of(path: &str) -> String {
 }
 
 impl FakeRemote {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         let r = Self::default();
         r.next.store(100, Ordering::SeqCst);
         r.add("/", true, b"");
         Arc::new(r)
     }
 
-    fn add(&self, path: &str, dir: bool, data: &[u8]) {
+    pub(crate) fn add(&self, path: &str, dir: bool, data: &[u8]) {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         self.tree.lock().unwrap().insert(
             path.to_owned(),
@@ -67,8 +67,13 @@ impl FakeRemote {
         n.etag = e;
     }
 
-    fn data(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn data(&self, path: &str) -> Option<Vec<u8>> {
         self.tree.lock().unwrap().get(path).map(|n| n.data.clone())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
+        self.tree.lock().unwrap().get(path).is_some_and(|n| n.dir)
     }
 
     fn entry(path: &str, n: &FakeNode) -> RemoteEntry {

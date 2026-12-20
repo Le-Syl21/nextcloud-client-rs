@@ -175,7 +175,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` also applies to the sync mode: the client status reporting database
 (below) goes there.
 
-### Mount without syncing: `ncsync mount` (Linux, preview)
+### Mount without syncing: `ncsync mount` (Linux, Windows, preview)
 
 Not in the official client: `ncsync mount` shows a remote folder of a configured account as
 a local folder, without copying it. Files are downloaded when they are read (into a cache
@@ -190,8 +190,14 @@ ncsync mount ~/nextcloud-photos --remote /Photos [--account ID] [--read-only]
 
 It runs until Ctrl-C (edits not sent yet are uploaded first) or `fusermount3 -u`. An edit
 made while the file changed on the server is saved as a conflict copy next to it; the
-server's version is never overwritten. Needs FUSE (`fusermount3`). Windows (WinFsp) and
-macOS (macFUSE) are planned; see [docs/mount-plan.md](docs/mount-plan.md).
+server's version is never overwritten. Needs FUSE (`fusermount3`) on Linux.
+
+On Windows it needs [WinFsp](https://winfsp.dev/rel/) (ncsync itself starts without it), and
+the mount point is a free drive letter or a folder that does not exist yet:
+`ncsync mount N: --remote /Photos`. Names ignore case there, as Windows programs expect
+(an exact match wins when the server has two names that differ by case only). Ctrl-C,
+Ctrl-Break or closing the console upload what is left, then unmount. macOS (macFUSE) is
+planned; see [docs/mount-plan.md](docs/mount-plan.md).
 
 ### The daemon: `ncsyncd`
 
@@ -775,7 +781,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` vaut aussi pour la synchronisation : la base des rapports d'état du client
 (voir plus bas) y est rangée.
 
-### Monter sans synchroniser : `ncsync mount` (Linux, aperçu)
+### Monter sans synchroniser : `ncsync mount` (Linux, Windows, aperçu)
 
 Absent du client officiel : `ncsync mount` affiche un dossier distant d'un compte configuré
 comme un dossier local, sans le copier. Les fichiers sont téléchargés quand on les lit (dans
@@ -792,8 +798,14 @@ ncsync mount ~/photos-nextcloud --remote /Photos [--account ID] [--read-only]
 Il tourne jusqu'à Ctrl-C (les modifications pas encore envoyées partent d'abord) ou
 `fusermount3 -u`. Une modification faite pendant que le fichier changeait sur le serveur est
 enregistrée comme copie de conflit à côté ; la version du serveur n'est jamais écrasée.
-Il faut FUSE (`fusermount3`). Windows (WinFsp) et macOS (macFUSE) sont prévus ; voir
-[docs/mount-plan.md](docs/mount-plan.md).
+Il faut FUSE (`fusermount3`) sous Linux.
+
+Sous Windows il faut [WinFsp](https://winfsp.dev/rel/) (ncsync démarre sans), et le point de
+montage est une lettre de lecteur libre ou un dossier qui n'existe pas encore :
+`ncsync mount N: --remote /Photos`. Les noms y ignorent la casse, comme les programmes
+Windows s'y attendent (le nom exact l'emporte quand le serveur a deux noms qui ne diffèrent
+que par la casse). Ctrl-C, Ctrl-Pause ou la fermeture de la console envoient ce qui reste,
+puis démontent. macOS (macFUSE) est prévu ; voir [docs/mount-plan.md](docs/mount-plan.md).
 
 ### Le service : `ncsyncd`
 

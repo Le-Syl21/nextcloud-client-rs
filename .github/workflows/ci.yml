@@ -94,6 +94,20 @@ jobs:
         with:
           key: ${{ matrix.label }}
 
+      # ncsync mount on Windows: the nc-mount tests mount a real WinFsp
+      # volume (NC_MOUNT_WINFSP_TEST makes a missing driver a failure).
+      - name: Install WinFsp (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = "$env:RUNNER_TEMP\winfsp.msi"
+          Invoke-WebRequest -Uri https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -OutFile $msi
+          $sha = (Get-FileHash $msi -Algorithm SHA256).Hash
+          if ($sha -ne '36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19') { throw "WinFsp MSI digest $sha" }
+          $p = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec exit code $($p.ExitCode)" }
+          "NC_MOUNT_WINFSP_TEST=1" >> $env:GITHUB_ENV
+
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
