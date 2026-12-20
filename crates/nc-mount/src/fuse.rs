@@ -28,6 +28,17 @@ use crate::inode::Kind;
 const LOG: &str = "nc_mount::fuse";
 const BLOCK: u32 = 4096;
 
+// `renameat2` flags on Linux, `renamex_np` flags on macOS: same meaning,
+// different names in fuser.
+#[cfg(target_os = "linux")]
+const RENAME_EXCHANGE: RenameFlags = RenameFlags::RENAME_EXCHANGE;
+#[cfg(target_os = "linux")]
+const RENAME_NOREPLACE: RenameFlags = RenameFlags::RENAME_NOREPLACE;
+#[cfg(target_os = "macos")]
+const RENAME_EXCHANGE: RenameFlags = RenameFlags::RENAME_SWAP;
+#[cfg(target_os = "macos")]
+const RENAME_NOREPLACE: RenameFlags = RenameFlags::RENAME_EXCL;
+
 fn errno(e: FsError) -> Errno {
     match e {
         FsError::NotFound => Errno::ENOENT,
@@ -376,7 +387,7 @@ impl AsyncFilesystem for FuseFs {
         flags: RenameFlags,
         _owner: Option<Owner>,
     ) -> Result<()> {
-        if flags.contains(RenameFlags::RENAME_EXCHANGE) {
+        if flags.contains(RENAME_EXCHANGE) {
             return Err(Errno::EINVAL);
         }
         self.fs
@@ -385,7 +396,7 @@ impl AsyncFilesystem for FuseFs {
                 name_str(name)?,
                 new_parent.0,
                 name_str(new_name)?,
-                flags.contains(RenameFlags::RENAME_NOREPLACE),
+                flags.contains(RENAME_NOREPLACE),
             )
             .await
             .map_err(errno)

@@ -19,6 +19,7 @@
 //!   overwritten.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Seek as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -853,6 +854,9 @@ impl MountFs {
             Self::wait_for(&source, 0, u64::MAX).await?;
             let mut src =
                 std::fs::File::open(&source.data_path).or_else(|_| source.file.try_clone())?;
+            // A cloned handle shares its position, and on Windows positional
+            // writes move it (`seek_write`): copy from the start.
+            src.seek(std::io::SeekFrom::Start(0))?;
             let mut dst = file.try_clone()?;
             std::io::copy(&mut src, &mut dst)?;
             if let Some(n) = self.table().get(ino) {
