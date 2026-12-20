@@ -48,7 +48,7 @@ ncsync mount [--account ID] [--remote /path/in/nextcloud] <mountpoint>
 | M5 | Managed mounts: `ncsyncd` keeps configured mounts mounted, GUI page, systemd unit. | Mount survives a reboot. |
 | M6 | Range reads, prefetch, offline read of cached files. | — |
 
-## 4. Status (M1 + M2, 2026-12-20)
+## 4. Status (M1 + M2 + M3, 2026-12-20)
 
 Done in `crates/nc-mount` and `ncsync mount`, proven on Linux against our
 own docker Nextcloud 34 with redis and notify_push
@@ -76,8 +76,8 @@ read-only mounts, quota.
 How it is built:
 
 - `fs::MountFs` is the platform-neutral core; `fuse.rs` (fuser 0.23,
-  async API on the mount's Tokio runtime, 4 session threads) is the only
-  platform code. A WinFsp backend calls the same `MountFs` methods.
+  async API on the mount's Tokio runtime, 4 session threads) and `win.rs`
+  (WinFsp, below) are the only platform code.
 - Inode numbers are `file id + 2` (stable across listings and renames);
   files created on the mount get numbers of their own.
 - The kernel caches names and attributes for 1 s; listings are reused for
@@ -108,14 +108,70 @@ Divergences and limits (to do):
   cached expire within the 1 s TTL.
 - E2EE folders are shown empty and read-only (D8).
 
-What M3 (Windows) and M4 (macOS) need:
+M3 (Windows, WinFsp) is done in `crates/nc-mount/src/win.rs`:
 
-- M3: a `winfsp.rs` backend (winfsp 0.13, delay-loaded) mapping
-  `FsError` to NTSTATUS, `Kind`/`Attr` to `FSP_FSCTL_FILE_INFO`, and the
-  Create/Open/Read/Write/Cleanup/Close/Rename/SetBasicInfo/SetFileSize
-  callbacks to `MountFs` (Cleanup with delete-on-close maps to
-  unlink/rmdir); a drive letter or folder mount point; tests in the VM and
-  on `windows-latest` (WinFsp installed by the job).
+- winfsp 0.13 with its default features (delayload, not `system`):
+  `winfsp-x64.dll` is delay-loaded by the `build.rs` of nc-mount and of
+  ncsync (link arguments do not pass from a library to its users), then
+  loaded from the `InstallDir` of `HKLM\SOFTWARE\(WOW6432Node\)WinFsp`
+  before `winfsp_init`. ncsync starts without WinFsp; `ncsync mount` says
+  it needs it and points to <https://winfsp.dev/rel/>.
+- The dispatcher threads (not runtime threads) call `MountFs` with
+  `Handle::block_on`. FineGuard: reads, writes and listings run in
+  parallel, namespace changes one at a time.
+- WinFsp names files by path: each request walks it from the root with
+  `lookup`. An open file or folder keeps one lookup reference (released at
+  Close), so a file deleted while open stays usable.
+- Names ignore case, as Windows programs expect (`case_sensitive_search`
+  off, case preserved): an exact match wins, else the only entry that
+  differs by case. Two server names differing by case only: the other one
+  is reachable by its exact spelling only.
+- Writes are uploaded at Cleanup (the last handle closed), with
+  `flush_and_purge_on_cleanup` so that the cache manager's pages are
+  written first; Close only releases. Delete-on-close is checked at
+  SetDelete (read-only mount, non-empty folder) and done at Cleanup
+  (unlink/rmdir). An empty new file is uploaded too (Explorer's "New").
+- Attributes: a file without the server's W permission is
+  `FILE_ATTRIBUTE_READONLY`; all four times are the server's mtime;
+  `index_number` is the inode. A write open of such a file falls back to a
+  read-only open (Explorer asks for everything it may get).
+- Security: one descriptor for everything (SDDL
+  `O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)`); SetSecurity is
+  accepted and ignored (no ACLs on the server). The FFI for it and for
+  `LoadLibraryW` is in nc-platform, the crate allowed to hold `unsafe`.
+- Mount point: a free drive letter (`N:`) or a folder that does not exist
+  yet (WinFsp makes it). Ctrl-C, Ctrl-Break, closing the console and
+  shutdown upload what is left (`flush_all`), then unmount.
+- Proven on `windows-latest`: the Windows CI job installs the WinFsp 2.2
+  MSI (digest pinned) and `win/tests.rs` mounts a real volume over the
+  in-memory server (`NC_MOUNT_WINFSP_TEST=1` makes a missing driver a
+  failure), then lists, reads (also with another case, and at an offset),
+  creates, writes, appends, truncates, renames (same and other folder),
+  deletes, makes and removes folders (refused while not empty) with
+  `std::fs`, checking the server's side after each step. First green in CI run
+  50692837712 (`win::tests::files_through_a_winfsp_volume ... ok`); the
+  smoke test of the same job ran `ncsync --version` with WinFsp installed
+  but its DLL off the search path, so the delay-load works.
+
+M3 divergences and limits (to do):
+
+- Names Windows cannot hold (`\ / : * ? " < > |`, a trailing dot or
+  space, over 255 UTF-16 units) are listed as they are or left out (over
+  255); nothing maps them yet.
+- No reparse points, named streams or extended attributes; hard links are
+  off (WinFsp default).
+- The read-only attribute cannot be changed from Windows (SetBasicInfo
+  only keeps the modification time).
+- Not tried yet in Explorer by hand (VM): see below.
+
+Manual check still to do in the Windows VM: Explorer browsing and
+thumbnails, copy in/out with Explorer, "New > Text document" then rename,
+Office/Notepad save (temp file + rename-over), a 1 GB copy, drag to the
+recycle bin (Explorer asks to delete at once on a network-like volume),
+Ctrl-C and console close with an edit pending.
+
+What M4 (macOS) needs:
+
 - M4: fuser already builds for macOS; it needs macFUSE ≥ 5.5 (FSKit, no
   kernel extension) at run time, a check of `allow_other` (FSKit has none)
   and a manual run on a Mac; CI can only build and unit-test.
