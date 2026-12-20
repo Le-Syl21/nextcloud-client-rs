@@ -4,6 +4,15 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- `ncsync mount` (Linux, preview; not in the official client) shows a remote folder as a
+  local folder without syncing it: files are downloaded when read, into a cache of limited
+  size, and uploaded when a written file is closed, so the server sees each change at once.
+  Changes made elsewhere show within a second with `notify_push`. An edit racing a change
+  on the server is saved as a conflict copy. Windows and macOS are planned
+  (docs/mount-plan.md).
+
 ## 0.1.0-rc.1 (2026-12-14)
 
 - End-to-end encrypted folders with virtual files work like the official client: their

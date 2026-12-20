@@ -18,6 +18,7 @@ nc-journal.workspace = true
 nc-dav.workspace = true
 nc-sync.workspace = true
 nc-daemon.workspace = true
+nc-mount.workspace = true
 nc-platform.workspace = true
 clap.workspace = true
 env_logger.workspace = true

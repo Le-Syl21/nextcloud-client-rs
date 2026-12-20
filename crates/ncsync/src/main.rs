@@ -16,6 +16,7 @@
 mod config_cmds;
 mod control_cmds;
 mod e2ee_cmds;
+mod mount_cmds;
 mod netrc;
 mod provisioning;
 mod vfs_cmds;
@@ -99,6 +100,15 @@ enum Command {
     Availability {
         #[command(flatten)]
         args: vfs_cmds::AvailabilityArgs,
+        #[command(flatten)]
+        config: config_cmds::ConfigArgs,
+    },
+    /// Show a remote folder as a local folder, without syncing it: files
+    /// are downloaded when read and uploaded when written (Linux; macOS
+    /// with macFUSE). Runs until Ctrl-C or until the folder is unmounted.
+    Mount {
+        #[command(flatten)]
+        args: mount_cmds::MountArgs,
         #[command(flatten)]
         config: config_cmds::ConfigArgs,
     },
@@ -306,6 +316,7 @@ fn main() -> ExitCode {
                 Err(e) => config_cmds::fail(e),
             }
         }
+        Command::Mount { args, config } => mount_cmds::run(args, config),
         Command::Hydrate { args, config } => {
             config_cmds::init_logging();
             match config_cmds::context(&config, None) {

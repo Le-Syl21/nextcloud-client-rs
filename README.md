@@ -175,6 +175,24 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` also applies to the sync mode: the client status reporting database
 (below) goes there.
 
+### Mount without syncing: `ncsync mount` (Linux, preview)
+
+Not in the official client: `ncsync mount` shows a remote folder of a configured account as
+a local folder, without copying it. Files are downloaded when they are read (into a cache
+of limited size) and uploaded when a written file is closed, all through WebDAV, so the
+server knows about every change at once (no `occ files:scan`, versions and shares keep
+working). With `notify_push` on the server, changes made elsewhere show within a second.
+
+```
+ncsync mount ~/nextcloud-photos --remote /Photos [--account ID] [--read-only]
+             [--cache-size 5G] [--cache-dir DIR] [--dir-cache-ttl 10s] [--allow-other]
+```
+
+It runs until Ctrl-C (edits not sent yet are uploaded first) or `fusermount3 -u`. An edit
+made while the file changed on the server is saved as a conflict copy next to it; the
+server's version is never overwritten. Needs FUSE (`fusermount3`). Windows (WinFsp) and
+macOS (macFUSE) are planned; see [docs/mount-plan.md](docs/mount-plan.md).
+
 ### The daemon: `ncsyncd`
 
 `ncsyncd` syncs every folder of its configuration continuously, like the official desktop
@@ -756,6 +774,26 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 
 `--confdir DIR` vaut aussi pour la synchronisation : la base des rapports d'état du client
 (voir plus bas) y est rangée.
+
+### Monter sans synchroniser : `ncsync mount` (Linux, aperçu)
+
+Absent du client officiel : `ncsync mount` affiche un dossier distant d'un compte configuré
+comme un dossier local, sans le copier. Les fichiers sont téléchargés quand on les lit (dans
+un cache de taille limitée) et envoyés quand un fichier modifié est fermé, le tout par
+WebDAV : le serveur voit chaque changement tout de suite (pas de `occ files:scan`, les
+versions et les partages continuent de marcher). Avec `notify_push` sur le serveur, les
+changements faits ailleurs apparaissent en moins d'une seconde.
+
+```
+ncsync mount ~/photos-nextcloud --remote /Photos [--account ID] [--read-only]
+             [--cache-size 5G] [--cache-dir DOSSIER] [--dir-cache-ttl 10s] [--allow-other]
+```
+
+Il tourne jusqu'à Ctrl-C (les modifications pas encore envoyées partent d'abord) ou
+`fusermount3 -u`. Une modification faite pendant que le fichier changeait sur le serveur est
+enregistrée comme copie de conflit à côté ; la version du serveur n'est jamais écrasée.
+Il faut FUSE (`fusermount3`). Windows (WinFsp) et macOS (macFUSE) sont prévus ; voir
+[docs/mount-plan.md](docs/mount-plan.md).
 
 ### Le service : `ncsyncd`
 
