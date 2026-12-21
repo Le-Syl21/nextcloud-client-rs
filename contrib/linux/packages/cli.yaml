@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# nfpm description of the command line package (ncsync, ncsyncd and the
+# systemd units), .deb and .rpm. Built by build.sh, which sets the
+# variables and runs it from the staging directory (the src paths).
+name: nextcloud-client-rs-cli
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: net
+priority: optional
+maintainer: Le-Syl21 <https://github.com/Le-Syl21>
+vendor: nextcloud-client-rs
+homepage: https://github.com/Le-Syl21/nextcloud-client-rs
+license: GPL-2.0-or-later
+description: |-
+  Unofficial Nextcloud sync client in Rust, command line tools.
+  ncsync syncs a folder once, like nextcloudcmd, and mounts a Nextcloud
+  as a drive (FUSE). ncsyncd is the headless sync daemon, with systemd
+  units for a user session (ncsyncd.service) and for servers
+  (ncsyncd@<user>.service). Not affiliated with Nextcloud GmbH.
+contents:
+  - src: ./ncsync
+    dst: /usr/bin/ncsync
+    file_info: {mode: 0755}
+  - src: ./ncsyncd
+    dst: /usr/bin/ncsyncd
+    file_info: {mode: 0755}
+  - src: ./systemd/ncsyncd.service
+    dst: /usr/lib/systemd/user/ncsyncd.service
+    file_info: {mode: 0644}
+  - src: ./systemd/ncsyncd@.service
+    dst: /usr/lib/systemd/system/ncsyncd@.service
+    file_info: {mode: 0644}
+  - src: ./README.md
+    dst: /usr/share/doc/nextcloud-client-rs-cli/README.md
+    file_info: {mode: 0644}
+  - src: ./CHANGELOG.md
+    dst: /usr/share/doc/nextcloud-client-rs-cli/CHANGELOG.md
+    file_info: {mode: 0644}
+  - src: ./LICENSE
+    dst: /usr/share/licenses/nextcloud-client-rs-cli/LICENSE
+    file_info: {mode: 0644}
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+    recommends:
+      # ncsync mount (fusermount3, for mounts without root)
+      - fuse3
+  rpm:
+    depends:
+      - glibc >= 2.39
+    recommends:
+      - fuse3

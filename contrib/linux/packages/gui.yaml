@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# nfpm description of the desktop package (nc-client, its menu entry, icon,
+# file type and the Nautilus/Nemo/Caja extension), .deb and .rpm. Built by
+# build.sh, which sets the variables and runs it from the staging directory.
+# nc-client loads the windowing libraries at run time (dlopen), hence the
+# explicit dependencies: EGL/GL, xkbcommon, D-Bus, and both the Wayland and
+# the X11 libraries (winit picks one at start, they are small).
+name: nextcloud-client-rs-gui
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: net
+priority: optional
+maintainer: Le-Syl21 <https://github.com/Le-Syl21>
+vendor: nextcloud-client-rs
+homepage: https://github.com/Le-Syl21/nextcloud-client-rs
+license: GPL-2.0-or-later
+description: |-
+  Unofficial Nextcloud desktop client in Rust.
+  nc-client is the desktop client: a window and a tray icon, account
+  setup in the browser, sync of several folders, activity and
+  notifications, plus sync state emblems in Nautilus, Nemo and Caja.
+  Not affiliated with Nextcloud GmbH.
+contents:
+  - src: ./nc-client
+    dst: /usr/bin/nc-client
+    file_info: {mode: 0755}
+  - src: ./share/
+    dst: /usr/share/
+    type: tree
+  - src: ./README.md
+    dst: /usr/share/doc/nextcloud-client-rs-gui/README.md
+    file_info: {mode: 0644}
+  - src: ./LICENSE
+    dst: /usr/share/licenses/nextcloud-client-rs-gui/LICENSE
+    file_info: {mode: 0644}
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libdbus-1-3
+      - libxkbcommon0
+      - libegl1
+      - libgl1
+      - libwayland-client0
+      - libwayland-egl1
+      - libx11-6
+      - libx11-xcb1
+      - libxkbcommon-x11-0
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxrender1
+    recommends:
+      - nextcloud-client-rs-cli
+      # the passwords go to the Secret Service of the session
+      - gnome-keyring | kwalletmanager | keepassxc
+    suggests:
+      - python3-nautilus | python3-nemo | python3-caja
+  rpm:
+    # sonames, as rpm records them, so that the names of the packages
+    # (Fedora, openSUSE...) don't matter
+    depends:
+      - glibc >= 2.39
+      - libdbus-1.so.3()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libxcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrender.so.1()(64bit)
+    recommends:
+      - nextcloud-client-rs-cli

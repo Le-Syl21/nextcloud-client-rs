@@ -4,6 +4,13 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- Linux: .deb and .rpm packages, `nextcloud-client-rs-gui` (the desktop client and its
+  desktop integration) and `nextcloud-client-rs-cli` (`ncsync`, `ncsyncd` and the systemd
+  units), x86_64 and aarch64, built with nfpm and installed in Debian 13, Ubuntu 24.04,
+  Fedora and openSUSE Tumbleweed containers by the CI (`contrib/linux/packages`).
+
 ## 0.1.0-rc.2 (2026-12-21)
 
 - `ncsync mount` (Linux and Windows, preview; not in the official client) shows a remote

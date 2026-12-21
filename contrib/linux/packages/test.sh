@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Installs the packages build.sh made in clean containers, with the
+# dependencies from the distribution's own repositories, runs the
+# binaries, checks the files land where expected, then removes them.
+#
+#   test.sh <directory of the packages> <x86_64|aarch64>
+#
+# Needs docker. Debian 13 and Ubuntu 24.04 for the .deb, Fedora and
+# openSUSE Tumbleweed for the .rpm.
+set -eu
+
+dir=$(cd "$1" && pwd)
+arch=$2
+fail=0
+
+check='
+set -eu
+ncsync --version
+ncsyncd --version
+nc-client --version
+test -f /usr/lib/systemd/user/ncsyncd.service
+test -f /usr/lib/systemd/system/ncsyncd@.service
+test -f /usr/share/applications/io.github.le_syl21.nc_client.desktop
+test -f /usr/share/icons/hicolor/256x256/apps/io.github.le_syl21.nc_client.png
+test -f /usr/share/nautilus-python/extensions/syncstate-nc-client.py
+'
+
+run() {
+    image=$1
+    script=$2
+    echo "::group::$image"
+    if docker run --rm -v "$dir:/pkgs:ro" "$image" sh -c "$script"; then
+        echo "$image: ok"
+    else
+        echo "::error::$image: the packages failed to install, run or uninstall"
+        fail=1
+    fi
+    echo "::endgroup::"
+}
+
+deb="
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq /pkgs/nextcloud-client-rs-cli-linux-$arch.deb /pkgs/nextcloud-client-rs-gui-linux-$arch.deb >/dev/null
+$check
+apt-get remove -y -qq nextcloud-client-rs-gui nextcloud-client-rs-cli >/dev/null
+! test -e /usr/bin/ncsync
+! test -e /usr/bin/nc-client
+"
+run debian:trixie "$deb"
+run ubuntu:24.04 "$deb"
+
+run fedora:latest "
+dnf install -y -q /pkgs/nextcloud-client-rs-cli-linux-$arch.rpm /pkgs/nextcloud-client-rs-gui-linux-$arch.rpm
+$check
+dnf remove -y -q nextcloud-client-rs-gui nextcloud-client-rs-cli
+! test -e /usr/bin/ncsync
+! test -e /usr/bin/nc-client
+"
+run opensuse/tumbleweed "
+zypper --non-interactive --no-gpg-checks -q install --allow-unsigned-rpm /pkgs/nextcloud-client-rs-cli-linux-$arch.rpm /pkgs/nextcloud-client-rs-gui-linux-$arch.rpm
+$check
+zypper --non-interactive -q remove nextcloud-client-rs-gui nextcloud-client-rs-cli
+! test -e /usr/bin/ncsync
+! test -e /usr/bin/nc-client
+"
+exit $fail
