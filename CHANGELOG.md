@@ -14,6 +14,10 @@ official Nextcloud desktop client v34.0.5.
   WinFsp (needed only by `ncsync mount`, which then points to winfsp.dev), on a free drive
   letter or a new folder, with names that ignore case. macOS is planned
   (docs/mount-plan.md).
+  Large files are uploaded in chunks (Nextcloud chunking v2, the same sizes as the
+  sync), so the server's upload size limit does not apply. Edits a mount could not upload
+  (server unreachable at unmount, crash) are uploaded by the next mount of the same cache
+  folder, as a conflict copy if the file changed on the server meanwhile.
 
 ## 0.1.0-rc.1 (2026-12-14)
 

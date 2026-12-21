@@ -14,7 +14,8 @@
 #
 # Needs /dev/fuse, fusermount3, curl and python3. The folder listing TTL is
 # 10 minutes: a server change seen on the mount within seconds came
-# through notify_push.
+# through notify_push. Chunks are 4 MB (OWNCLOUD_*_CHUNK_SIZE), so that the
+# large files of the scenario go through chunked uploads.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -114,17 +115,42 @@ for f in "$run"/out/img*.png; do
 done
 echo "edit me" | curl -s -f "${auth[@]}" -T - "$dav/mounttest/conflict.txt" >/dev/null
 head -c 30000000 /dev/urandom > "$run/out/big.bin"
+head -c 9000000 /dev/urandom > "$run/out/conflict-big.bin"
+curl -s -f "${auth[@]}" -T "$run/out/conflict-big.bin" "$dav/mounttest/conflict-big.bin" >/dev/null \
+    || fail "upload conflict-big.bin"
+echo "pending 1" | curl -s -f "${auth[@]}" -T - "$dav/mounttest/pending1.txt" >/dev/null
+echo "pending 2" | curl -s -f "${auth[@]}" -T - "$dav/mounttest/pending2.txt" >/dev/null
+
+# start_mount LOG: mounts in the background (fixed 4 MB chunks)
+start_mount() {
+    OWNCLOUD_CHUNK_SIZE=4000000 OWNCLOUD_MIN_CHUNK_SIZE=1000000 OWNCLOUD_MAX_CHUNK_SIZE=4000000 \
+        RUST_LOG=nc_mount=info "$ncsync" mount "$mnt" --remote /mounttest --cache-dir "$run/cache" \
+        --cache-size 20M --dir-cache-ttl 600s > "$1" 2>&1 &
+    mount_pid=$!
+    wait_for 20 "mounted" mountpoint -q "$mnt"
+    # the push websocket connects in the background
+    wait_for 20 "push notifications ready" grep -q "Push notifications ready" "$1"
+}
+# no chunked upload left behind on the server (WebDAV does not list them)
+no_upload_folders() {
+    [[ -z "$(docker exec -u www-data "$project-nc" sh -c \
+        'ls -A "$(php occ config:system:get datadirectory)/'"$user"'/uploads" 2>/dev/null')" ]]
+}
+# conflict_copy_of STEM: the href of the conflict copy of STEM.ext
+conflict_copy_of() {
+    curl -s "${auth[@]}" -X PROPFIND -H 'Depth: 1' "$dav/mounttest/" \
+        | grep -o "<d:href>[^<]*/$1%20[^<]*conflicted[^<]*" | sed 's/<d:href>//' | head -1 || true
+}
+has_conflict_copy() { [[ -n "$(conflict_copy_of "$1")" ]]; }
+# server_has PATH CONTENT
+server_has() { [[ "$(curl -s "${auth[@]}" "$dav/$1")" == "$2" ]]; }
 
 echo "3. mount"
-RUST_LOG=nc_mount=info "$ncsync" mount "$mnt" --remote /mounttest --cache-dir "$run/cache" --cache-size 20M \
-    --dir-cache-ttl 600s > "$run/mount.log" 2>&1 &
-mount_pid=$!
-wait_for 20 "mounted" mountpoint -q "$mnt"
-# the push websocket connects in the background
-wait_for 20 "push notifications ready" grep -q "Push notifications ready" "$run/mount.log"
+start_mount "$run/mount.log"
 
 echo "4. browse and read"
-[[ "$(ls "$mnt")" == "$(printf 'conflict.txt\nimages')" ]] || fail "ls: $(ls "$mnt")"
+[[ "$(ls "$mnt")" == "$(printf 'conflict-big.bin\nconflict.txt\nimages\npending1.txt\npending2.txt')" ]] \
+    || fail "ls: $(ls "$mnt")"
 [[ "$(ls "$mnt/images" | wc -l)" == 3 ]] || fail "ls images"
 cp "$mnt/images/img1.png" "$run/out/copied.png"
 cmp -s "$run/out/copied.png" "$run/out/img1.png" || fail "cp out differs"
@@ -163,6 +189,14 @@ remote_has mounttest/dir/moved.txt || fail "mv"
 remote_has mounttest/written.txt && fail "mv source still there"
 cp "$run/out/big.bin" "$mnt/dir/big.bin"
 cmp -s "$run/out/big.bin" <(curl -s "${auth[@]}" "$dav/mounttest/dir/big.bin") || fail "big file differs on the server"
+grep -q "Uploaded /mounttest/dir/big.bin in 8 chunk(s)" "$run/mount.log" || fail "big file not uploaded in 8 chunks"
+echo "   30 MB uploaded in 8 chunks, identical on the server"
+# a chunked upload over an existing file (If on its etag)
+head -c 5000000 /dev/urandom > "$run/out/big2.bin"
+cp "$run/out/big2.bin" "$mnt/dir/big.bin"
+cmp -s "$run/out/big2.bin" <(curl -s "${auth[@]}" "$dav/mounttest/dir/big.bin") || fail "big file not replaced"
+[[ "$(grep -c "Uploaded /mounttest/dir/big.bin in 2 chunk(s)" "$run/mount.log")" == 1 ]] || fail "replacement not chunked"
+no_upload_folders || fail "upload folders left on the server"
 touch -d "2001-02-03 04:05:06" "$mnt/dir/moved.txt"
 curl -s "${auth[@]}" -X PROPFIND -H 'Depth: 0' "$dav/mounttest/dir/moved.txt" | grep -q "Sat, 03 Feb 2001" || fail "touch -d"
 rmdir "$mnt/dir" 2>/dev/null && fail "rmdir of a non-empty folder"
@@ -194,14 +228,82 @@ else:
 os.close(fd)
 EOF2
 [[ "$(curl -s "${auth[@]}" "$dav/mounttest/conflict.txt")" == "edited on the web" ]] || fail "server version overwritten"
-copy="$(curl -s "${auth[@]}" -X PROPFIND -H 'Depth: 1' "$dav/mounttest/" \
-    | grep -o '<d:href>[^<]*conflicted[^<]*' | sed 's/<d:href>//' | head -1)"
+copy="$(conflict_copy_of conflict)"
 [[ -n "$copy" ]] || fail "no conflict copy"
 echo "   conflict copy: $(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1]))' "$copy")"
 [[ "$(curl -s "${auth[@]}" "$url$copy")" == "edited on the mount" ]] || fail "conflict copy content"
 [[ "$(cat "$mnt/conflict.txt")" == "edited on the web" ]] || fail "mount shows the server version"
 
-echo "8. Ctrl-C unmounts"
+echo "7b. the same with a chunked upload"
+head -c 9500000 /dev/urandom > "$run/out/conflict-big-mine.bin"
+head -c 7000000 /dev/urandom > "$run/out/conflict-big-web.bin"
+rm -f "$run/edit-written" "$run/web-done"
+(
+    for _ in $(seq 1 100); do [[ -e "$run/edit-written" ]] && break; sleep 0.1; done
+    curl -s -f "${auth[@]}" -T "$run/out/conflict-big-web.bin" "$dav/mounttest/conflict-big.bin" >/dev/null
+    touch "$run/web-done"
+) &
+python3 -I - "$mnt/conflict-big.bin" "$run" <<'EOF2' || fail "chunked conflict scenario"
+import os, sys, time
+path, run = sys.argv[1:]
+data = open(os.path.join(run, "out", "conflict-big-mine.bin"), "rb").read()
+fd = os.open(path, os.O_RDWR)
+os.write(fd, data)
+open(os.path.join(run, "edit-written"), "w").close()
+for _ in range(300):
+    if os.path.exists(os.path.join(run, "web-done")):
+        break
+    time.sleep(0.1)
+else:
+    sys.exit("the web edit did not happen")
+os.close(fd)
+EOF2
+cmp -s "$run/out/conflict-big-web.bin" <(curl -s "${auth[@]}" "$dav/mounttest/conflict-big.bin") \
+    || fail "server version of conflict-big.bin overwritten"
+copy="$(conflict_copy_of conflict-big)"
+[[ -n "$copy" ]] || fail "no conflict copy of conflict-big.bin"
+echo "   conflict copy: $(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1]))' "$copy")"
+cmp -s "$run/out/conflict-big-mine.bin" <(curl -s "${auth[@]}" "$url$copy") || fail "chunked conflict copy content"
+grep -q "conflict-big (conflicted copy [^)]*).bin in 3 chunk(s)" "$run/mount.log" || fail "conflict copy not chunked"
+no_upload_folders || fail "upload folders left on the server after the 412"
+
+echo "8. edits a killed mount could not upload are sent by the next mount"
+rm -f "$run/edit-written"
+python3 -I - "$mnt" "$run" <<'EOF2' &
+import os, sys, time
+mnt, run = sys.argv[1:]
+fds = []
+for name in ("pending1.txt", "pending2.txt"):
+    fd = os.open(os.path.join(mnt, name), os.O_WRONLY | os.O_TRUNC)
+    os.write(fd, f"{name} edited before the crash\n".encode())
+    fds.append(fd)
+open(os.path.join(run, "edit-written"), "w").close()
+time.sleep(60)  # killed with the mount below
+EOF2
+writer=$!
+wait_for 10 "edits written" test -e "$run/edit-written"
+kill -KILL "$mount_pid"
+for _ in $(seq 1 40); do kill -0 "$mount_pid" 2>/dev/null || break; sleep 0.25; done
+mount_pid=
+kill "$writer" 2>/dev/null || true
+wait "$writer" 2>/dev/null || true
+fusermount3 -u -z "$mnt" 2>/dev/null || true
+[[ "$(curl -s "${auth[@]}" "$dav/mounttest/pending1.txt")" == "pending 1" ]] || fail "pending1 uploaded early"
+[[ "$(ls "$run/cache/work" | grep -c '\.json$')" == 2 ]] || fail "no records in work/: $(ls -a "$run/cache/work")"
+echo "pending 2 changed on the web" | curl -s -f "${auth[@]}" -T - "$dav/mounttest/pending2.txt" >/dev/null
+start_mount "$run/mount2.log"
+wait_for 20 "pending1.txt on the server" \
+    server_has mounttest/pending1.txt "pending1.txt edited before the crash"
+wait_for 20 "pending2.txt conflict copy" has_conflict_copy pending2
+[[ "$(curl -s "${auth[@]}" "$dav/mounttest/pending2.txt")" == "pending 2 changed on the web" ]] \
+    || fail "pending2.txt overwritten"
+[[ "$(curl -s "${auth[@]}" "$url$(conflict_copy_of pending2)")" == "pending2.txt edited before the crash" ]] \
+    || fail "pending2 conflict copy content"
+grep "earlier mount" "$run/mount2.log" | sed 's/^/   log: /'
+[[ -z "$(ls "$run/cache/work" | grep -v '^\.lock$')" ]] || fail "work/ not emptied: $(ls -a "$run/cache/work")"
+[[ "$(cat "$mnt/pending1.txt")" == "pending1.txt edited before the crash" ]] || fail "mount shows the resent edit"
+
+echo "9. Ctrl-C unmounts"
 kill -INT "$mount_pid"
 for _ in $(seq 1 40); do kill -0 "$mount_pid" 2>/dev/null || break; sleep 0.25; done
 kill -0 "$mount_pid" 2>/dev/null && fail "ncsync mount still running"

@@ -3302,6 +3302,8 @@ dependencies = [
  "nc-dav",
  "nc-platform",
  "nc-sync",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",

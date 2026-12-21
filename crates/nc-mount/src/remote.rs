@@ -19,6 +19,8 @@ use nc_dav::jobs::{self, JobOptions, Target};
 use nc_dav::reply::Reply;
 use nc_dav::transport::{Body, method};
 
+use crate::chunked::ChunkSizes;
+
 /// A file or folder as the server lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteEntry {
@@ -134,6 +136,7 @@ pub trait Remote: Send + Sync + 'static {
 /// [`Remote`] over WebDAV with an [`Account`].
 pub struct DavRemote {
     account: Arc<Account>,
+    chunk_sizes: ChunkSizes,
 }
 
 const LIST_PROPERTIES: &[&str] = &[
@@ -149,7 +152,21 @@ const LIST_PROPERTIES: &[&str] = &[
 
 impl DavRemote {
     pub fn new(account: Arc<Account>) -> Self {
-        Self { account }
+        let chunk_sizes = ChunkSizes::for_account(&account);
+        Self {
+            account,
+            chunk_sizes,
+        }
+    }
+
+    /// The chunk sizes of uploads (from the capabilities by default).
+    pub fn with_chunk_sizes(mut self, chunk_sizes: ChunkSizes) -> Self {
+        self.chunk_sizes = chunk_sizes;
+        self
+    }
+
+    pub fn chunk_sizes(&self) -> &ChunkSizes {
+        &self.chunk_sizes
     }
 
     pub fn account(&self) -> &Arc<Account> {
@@ -346,6 +363,19 @@ impl Remote for DavRemote {
         let path = path.to_owned();
         Box::pin(async move {
             use tokio::io::AsyncReadExt as _;
+            if self.chunk_sizes.applies_to(len) {
+                return crate::chunked::upload(
+                    &self.account,
+                    &self.chunk_sizes,
+                    &path,
+                    &file,
+                    len,
+                    mtime,
+                    &precondition,
+                    Duration::from_secs(300),
+                )
+                .await;
+            }
             let f = tokio::fs::File::open(&file)
                 .await
                 .map_err(|e| RemoteError::new(0, format!("PUT {path}: {e}")))?;

@@ -10,10 +10,12 @@
 //! and macOS ([`fuse`]), WinFsp on Windows (`win`).
 
 pub mod cache;
+pub mod chunked;
 pub mod fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod fuse;
 pub mod inode;
+pub mod pending;
 pub mod remote;
 #[cfg(windows)]
 pub mod win;
@@ -92,6 +94,11 @@ pub fn run(
     let remote: Arc<dyn Remote> = Arc::new(DavRemote::new(account.clone()));
     let fs = rt.block_on(MountFs::new(remote, opts))?;
     rt.block_on(async { follow_push_notifications(&account, http, &fs) });
+    // Edits an earlier mount could not upload: sent while this one serves.
+    let resend = fs.clone();
+    rt.spawn(async move {
+        resend.resend_pending().await;
+    });
     serve(rt, fs, mountpoint, allow_other)
 }
 

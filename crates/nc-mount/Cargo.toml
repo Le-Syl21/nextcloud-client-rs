@@ -16,6 +16,8 @@ http.workspace = true
 bytes.workspace = true
 httpdate.workspace = true
 futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tokio-util = { workspace = true, features = ["io"] }
 

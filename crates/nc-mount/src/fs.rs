@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cache::{self, ContentCache};
 use crate::inode::{InodeTable, Kind, Node, ROOT};
+use crate::pending::{self, PendingEdit};
 use crate::remote::{Precondition, Quota, Remote, RemoteEntry, RemoteError};
 
 const LOG: &str = "nc_mount::fs";
@@ -38,6 +39,7 @@ const LOG: &str = "nc_mount::fs";
 /// How long a backend may cache attributes and names.
 pub const KERNEL_TTL: Duration = Duration::from_secs(1);
 const QUOTA_TTL: Duration = Duration::from_secs(60);
+const WORK_LOCK: &str = ".lock";
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_NAME_LEN: usize = 255;
 
@@ -195,6 +197,78 @@ pub struct MountFs {
     next_fh: AtomicU64,
     next_work: AtomicU64,
     quota: Mutex<Option<(Instant, Quota)>>,
+    /// Edits an earlier mount could not upload, found at start
+    /// ([`MountFs::resend_pending`]).
+    left_over: Mutex<Vec<PathBuf>>,
+    /// The lock on `work/` (released when the mount ends).
+    _work_lock: std::fs::File,
+}
+
+/// What [`MountFs::resend_pending`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResendReport {
+    /// Uploaded to the file they were made on.
+    pub uploaded: Vec<String>,
+    /// The file changed on the server meanwhile: saved as these conflict
+    /// copies.
+    pub conflicts: Vec<String>,
+    /// Still failing: kept for the next mount.
+    pub kept: Vec<String>,
+}
+
+/// The working copies an earlier mount left in `work/` with something to
+/// upload. Copies already uploaded are removed; copies without a record
+/// (from a mount before records existed) are kept and reported.
+fn scan_work_dir(work_dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(work_dir) else {
+        return Vec::new();
+    };
+    let paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let mut left = Vec::new();
+    let mut unknown = 0usize;
+    for p in &paths {
+        if p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
+        if pending::is_record(p) {
+            // A record without its copy.
+            let data = p.with_extension("");
+            if !data.exists() {
+                let _ = std::fs::remove_file(p);
+            }
+            continue;
+        }
+        if p.extension().is_some_and(|e| e == "tmp") {
+            let _ = std::fs::remove_file(p);
+            continue;
+        }
+        match pending::read(p) {
+            Some(edit) if edit.pending => left.push(p.clone()),
+            Some(_) => {
+                // Its content is on the server already.
+                pending::remove(p);
+                let _ = std::fs::remove_file(p);
+            }
+            None => unknown += 1,
+        }
+    }
+    if !left.is_empty() {
+        log::info!(
+            target: LOG,
+            "{} edit(s) an earlier mount could not upload will be uploaded now",
+            left.len()
+        );
+    }
+    if unknown > 0 {
+        log::warn!(
+            target: LOG,
+            "{unknown} file(s) an earlier mount could not upload are kept in {}",
+            work_dir.display()
+        );
+    }
+    left
 }
 
 fn normalize_root(root: &str) -> String {
@@ -289,17 +363,25 @@ impl MountFs {
         let work_dir = opts.cache_dir.join("work");
         std::fs::create_dir_all(&work_dir)
             .map_err(|e| format!("Cannot create {}: {e}", work_dir.display()))?;
-        if let Ok(rd) = std::fs::read_dir(&work_dir) {
-            let left: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-            if !left.is_empty() {
+        // Held while mounted: another mount of the same cache folder leaves
+        // this one's working copies alone.
+        let work_lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(work_dir.join(WORK_LOCK))
+            .map_err(|e| format!("Cannot create {}: {e}", work_dir.display()))?;
+        let left_over = match work_lock.try_lock() {
+            Ok(()) => scan_work_dir(&work_dir),
+            Err(e) => {
                 log::warn!(
                     target: LOG,
-                    "{} file(s) an earlier mount could not upload are kept in {}",
-                    left.len(),
-                    work_dir.display()
+                    "Another mount uses the cache folder {} ({e}): its edits are left to it",
+                    opts.cache_dir.display()
                 );
+                Vec::new()
             }
-        }
+        };
         Ok(Arc::new(Self {
             remote,
             remote_root,
@@ -311,6 +393,8 @@ impl MountFs {
             next_fh: AtomicU64::new(1),
             next_work: AtomicU64::new(1),
             quota: Mutex::new(None),
+            left_over: Mutex::new(left_over),
+            _work_lock: work_lock,
             opts,
         }))
     }
@@ -832,8 +916,8 @@ impl MountFs {
         {
             if truncate {
                 s.file.set_len(0)?;
-                s.dirty.store(true, Ordering::SeqCst);
                 *s.mtime.lock().expect("mtime") = Some(SystemTime::now());
+                self.mark_dirty(s);
             }
             return Ok(s.clone());
         }
@@ -887,7 +971,55 @@ impl MountFs {
             .lock()
             .expect("open files")
             .insert(ino, state.clone());
+        self.record(&state, state.dirty.load(Ordering::SeqCst));
         Ok(state)
+    }
+
+    /// Marks a working copy as changed; the first change since its last
+    /// upload is recorded on disk, for the next mount if this one cannot
+    /// upload it.
+    fn mark_dirty(&self, state: &Arc<OpenFile>) {
+        if !state.dirty.swap(true, Ordering::SeqCst) {
+            self.record(state, true);
+        }
+    }
+
+    /// Writes the record of a working copy (see [`pending`]): the file it
+    /// goes to now, the version it started from, and whether something is
+    /// left to upload.
+    fn record(&self, state: &Arc<OpenFile>, pending: bool) {
+        let target = state.target.load(Ordering::SeqCst);
+        let (rel, node) = {
+            let t = self.table();
+            match (t.rel_path(target), t.get(target)) {
+                (Some(rel), Some(n)) => (rel, n.clone()),
+                // Deleted while open: nowhere to upload it to.
+                _ => {
+                    pending::remove(&state.data_path);
+                    return;
+                }
+            }
+        };
+        let new = node.local_only || node.file_id.is_none();
+        let edit = PendingEdit {
+            path: self.remote_path(&rel),
+            base_etag: if new {
+                None
+            } else {
+                state.base_etag.lock().expect("base etag").clone()
+            },
+            new,
+            mtime: unix_secs(state.mtime.lock().expect("mtime").unwrap_or(node.mtime)),
+            pending,
+        };
+        if let Err(e) = pending::write(&state.data_path, &edit) {
+            log::warn!(
+                target: LOG,
+                "Cannot record the edit of {} in {}: {e}",
+                edit.path,
+                state.data_path.display()
+            );
+        }
     }
 
     pub async fn write(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8]) -> FsResult<u32> {
@@ -904,8 +1036,8 @@ impl MountFs {
             }
         };
         write_all_at(&state.file, data, offset)?;
-        state.dirty.store(true, Ordering::SeqCst);
         *state.mtime.lock().expect("mtime") = Some(SystemTime::now());
+        self.mark_dirty(&state);
         Ok(data.len() as u32)
     }
 
@@ -982,6 +1114,7 @@ impl MountFs {
             }
         }
         if state.working {
+            pending::remove(&state.data_path);
             let target = state.target.load(Ordering::SeqCst);
             let key = {
                 let t = self.table();
@@ -1006,13 +1139,18 @@ impl MountFs {
     }
 
     fn schedule_retry(self: &Arc<Self>, ino: u64, state: Arc<OpenFile>) {
-        let this = self.clone();
+        // Weak: the retries end with the mount (its edits stay in work/
+        // for the next one).
+        let this = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(RETRY_INTERVAL).await;
                 if state.handles.load(Ordering::SeqCst) > 0 {
                     return; // the next close uploads it
                 }
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
                 match this.upload(&state).await {
                     Ok(()) => {
                         this.release_if_unused(ino, &state);
@@ -1038,6 +1176,8 @@ impl MountFs {
         if result.is_err() {
             state.dirty.store(true, Ordering::SeqCst);
         }
+        // Written during the upload: still pending.
+        self.record(state, state.dirty.load(Ordering::SeqCst));
         result
     }
 
@@ -1384,8 +1524,8 @@ impl MountFs {
             }
             let state = self.working_state(ino, size == 0).await?;
             state.file.set_len(size)?;
-            state.dirty.store(true, Ordering::SeqCst);
             *state.mtime.lock().expect("mtime") = Some(mtime.unwrap_or_else(SystemTime::now));
+            self.mark_dirty(&state);
             match fh {
                 Some(fh) if self.handle(fh).is_ok_and(|(_, w, _)| w) => {
                     self.set_handle_state(fh, &state);
@@ -1445,6 +1585,90 @@ impl MountFs {
             }
         }
         failed
+    }
+
+    /// Uploads the edits an earlier mount of this cache folder could not
+    /// upload (found when this one started), with the same rules as a
+    /// close: `If-Match` on the version the edit started from, a conflict
+    /// copy next to the file when the server has another version by now.
+    /// What still fails is kept for the next mount.
+    pub async fn resend_pending(&self) -> ResendReport {
+        let left: Vec<PathBuf> = std::mem::take(&mut *self.left_over.lock().expect("left over"));
+        let mut report = ResendReport::default();
+        for data in left {
+            let Some(edit) = pending::read(&data) else {
+                continue;
+            };
+            let len = match std::fs::metadata(&data) {
+                Ok(m) => m.len(),
+                Err(_) => {
+                    pending::remove(&data);
+                    continue;
+                }
+            };
+            let precondition = match (&edit.base_etag, edit.new) {
+                (_, true) => Precondition::IfNoneMatch,
+                (Some(e), false) => Precondition::IfMatch(e.clone()),
+                (None, false) => Precondition::None,
+            };
+            let mut result = self
+                .remote
+                .put(&edit.path, data.clone(), len, edit.mtime, precondition)
+                .await
+                .map(|_| edit.path.clone());
+            let mut conflict = false;
+            if result.as_ref().is_err_and(|e| e.status == 412) {
+                conflict = true;
+                let (parent, name) = edit.path.rsplit_once('/').unwrap_or(("", &edit.path));
+                let name = nc_sync::utility::make_conflict_file_name(
+                    name,
+                    unix_secs(SystemTime::now()),
+                    "",
+                );
+                let path = join(if parent.is_empty() { "/" } else { parent }, &name);
+                result = self
+                    .remote
+                    .put(
+                        &path,
+                        data.clone(),
+                        len,
+                        edit.mtime,
+                        Precondition::IfNoneMatch,
+                    )
+                    .await
+                    .map(|_| path);
+            }
+            match result {
+                Ok(path) if conflict => {
+                    log::warn!(
+                        target: LOG,
+                        "{} changed on the server since an earlier mount edited it: that edit was saved as {path}",
+                        edit.path
+                    );
+                    report.conflicts.push(path);
+                }
+                Ok(path) => {
+                    log::info!(target: LOG, "Uploaded {path}, edited during an earlier mount");
+                    report.uploaded.push(path);
+                }
+                Err(e) => {
+                    log::warn!(
+                        target: LOG,
+                        "The edit of {} made during an earlier mount still cannot be uploaded ({e}); it is kept in {}",
+                        edit.path,
+                        data.display()
+                    );
+                    report.kept.push(edit.path);
+                    continue;
+                }
+            }
+            pending::remove(&data);
+            let _ = std::fs::remove_file(&data);
+        }
+        if !report.uploaded.is_empty() || !report.conflicts.is_empty() {
+            self.invalidate_all();
+        }
+        report
     }
 
     /// Number of inodes known (tests, diagnostics).

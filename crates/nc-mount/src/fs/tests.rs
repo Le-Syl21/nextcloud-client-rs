@@ -27,6 +27,8 @@ pub(crate) struct FakeRemote {
     pub(crate) puts: Mutex<Vec<(String, Precondition)>>,
     lists: AtomicUsize,
     proppatches: AtomicUsize,
+    /// Uploads fail (server unreachable).
+    fail_puts: AtomicBool,
 }
 
 fn parent_of(path: &str) -> String {
@@ -159,6 +161,9 @@ impl Remote for FakeRemote {
                 .lock()
                 .unwrap()
                 .push((path.clone(), precondition.clone()));
+            if self.fail_puts.load(Ordering::SeqCst) {
+                return Self::err(503);
+            }
             let mut data = std::fs::read(&file).unwrap();
             data.truncate(len as usize);
             let e = self.next.fetch_add(1, Ordering::SeqCst);
@@ -272,7 +277,12 @@ struct Setup {
 }
 
 async fn setup(remote: Arc<FakeRemote>, root: &str) -> Setup {
-    let dir = tempfile::tempdir().unwrap();
+    setup_in(remote, root, tempfile::tempdir().unwrap()).await
+}
+
+/// A mount using the cache folder `dir` (a later mount after an earlier
+/// one).
+async fn setup_in(remote: Arc<FakeRemote>, root: &str, dir: tempfile::TempDir) -> Setup {
     let mut opts = MountOptions::new(dir.path().to_owned());
     opts.remote_root = root.to_owned();
     opts.dir_cache_ttl = Duration::from_secs(3600);
@@ -534,4 +544,170 @@ async fn statfs_reports_the_quota() {
     let st = s.fs.statfs().await;
     assert_eq!(st.used, 10);
     assert_eq!(st.available, Some(1000));
+}
+
+/// Names in the work folder (records included, the lock left out).
+fn work_files(s: &Setup) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(s._dir.path().join("work"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != WORK_LOCK)
+        .collect();
+    names.sort();
+    names
+}
+
+/// A mount that could not upload its edits (server unreachable) and ended.
+async fn unmount_with_pending_edits(s: Setup) -> tempfile::TempDir {
+    let failed = s.fs.flush_all().await;
+    assert!(!failed.is_empty());
+    let Setup { fs, _dir, .. } = s;
+    drop(fs);
+    _dir
+}
+
+#[tokio::test]
+async fn edits_an_earlier_mount_could_not_upload_are_sent_by_the_next() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"old");
+    let s = setup(remote.clone(), "/").await;
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    let base = s.fs.table().get(f.ino).unwrap().etag.clone().unwrap();
+    remote.fail_puts.store(true, Ordering::SeqCst);
+    assert!(write_file(&s.fs, f.ino, b"edited").await.is_err());
+    let created = s.fs.create(ROOT, "new").await;
+    let (_, fh) = created.unwrap();
+    s.fs.write(fh, 0, b"brand new").await.unwrap();
+    assert!(s.fs.release(fh).await.is_err());
+    // A copy and its record each.
+    assert_eq!(work_files(&s).len(), 4);
+    let dir = unmount_with_pending_edits(s).await;
+    assert_eq!(remote.data("/f").unwrap(), b"old");
+    assert_eq!(remote.data("/new"), None);
+
+    remote.fail_puts.store(false, Ordering::SeqCst);
+    remote.puts.lock().unwrap().clear();
+    let s = setup_in(remote.clone(), "/", dir).await;
+    let mut report = s.fs.resend_pending().await;
+    report.uploaded.sort();
+    assert_eq!(report.uploaded, ["/f", "/new"]);
+    assert!(report.conflicts.is_empty() && report.kept.is_empty());
+    assert_eq!(remote.data("/f").unwrap(), b"edited");
+    assert_eq!(remote.data("/new").unwrap(), b"brand new");
+    let mut puts = remote.puts.lock().unwrap().clone();
+    puts.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        puts,
+        [
+            ("/f".to_owned(), Precondition::IfMatch(base)),
+            ("/new".to_owned(), Precondition::IfNoneMatch),
+        ]
+    );
+    assert!(work_files(&s).is_empty());
+    // Shown at once by this mount.
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    assert_eq!(read_all(&s.fs, f.ino).await, b"edited");
+    // Nothing left for a third mount.
+    assert_eq!(s.fs.resend_pending().await, ResendReport::default());
+}
+
+#[tokio::test]
+async fn a_pending_edit_of_a_file_changed_since_becomes_a_conflict_copy() {
+    let remote = FakeRemote::new();
+    remote.add("/d", true, b"");
+    remote.add("/d/f", false, b"old");
+    let s = setup(remote.clone(), "/").await;
+    let d = s.fs.lookup(ROOT, "d").await.unwrap();
+    let f = s.fs.lookup(d.ino, "f").await.unwrap();
+    remote.fail_puts.store(true, Ordering::SeqCst);
+    assert!(write_file(&s.fs, f.ino, b"mine").await.is_err());
+    let dir = unmount_with_pending_edits(s).await;
+
+    remote.fail_puts.store(false, Ordering::SeqCst);
+    remote.modify("/d/f", b"theirs");
+    let s = setup_in(remote.clone(), "/", dir).await;
+    let report = s.fs.resend_pending().await;
+    assert!(report.uploaded.is_empty() && report.kept.is_empty());
+    assert_eq!(report.conflicts.len(), 1);
+    let conflict = &report.conflicts[0];
+    assert!(conflict.starts_with("/d/f (conflicted copy "), "{conflict}");
+    // Never overwritten.
+    assert_eq!(remote.data("/d/f").unwrap(), b"theirs");
+    assert_eq!(remote.data(conflict).unwrap(), b"mine");
+    assert!(work_files(&s).is_empty());
+}
+
+#[tokio::test]
+async fn a_pending_edit_still_failing_is_kept_for_the_next_mount() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"old");
+    let s = setup(remote.clone(), "/").await;
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    remote.fail_puts.store(true, Ordering::SeqCst);
+    assert!(write_file(&s.fs, f.ino, b"edited").await.is_err());
+    let dir = unmount_with_pending_edits(s).await;
+
+    let s = setup_in(remote.clone(), "/", dir).await;
+    let report = s.fs.resend_pending().await;
+    assert_eq!(report.kept, ["/f"]);
+    assert_eq!(work_files(&s).len(), 2);
+    let Setup { fs, _dir: dir, .. } = s;
+    drop(fs);
+
+    remote.fail_puts.store(false, Ordering::SeqCst);
+    let s = setup_in(remote.clone(), "/", dir).await;
+    assert_eq!(s.fs.resend_pending().await.uploaded, ["/f"]);
+    assert_eq!(remote.data("/f").unwrap(), b"edited");
+    assert!(work_files(&s).is_empty());
+}
+
+#[tokio::test]
+async fn uploaded_copies_leave_no_record_and_old_copies_are_kept() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"old");
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // From a mount before records existed: kept, never sent blindly.
+    std::fs::write(work.join("1-2-3"), b"unknown").unwrap();
+    // Already uploaded (record says so), and a record without its copy.
+    std::fs::write(work.join("1-2-4"), b"sent").unwrap();
+    let sent = pending::PendingEdit {
+        path: "/f".to_owned(),
+        base_etag: None,
+        new: false,
+        mtime: 0,
+        pending: false,
+    };
+    pending::write(&work.join("1-2-4"), &sent).unwrap();
+    pending::write(&work.join("1-2-5"), &sent).unwrap();
+    let s = setup_in(remote.clone(), "/", dir).await;
+    assert_eq!(s.fs.resend_pending().await, ResendReport::default());
+    assert_eq!(work_files(&s), ["1-2-3"]);
+    assert!(remote.puts.lock().unwrap().is_empty());
+
+    // An upload that worked leaves nothing behind.
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    write_file(&s.fs, f.ino, b"new").await.unwrap();
+    assert_eq!(work_files(&s), ["1-2-3"]);
+}
+
+#[tokio::test]
+async fn a_second_mount_of_the_same_cache_leaves_the_first_ones_edits_alone() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"old");
+    let s = setup(remote.clone(), "/").await;
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    remote.fail_puts.store(true, Ordering::SeqCst);
+    let fh = s.fs.open(f.ino, true, true).await.unwrap();
+    s.fs.write(fh, 0, b"editing").await.unwrap();
+    let mut opts = MountOptions::new(s._dir.path().to_owned());
+    opts.remote_root = "/".to_owned();
+    let other = MountFs::new(remote.clone(), opts).await.unwrap();
+    remote.fail_puts.store(false, Ordering::SeqCst);
+    assert_eq!(other.resend_pending().await, ResendReport::default());
+    assert_eq!(remote.data("/f").unwrap(), b"old");
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(remote.data("/f").unwrap(), b"editing");
 }

@@ -64,6 +64,15 @@ and port, 18083 by default):
   returns;
 - an edit racing a web edit ends as `name (conflicted copy DATE).ext`,
   the web version untouched;
+- with 4 MB chunks (`OWNCLOUD_CHUNK_SIZE` and friends), the 30 MB copy is
+  uploaded in 8 chunks and is byte-identical through WebDAV; replacing it
+  (5 MB, `If` on its etag) takes 2 chunks; a 9.5 MB edit racing a web
+  edit becomes a chunked conflict copy, the web version untouched; no
+  upload folder is left on the server, the 412 included;
+- edits of a mount killed with `SIGKILL` before the files were closed are
+  uploaded by the next mount of the same cache folder: an unchanged file
+  gets the edit, a file changed on the web meanwhile keeps the web version
+  and the edit becomes a conflict copy; `work/` ends empty;
 - Ctrl-C uploads what is left, unmounts and exits.
 
 Unit tests (`cargo test -p nc-mount`) run the core against an in-memory
@@ -71,7 +80,10 @@ server: cache LRU and pinning, inode table (server-side moves keep the
 inode, folder renames move the subtree), reads through the cache,
 uploads with `If-Match`/`If-None-Match`, conflict copies, truncate and
 touch without transfers, rename/rmdir rules, push invalidation,
-read-only mounts, quota.
+read-only mounts, quota, chunk sizing, and edits left by an earlier mount
+(sent, turned into conflict copies, kept while still failing, records
+of uploaded copies cleaned, a second mount of the same cache leaving the
+first one's edits alone).
 
 How it is built:
 
@@ -90,16 +102,36 @@ How it is built:
   waits for the release, so a shell redirection does not upload an empty
   version first), at `fsync` and at the release. After the upload the
   working copy becomes the cache entry of the new version.
-- A failed upload keeps the working copy and retries every 30 s; at
-  unmount, what still fails is reported and left in `work/` (reported
-  again at the next mount).
+- Files larger than the chunk size go through chunking v2
+  (`chunked.rs`): `MKCOL uploads/<user>/<id>` with `Destination` and
+  `OC-Total-Length`, `PUT 00001…` with `OC-Chunk-Offset`, then `MOVE
+  .file` with `X-OC-Mtime`, `OC-Total-Length` and the precondition
+  (`If: <dest> (["etag"])` for `If-Match`, `Overwrite: F` for a new file),
+  so a 412 still makes a conflict copy. Sizes are the sync's: the
+  server's `chunked_upload.max_size` (else 100 MiB), the
+  `OWNCLOUD_CHUNK_SIZE`/`MIN`/`MAX`/`TARGET_CHUNK_UPLOAD_DURATION`
+  overrides, and the size of the next chunk follows the time the last
+  one took. On failure the upload folder is deleted; an interrupted
+  transfer starts again (no resume, there is no journal).
+- Each working copy has a record next to it (`work/<copy>.json`: server
+  path, base etag, new file or not, mtime, pending), written when it
+  first changes after an upload. A failed upload keeps the working copy
+  and retries every 30 s while mounted. What an unmount, a crash or a
+  kill leaves pending is uploaded by the next mount of the same cache
+  folder, in the background once mounted, with `If-Match` on the base
+  etag (`If-None-Match: *` for a new file); a 412 gives a conflict copy
+  next to the file, the server's version is never overwritten; what still
+  fails stays for the following mount. `work/.lock` is held while
+  mounted, so a second mount of the same cache folder leaves the first
+  one's copies alone. Copies without a record (from before) are kept and
+  reported, never sent blindly.
 
 Divergences and limits (to do):
 
-- Chunked upload (v2) is not used: the upstream port lives inside the
-  sync propagator (journal-based resume) and is not reusable as is. A
-  single PUT is fine up to the server's upload limit; extracting a
-  standalone chunked uploader from `nc-sync` is M6 work.
+- Chunked uploads do not resume across mounts and send one chunk at a
+  time (the sync sends them in parallel and keeps a journal).
+- A pending edit whose folder was removed on the server stays pending
+  (409) until the folder exists again; the log says where its copy is.
 - `chmod`/`chown` are accepted and ignored (no such thing on the server);
   symlinks, hard links and `RENAME_EXCHANGE` are refused.
 - A close in any process holding a copy of the descriptor (a child after
