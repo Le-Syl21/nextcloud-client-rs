@@ -12,7 +12,11 @@ official Nextcloud desktop client v34.0.5.
   change at once. Changes made elsewhere show within a second with `notify_push`. An edit
   racing a change on the server is saved as a conflict copy. Linux uses FUSE; Windows uses
   WinFsp (needed only by `ncsync mount`, which then points to winfsp.dev), on a free drive
-  letter or a new folder, with names that ignore case. macOS is planned
+  letter or a new folder, with names that ignore case. Names Windows cannot hold (`a:b`,
+  `what?`, `CON`, a trailing dot) are shown with look-alike characters (`a：b`, as rclone
+  does) and keep their real name on the server; files the server shares without the right
+  to change them are read-only. Ctrl-C, Ctrl-Break, closing the console and logging off
+  upload what is left, then unmount. macOS is planned
   (docs/mount-plan.md).
   Large files are uploaded in chunks (Nextcloud chunking v2, the same sizes as the
   sync), so the server's upload size limit does not apply. Edits a mount could not upload

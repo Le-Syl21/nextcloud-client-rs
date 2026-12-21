@@ -114,9 +114,11 @@ fn check_mountpoint(mountpoint: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// WinFsp mounts on a free drive letter or makes the folder.
+/// WinFsp mounts on a free drive letter or makes the folder. Without
+/// WinFsp, says so before anything else.
 #[cfg(windows)]
 fn check_mountpoint(mountpoint: &std::path::Path) -> Result<(), String> {
+    nc_mount::win::load_winfsp()?;
     nc_mount::win::check_mountpoint(mountpoint)
 }
 

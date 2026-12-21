@@ -195,8 +195,10 @@ server's version is never overwritten. Needs FUSE (`fusermount3`) on Linux.
 On Windows it needs [WinFsp](https://winfsp.dev/rel/) (ncsync itself starts without it), and
 the mount point is a free drive letter or a folder that does not exist yet:
 `ncsync mount N: --remote /Photos`. Names ignore case there, as Windows programs expect
-(an exact match wins when the server has two names that differ by case only). Ctrl-C,
-Ctrl-Break or closing the console upload what is left, then unmount. macOS (macFUSE) is
+(an exact match wins when the server has two names that differ by case only). Names
+Windows cannot hold (`a:b`, `what?`, `CON`, a trailing dot) are shown with look-alike
+characters (`a：b`, `what？`, as rclone does) and keep their real name on the server.
+Ctrl-C, Ctrl-Break, closing the console or logging off upload what is left, then unmount. macOS (macFUSE) is
 planned; see [docs/mount-plan.md](docs/mount-plan.md).
 
 ### The daemon: `ncsyncd`
@@ -804,8 +806,10 @@ Sous Windows il faut [WinFsp](https://winfsp.dev/rel/) (ncsync démarre sans), e
 montage est une lettre de lecteur libre ou un dossier qui n'existe pas encore :
 `ncsync mount N: --remote /Photos`. Les noms y ignorent la casse, comme les programmes
 Windows s'y attendent (le nom exact l'emporte quand le serveur a deux noms qui ne diffèrent
-que par la casse). Ctrl-C, Ctrl-Pause ou la fermeture de la console envoient ce qui reste,
-puis démontent. macOS (macFUSE) est prévu ; voir [docs/mount-plan.md](docs/mount-plan.md).
+que par la casse). Les noms que Windows refuse (`a:b`, `quoi?`, `CON`, un point final)
+s'affichent avec des caractères ressemblants (`a：b`, `quoi？`, comme rclone) et gardent leur
+vrai nom sur le serveur. Ctrl-C, Ctrl-Pause, la fermeture de la console ou la déconnexion
+de la session envoient ce qui reste, puis démontent. macOS (macFUSE) est prévu ; voir [docs/mount-plan.md](docs/mount-plan.md).
 
 ### Le service : `ncsyncd`
 

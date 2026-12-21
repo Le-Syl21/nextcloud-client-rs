@@ -166,14 +166,38 @@ M3 (Windows, WinFsp) is done in `crates/nc-mount/src/win.rs`:
 - Attributes: a file without the server's W permission is
   `FILE_ATTRIBUTE_READONLY`; all four times are the server's mtime;
   `index_number` is the inode. A write open of such a file falls back to a
-  read-only open (Explorer asks for everything it may get).
+  read-only open (Explorer asks for everything it may get). Setting or
+  clearing the read-only attribute (SetBasicInfo) is accepted and ignored:
+  the server has no such attribute and its permissions decide. Refusing it
+  would make Explorer and `copy` fail when they copy a read-only file to
+  the volume (they set the attributes after writing it).
+- Names Windows cannot hold are shown with look-alike characters, as
+  rclone's default Windows encoding does, and every path Windows sends is
+  turned back (`winname.rs`): `" * : < > ? \ |` become their full-width
+  forms (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`), control characters U+0000–U+001F
+  become `␀`–`␟` (U+2400…), a trailing space `␠` (U+2420) and a trailing dot
+  `．` (U+FF0E), and the last character of a device name stem (`CON`,
+  `nul.txt`, `COM1`…) its full-width form (`COＮ`, `nuｌ.txt`). A server
+  name holding one of these look-alikes where it would be read back gets
+  `‛` (U+201B) before it (as does `‛` itself), so the mapping is
+  reversible for every name; the server sees the real characters when a
+  file is created or renamed with a look-alike. (rclone has no escape for
+  device names nor for a literal look-alike; ours is a superset of its
+  scheme.)
+- A name over 255 UTF-16 units (a server on Linux may hold up to 255
+  bytes, but storages such as S3 or SMB allow longer ones) cannot be
+  listed by WinFsp (`max_component_length`, and a directory entry holds
+  at most 255): it is left out of the listing and logged once per name.
 - Security: one descriptor for everything (SDDL
   `O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)`); SetSecurity is
   accepted and ignored (no ACLs on the server). The FFI for it and for
   `LoadLibraryW` is in nc-platform, the crate allowed to hold `unsafe`.
 - Mount point: a free drive letter (`N:`) or a folder that does not exist
-  yet (WinFsp makes it). Ctrl-C, Ctrl-Break, closing the console and
-  shutdown upload what is left (`flush_all`), then unmount.
+  yet (WinFsp makes it). Ctrl-C, Ctrl-Break, closing the console, logoff
+  and shutdown upload what is left (`flush_all`), then unmount. For the
+  last three Windows ends the process anyway after a few seconds (5 s for a
+  console close); an edit not uploaded by then is uploaded by the next
+  mount of the same cache folder.
 - Proven on `windows-latest`: the Windows CI job installs the WinFsp 2.2
   MSI (digest pinned) and `win/tests.rs` mounts a real volume over the
   in-memory server (`NC_MOUNT_WINFSP_TEST=1` makes a missing driver a
@@ -187,20 +211,26 @@ M3 (Windows, WinFsp) is done in `crates/nc-mount/src/win.rs`:
 
 M3 divergences and limits (to do):
 
-- Names Windows cannot hold (`\ / : * ? " < > |`, a trailing dot or
-  space, over 255 UTF-16 units) are listed as they are or left out (over
-  255); nothing maps them yet.
+- Names over 255 UTF-16 units are not shown (above).
 - No reparse points, named streams or extended attributes; hard links are
   off (WinFsp default).
-- The read-only attribute cannot be changed from Windows (SetBasicInfo
-  only keeps the modification time).
-- Not tried yet in Explorer by hand (VM): see below.
+- Explorer has no recycle bin on the volume (as on a network drive): Delete
+  asks to delete permanently.
+- No Office in the test VM: its save was checked with `ReplaceFileW` (what
+  Word calls: temp file replaced over the original with a backup), not
+  with Word itself.
 
-Manual check still to do in the Windows VM: Explorer browsing and
-thumbnails, copy in/out with Explorer, "New > Text document" then rename,
-Office/Notepad save (temp file + rename-over), a 1 GB copy, drag to the
-recycle bin (Explorer asks to delete at once on a network-like volume),
-Ctrl-C and console close with an edit pending.
+Checked by hand in a Windows 11 VM (build 26200, WinFsp 2.2, CI build of
+4dee40e) against the itest server, 2026-12-21: Explorer browsing, large
+thumbnails (Photos), names with `: ? " < > |`, `CON` and a trailing dot
+created on the server shown with look-alikes and readable, editable and
+renamable; copy in and out with the Explorer engine (`CopyHere`, same
+MD5); "New > Text Document" then rename; Notepad save (no temp file left);
+`ReplaceFileW` save with a backup; a 1 GB copy (42 s, 11 chunks, same
+MD5); Delete from Explorer (asks, then gone on the server); Ctrl-C and
+closing the console tab with two files still open for writing (one
+write-through, one buffered): both uploaded, then N: gone. Without WinFsp,
+`ncsync mount N:` says it needs it and points to winfsp.dev (exit 1).
 
 What M4 (macOS) needs:
 
