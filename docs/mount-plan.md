@@ -152,7 +152,7 @@ M3 (Windows, WinFsp) is done in `crates/nc-mount/src/win.rs`:
   unmodified and checked against its SHA-256, as an optional component, off
   by default: msiexec asks for administrator rights for it alone, and success
   is read back from the registry. WinFsp's licence (FLOSS exception) asks for
-  its notice in the user interface and the docs: the component's text, the
+  its notice in the user interface and the docs: the components page, the
   start of `ncsync mount` on Windows, its `--help` and the README credits.
 - The dispatcher threads (not runtime threads) call `MountFs` with
   `Handle::block_on`. FineGuard: reads, writes and listings run in
