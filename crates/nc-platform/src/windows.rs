@@ -1095,6 +1095,18 @@ pub fn load_library(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Sends Ctrl-Break to the process group `group` (a child started with
+/// `CREATE_NEW_PROCESS_GROUP`, whose id is its process id) sharing this
+/// process's console.
+pub fn send_ctrl_break(group: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    // SAFETY: plain call with integer arguments.
+    if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

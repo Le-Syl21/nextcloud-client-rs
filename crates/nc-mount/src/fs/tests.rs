@@ -16,6 +16,8 @@ struct FakeNode {
     etag: u64,
     file_id: u64,
     mtime: i64,
+    /// Shared without the right to change it (no `W`).
+    read_only: bool,
 }
 
 /// An in-memory server (also used by the backends' tests).
@@ -56,6 +58,7 @@ impl FakeRemote {
                 etag: id,
                 file_id: id,
                 mtime: 1_000_000,
+                read_only: false,
             },
         );
     }
@@ -74,6 +77,11 @@ impl FakeRemote {
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn set_read_only(&self, path: &str) {
+        self.tree.lock().unwrap().get_mut(path).unwrap().read_only = true;
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_dir(&self, path: &str) -> bool {
         self.tree.lock().unwrap().get(path).is_some_and(|n| n.dir)
     }
@@ -86,7 +94,12 @@ impl FakeRemote {
             mtime: SystemTime::UNIX_EPOCH + Duration::from_secs(n.mtime as u64),
             etag: Some(format!("e{}", n.etag)),
             file_id: Some(n.file_id),
-            permissions: if n.dir { "RGDNVCK" } else { "RGDNVW" }.to_owned(),
+            permissions: match (n.dir, n.read_only) {
+                (true, _) => "RGDNVCK",
+                (false, true) => "RGDNV",
+                (false, false) => "RGDNVW",
+            }
+            .to_owned(),
             encrypted: false,
         }
     }
@@ -188,6 +201,7 @@ impl Remote for FakeRemote {
                     etag: e,
                     file_id,
                     mtime,
+                    read_only: false,
                 },
             );
             Ok(PutResult {

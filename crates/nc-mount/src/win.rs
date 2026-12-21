@@ -10,12 +10,17 @@
 //! expect names to ignore case and Nextcloud keeps them case-sensitive: an
 //! exact match wins, else a single match that differs by case only.
 //!
+//! Names Windows cannot hold (`a:b`, `CON`, a trailing dot…) are shown
+//! with look-alike characters and turned back on every path Windows sends
+//! (see [`crate::winname`]).
+//!
 //! `winfsp-x64.dll` is delay-loaded (see `build.rs`): ncsync starts without
 //! WinFsp, and only `ncsync mount` needs it.
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use winfsp::constants::FspCleanupFlags;
@@ -28,6 +33,7 @@ use winfsp::{FspError, U16CStr};
 
 use crate::fs::{Attr, FsError, MountFs};
 use crate::inode::{Kind, ROOT};
+use crate::winname;
 
 const LOG: &str = "nc_mount::winfsp";
 const BLOCK: u64 = 4096;
@@ -121,16 +127,19 @@ fn fill(info: &mut FileInfo, a: &Attr) {
     info.ea_size = 0;
 }
 
-/// `\a\b\c` → `["a", "b", "c"]`.
+/// `\a\b\c` → `["a", "b", "c"]`, as the server names them.
 fn components(path: &U16CStr) -> Result<Vec<String>> {
     let s = path
         .to_string()
         .map_err(|_| status(STATUS_OBJECT_NAME_INVALID))?;
     Ok(s.split('\\')
         .filter(|c| !c.is_empty())
-        .map(str::to_owned)
+        .map(winname::from_windows)
         .collect())
 }
+
+/// The longest name a Windows folder listing can hold, in UTF-16 units.
+const MAX_NAME: usize = 255;
 
 /// An open file or folder.
 pub struct Handle {
@@ -155,6 +164,8 @@ pub struct WinFs {
     fs: Arc<MountFs>,
     rt: tokio::runtime::Handle,
     security: Vec<u8>,
+    /// The names left out of listings, logged once each.
+    too_long: Mutex<HashSet<String>>,
 }
 
 impl WinFs {
@@ -164,6 +175,7 @@ impl WinFs {
             rt,
             security: nc_platform::windows::security_descriptor_from_sddl(SDDL)
                 .map_err(|e| format!("Cannot build the security descriptor: {e}"))?,
+            too_long: Mutex::new(HashSet::new()),
         })
     }
 
@@ -291,6 +303,15 @@ impl WinFs {
             }
         }
         Ok(handle)
+    }
+
+    fn too_long_name(&self, name: &str) {
+        if self.too_long.lock().expect("names").insert(name.to_owned()) {
+            log::warn!(
+                target: LOG,
+                "{name:?} is longer than Windows allows ({MAX_NAME} characters): not shown"
+            );
+        }
     }
 
     fn set_size(&self, h: &Handle, size: u64) -> Result<()> {
@@ -486,10 +507,17 @@ impl FileSystemContext for WinFs {
                 let Ok(a) = self.block(self.fs.getattr(e.ino)) else {
                     continue;
                 };
+                let name = winname::to_windows(&e.name);
+                // Windows cannot hold a name over 255 UTF-16 units: it is
+                // left out of the listing (said once).
+                if name.encode_utf16().count() > MAX_NAME {
+                    self.too_long_name(&e.name);
+                    continue;
+                }
                 di.reset();
                 fill(di.file_info_mut(), &a);
-                // A name Windows cannot hold (over 255 UTF-16 units) is left out.
-                if di.set_name(&e.name).is_err() {
+                if di.set_name(name.as_str()).is_err() {
+                    self.too_long_name(&e.name);
                     continue;
                 }
                 lock.write(&mut di)?;
@@ -527,6 +555,9 @@ impl FileSystemContext for WinFs {
         .map_err(nt)
     }
 
+    /// The attributes (read-only included) are accepted and ignored: the
+    /// server has none, and its permissions decide what shows read-only.
+    /// Refusing them would break copies of read-only files to the volume.
     fn set_basic_info(
         &self,
         context: &Handle,
@@ -727,7 +758,7 @@ pub fn mount(
         .filesystem_name("Nextcloud")
         .sector_size(BLOCK as u16)
         .sectors_per_allocation_unit(1)
-        .max_component_length(255)
+        .max_component_length(MAX_NAME as u16)
         .volume_creation_time(filetime(SystemTime::now()))
         .volume_serial_number(0x4e43_5253)
         .file_info_timeout(crate::fs::KERNEL_TTL.as_millis() as u32)
@@ -748,8 +779,10 @@ pub fn mount(
     Ok(Mounted { host })
 }
 
-/// Serves `fs` on `mountpoint` until Ctrl-C, Ctrl-Break or the console
-/// closes; the edits not sent yet are uploaded first.
+/// Serves `fs` on `mountpoint` until Ctrl-C, Ctrl-Break, the console
+/// closes, the user logs off or Windows shuts down; the edits not sent yet
+/// are uploaded first. On the last three Windows ends the process after a
+/// few seconds (5 for a console close) whatever is left to do.
 pub fn serve(
     rt: &tokio::runtime::Runtime,
     fs: Arc<MountFs>,
@@ -758,14 +791,16 @@ pub fn serve(
     check_mountpoint(mountpoint)?;
     let mounted = mount(rt.handle().clone(), fs.clone(), mountpoint)?;
     rt.block_on(async {
-        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
         let mut brk = ctrl_break().map_err(|e| e.to_string())?;
         let mut close = ctrl_close().map_err(|e| e.to_string())?;
+        let mut logoff = ctrl_logoff().map_err(|e| e.to_string())?;
         let mut shutdown = ctrl_shutdown().map_err(|e| e.to_string())?;
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = brk.recv() => {}
             _ = close.recv() => {}
+            _ = logoff.recv() => {}
             _ = shutdown.recv() => {}
         }
         eprintln!("Uploading the edits not sent yet, then unmounting…");

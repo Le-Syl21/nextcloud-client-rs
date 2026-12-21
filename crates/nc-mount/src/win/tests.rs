@@ -168,3 +168,217 @@ fn files_through_a_winfsp_volume() {
         std::panic::resume_unwind(e);
     }
 }
+
+/// A volume over `remote` on a folder of a fresh temporary directory.
+struct Volume {
+    rt: tokio::runtime::Runtime,
+    fs: Arc<MountFs>,
+    mounted: Option<Mounted>,
+    mnt: std::path::PathBuf,
+    _base: tempfile::TempDir,
+}
+
+impl Volume {
+    fn new(remote: &Arc<FakeRemote>) -> Self {
+        let rt = crate::runtime().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let mut opts = MountOptions::new(base.path().join("cache"));
+        opts.dir_cache_ttl = Duration::from_secs(3600);
+        let fs = rt
+            .block_on(MountFs::new(remote.clone() as Arc<dyn crate::Remote>, opts))
+            .unwrap();
+        let mnt = base.path().join("mnt");
+        let mounted = mount(rt.handle().clone(), fs.clone(), &mnt).unwrap();
+        Self {
+            rt,
+            fs,
+            mounted: Some(mounted),
+            mnt,
+            _base: base,
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.mnt)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        if let Some(m) = self.mounted.take() {
+            m.unmount();
+        }
+        let left = self.rt.block_on(self.fs.flush_all());
+        if !std::thread::panicking() {
+            assert!(left.is_empty(), "not uploaded: {left:?}");
+        }
+    }
+}
+
+#[test]
+fn names_windows_cannot_hold() {
+    if !winfsp_or_skip() {
+        return;
+    }
+    let remote = FakeRemote::new();
+    remote.add("/a:b.txt", false, b"colon");
+    remote.add("/CON", false, b"device");
+    remote.add("/trail.", false, b"dot");
+    remote.add("/what?.txt", false, b"question");
+    remote.add(&format!("/{}", "x".repeat(300)), false, b"long");
+    let v = Volume::new(&remote);
+
+    // Shown with look-alikes; the name too long for Windows is left out.
+    assert_eq!(
+        v.names(),
+        [
+            "CO\u{FF2E}",
+            "a\u{FF1A}b.txt",
+            "trail\u{FF0E}",
+            "what\u{FF1F}.txt"
+        ]
+    );
+    // Read and edited through their Windows names.
+    assert_eq!(
+        std::fs::read(v.mnt.join("a\u{FF1A}b.txt")).unwrap(),
+        b"colon"
+    );
+    assert_eq!(std::fs::read(v.mnt.join("CO\u{FF2E}")).unwrap(), b"device");
+    std::fs::write(v.mnt.join("trail\u{FF0E}"), b"edited").unwrap();
+    assert_eq!(remote.data("/trail.").as_deref(), Some(&b"edited"[..]));
+    // Created and renamed: the server gets the real characters.
+    std::fs::write(v.mnt.join("new\u{FF1F}.txt"), b"n").unwrap();
+    assert_eq!(remote.data("/new?.txt").as_deref(), Some(&b"n"[..]));
+    std::fs::rename(v.mnt.join("CO\u{FF2E}"), v.mnt.join("x\u{FF1C}y")).unwrap();
+    assert!(remote.data("/CON").is_none());
+    assert_eq!(remote.data("/x<y").as_deref(), Some(&b"device"[..]));
+    std::fs::remove_file(v.mnt.join("what\u{FF1F}.txt")).unwrap();
+    assert!(remote.data("/what?.txt").is_none());
+}
+
+#[test]
+fn read_only_files() {
+    if !winfsp_or_skip() {
+        return;
+    }
+    let remote = FakeRemote::new();
+    remote.add("/ro.txt", false, b"shared");
+    remote.set_read_only("/ro.txt");
+    remote.add("/rw.txt", false, b"mine");
+    let v = Volume::new(&remote);
+
+    let ro = v.mnt.join("ro.txt");
+    let mut p = std::fs::metadata(&ro).unwrap().permissions();
+    assert!(p.readonly());
+    assert!(
+        !std::fs::metadata(v.mnt.join("rw.txt"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert_eq!(std::fs::read(&ro).unwrap(), b"shared");
+    assert!(std::fs::write(&ro, b"x").is_err());
+    // Clearing the attribute is accepted (copies set attributes) but the
+    // server still decides.
+    #[allow(clippy::permissions_set_readonly_false)]
+    p.set_readonly(false);
+    std::fs::set_permissions(&ro, p).unwrap();
+    assert!(std::fs::metadata(&ro).unwrap().permissions().readonly());
+    assert_eq!(remote.data("/ro.txt").as_deref(), Some(&b"shared"[..]));
+}
+
+const CHILD_ENV: &str = "NC_MOUNT_SERVE_CHILD";
+
+/// Run by `ctrl_break_uploads_then_unmounts` in a child process: serves a
+/// volume until Ctrl-Break, then writes what the server holds.
+#[test]
+fn serve_child() {
+    let Some(dir) = std::env::var_os(CHILD_ENV) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let remote = FakeRemote::new();
+    remote.add("/a.txt", false, b"old");
+    let rt = crate::runtime().unwrap();
+    let fs = rt
+        .block_on(MountFs::new(
+            remote.clone() as Arc<dyn crate::Remote>,
+            MountOptions::new(dir.join("cache")),
+        ))
+        .unwrap();
+    serve(&rt, fs, &dir.join("mnt")).unwrap();
+    std::fs::write(dir.join("result"), remote.data("/a.txt").unwrap()).unwrap();
+}
+
+#[test]
+fn ctrl_break_uploads_then_unmounts() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
+    if !winfsp_or_skip() {
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let mnt = base.path().join("mnt");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "win::tests::serve_child", "--nocapture"])
+        .env(CHILD_ENV, base.path())
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let file = mnt.join("a.txt");
+        for _ in 0..300 {
+            if file.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(file.exists(), "the child did not mount");
+        // An edit still open: written through to the volume, not uploaded.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .custom_flags(FILE_FLAG_WRITE_THROUGH)
+            .open(&file)
+            .unwrap();
+        f.write_all(b"pending edit").unwrap();
+        if let Err(e) = nc_platform::windows::send_ctrl_break(child.id()) {
+            if std::env::var_os("NC_MOUNT_WINFSP_TEST").is_some() {
+                panic!("Ctrl-Break: {e}");
+            }
+            eprintln!("skipped: no console to send Ctrl-Break ({e})");
+            return false;
+        }
+        let mut status = None;
+        for _ in 0..600 {
+            if let Some(s) = child.try_wait().unwrap() {
+                status = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(f);
+        let status = status.expect("the child did not stop");
+        assert!(status.success(), "child: {status}");
+        assert_eq!(
+            std::fs::read(base.path().join("result")).unwrap(),
+            b"pending edit"
+        );
+        assert!(!file.exists(), "still mounted");
+        true
+    }));
+    if child.try_wait().unwrap().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}

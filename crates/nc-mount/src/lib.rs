@@ -19,6 +19,7 @@ pub mod pending;
 pub mod remote;
 #[cfg(windows)]
 pub mod win;
+pub mod winname;
 
 use std::path::Path;
 use std::sync::Arc;
