@@ -55,9 +55,10 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y nsis
           src=$(mktemp -d)
-          touch "$src"/{nc-client,ncsync,ncsyncd}.exe "$src"/nc_shellext.dll "$src"/{README.md,CHANGELOG.md,LICENSE}
+          touch "$src"/{nc-client,ncsync,ncsyncd}.exe "$src"/nc_shellext.dll "$src"/{README.md,CHANGELOG.md,LICENSE} "$src"/winfsp.msi
           makensis -V2 -WX -DVERSION=0.0.0-check -DNUMVERSION=0.0.0.0 -DSRC="$src" \
-            -DOUTFILE="$RUNNER_TEMP/setup-check.exe" contrib/windows/nc-client.nsi
+            -DOUTFILE="$RUNNER_TEMP/setup-check.exe" -DWINFSP_MSI="$src/winfsp.msi" \
+            contrib/windows/nc-client.nsi
 
   # Windows and macOS: the cfg-gated code is invisible to the Linux clippy, so
   # each system lints and tests its own, then builds and packages the CLI,
@@ -419,11 +420,16 @@ jobs:
           rm "$name.zip"
           zip -qr "$name.zip" "$name"
           unzip -l "$name.zip"
+          # The official WinFsp installer, unmodified (the same one as the
+          # tests), for the installer's optional "drive mount" component.
+          curl -fsSL -o "$RUNNER_TEMP/winfsp.msi" https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+          echo "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  $RUNNER_TEMP/winfsp.msi" | sha256sum -c -
           # The per-user installer, around the signed executables, then
           # signed itself (contrib/windows/nc-client.nsi).
           version="${GITHUB_REF_NAME#v}"
           makensis -V2 -WX -DVERSION="$version" -DNUMVERSION="${version%%-*}.0" \
             -DSRC="$PWD/$name" -DOUTFILE="$PWD/$name-setup.exe" \
+            -DWINFSP_MSI="$RUNNER_TEMP/winfsp.msi" \
             "$GITHUB_WORKSPACE/contrib/windows/nc-client.nsi"
           ssign --verbose -n "nextcloud-client-rs" -u "https://github.com/${{ github.repository }}" "$name-setup.exe"
           verify "$name-setup.exe"
@@ -509,7 +515,7 @@ jobs:
 
           | system | file |
           |---|---|
-          | Windows x86_64 installer (signed, no administrator rights needed) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
+          | Windows x86_64 installer (signed, no administrator rights needed; optional WinFsp for `ncsync mount`) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
           | Windows x86_64 (signed, portable) | \`nextcloud-client-rs-windows-x86_64.zip\` |
           | macOS Apple silicon disk image (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.dmg\` |
           | macOS Intel disk image (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.dmg\` |

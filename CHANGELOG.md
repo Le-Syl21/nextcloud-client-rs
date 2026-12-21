@@ -18,6 +18,10 @@ official Nextcloud desktop client v34.0.5.
   to change them are read-only. Ctrl-C, Ctrl-Break, closing the console and logging off
   upload what is left, then unmount. macOS is planned
   (docs/mount-plan.md).
+- The Windows installer offers WinFsp (the official installer, unmodified) as an optional
+  "Drive mount" component, off by default and greyed out when WinFsp is already there: it
+  is the only part that asks for administrator rights. A declined prompt only leaves
+  `ncsync mount` saying WinFsp is missing.
   Large files are uploaded in chunks (Nextcloud chunking v2, the same sizes as the
   sync), so the server's upload size limit does not apply. Edits a mount could not upload
   (server unreachable at unmount, crash) are uploaded by the next mount of the same cache

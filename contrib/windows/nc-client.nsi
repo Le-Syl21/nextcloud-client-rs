@@ -9,15 +9,22 @@
 ;
 ; Built from Linux by the release workflow, from the signed executables:
 ;   makensis -DVERSION=0.1.0-beta.5 -DNUMVERSION=0.1.0.0 -DSRC=<folder> \
-;            -DOUTFILE=<setup.exe> contrib/windows/nc-client.nsi
+;            -DOUTFILE=<setup.exe> -DWINFSP_MSI=<winfsp.msi> \
+;            contrib/windows/nc-client.nsi
+;
+; WINFSP_MSI is the official WinFsp installer, unmodified (its licence's
+; FLOSS exception allows shipping it, with the notice below shown to the
+; user). It is an optional component, off by default: it installs a
+; driver for the whole machine, so Windows asks for administrator rights
+; for it alone. Only `ncsync mount` needs it.
 
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
-!ifndef VERSION | NUMVERSION | SRC | OUTFILE
-  !error "define VERSION, NUMVERSION, SRC and OUTFILE"
+!ifndef VERSION | NUMVERSION | SRC | OUTFILE | WINFSP_MSI
+  !error "define VERSION, NUMVERSION, SRC, OUTFILE and WINFSP_MSI"
 !endif
 
 !define APP "nc-client"
@@ -29,6 +36,9 @@ RequestExecutionLevel user
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 ; autostart.rs APP_ID: the toast registration (notify.rs).
 !define AUMID_KEY "Software\Classes\AppUserModelId\io.github.le_syl21.nc_client"
+; Where the WinFsp installer records itself (nc_mount::win::load_winfsp).
+!define WINFSP_KEY "SOFTWARE\WinFsp"
+!define WINFSP_NOTICE "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -55,6 +65,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-2.0-or-later"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\nc-client.exe"
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -75,6 +86,64 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-2.0-or-later"
 !insertmacro MUI_LANGUAGE "Japanese"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+; Texts of the components page. WinFspDesc ends with the notice that
+; WinFsp's licence asks to show.
+LangString WinFspName ${LANG_ENGLISH} "Drive mount (WinFsp)"
+LangString WinFspPresent ${LANG_ENGLISH} "Drive mount (WinFsp, already installed)"
+LangString ClientDesc ${LANG_ENGLISH} "The client, ncsync and the sync service, for this user only."
+LangString WinFspDesc ${LANG_ENGLISH} "WinFsp, needed only by ncsync mount (a remote folder shown as a drive, with no local copy). Installed for the whole computer: Windows asks for administrator rights. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_ENGLISH} "WinFsp was not installed. ncsync mount will say so; you can install it later from https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_FRENCH} "Montage de lecteur (WinFsp)"
+LangString WinFspPresent ${LANG_FRENCH} "Montage de lecteur (WinFsp, déjà installé)"
+LangString ClientDesc ${LANG_FRENCH} "Le client, ncsync et le service de synchronisation, pour cet utilisateur seulement."
+LangString WinFspDesc ${LANG_FRENCH} "WinFsp, utile seulement à ncsync mount (un dossier distant vu comme un lecteur, sans copie locale). Installé pour tout l'ordinateur : Windows demande les droits administrateur. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_FRENCH} "WinFsp n'a pas été installé. ncsync mount le signalera ; vous pourrez l'installer plus tard depuis https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_GERMAN} "Laufwerk einbinden (WinFsp)"
+LangString WinFspPresent ${LANG_GERMAN} "Laufwerk einbinden (WinFsp, bereits installiert)"
+LangString ClientDesc ${LANG_GERMAN} "Der Client, ncsync und der Synchronisationsdienst, nur für diesen Benutzer."
+LangString WinFspDesc ${LANG_GERMAN} "WinFsp, nur für ncsync mount nötig (ein entfernter Ordner als Laufwerk, ohne lokale Kopie). Wird für den ganzen Computer installiert: Windows fragt nach Administratorrechten. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_GERMAN} "WinFsp wurde nicht installiert. ncsync mount weist darauf hin; Sie können es später von https://winfsp.dev/rel/ installieren"
+LangString WinFspName ${LANG_SPANISH} "Montaje de unidad (WinFsp)"
+LangString WinFspPresent ${LANG_SPANISH} "Montaje de unidad (WinFsp, ya instalado)"
+LangString ClientDesc ${LANG_SPANISH} "El cliente, ncsync y el servicio de sincronización, solo para este usuario."
+LangString WinFspDesc ${LANG_SPANISH} "WinFsp, necesario solo para ncsync mount (una carpeta remota vista como unidad, sin copia local). Se instala para todo el equipo: Windows pide permisos de administrador. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_SPANISH} "WinFsp no se instaló. ncsync mount lo indicará; puede instalarlo más tarde desde https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_ITALIAN} "Montaggio unità (WinFsp)"
+LangString WinFspPresent ${LANG_ITALIAN} "Montaggio unità (WinFsp, già installato)"
+LangString ClientDesc ${LANG_ITALIAN} "Il client, ncsync e il servizio di sincronizzazione, solo per questo utente."
+LangString WinFspDesc ${LANG_ITALIAN} "WinFsp, serve solo a ncsync mount (una cartella remota vista come unità, senza copia locale). Installato per tutto il computer: Windows chiede i diritti di amministratore. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_ITALIAN} "WinFsp non è stato installato. ncsync mount lo segnalerà; potrà installarlo più tardi da https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_DUTCH} "Station koppelen (WinFsp)"
+LangString WinFspPresent ${LANG_DUTCH} "Station koppelen (WinFsp, al geïnstalleerd)"
+LangString ClientDesc ${LANG_DUTCH} "De client, ncsync en de synchronisatiedienst, alleen voor deze gebruiker."
+LangString WinFspDesc ${LANG_DUTCH} "WinFsp, alleen nodig voor ncsync mount (een externe map als station, zonder lokale kopie). Wordt voor de hele computer geïnstalleerd: Windows vraagt om beheerdersrechten. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_DUTCH} "WinFsp is niet geïnstalleerd. ncsync mount meldt dit; u kunt het later installeren via https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_POLISH} "Montowanie dysku (WinFsp)"
+LangString WinFspPresent ${LANG_POLISH} "Montowanie dysku (WinFsp, już zainstalowany)"
+LangString ClientDesc ${LANG_POLISH} "Klient, ncsync i usługa synchronizacji, tylko dla tego użytkownika."
+LangString WinFspDesc ${LANG_POLISH} "WinFsp, potrzebny tylko do ncsync mount (zdalny folder widoczny jako dysk, bez kopii lokalnej). Instalowany dla całego komputera: Windows poprosi o uprawnienia administratora. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_POLISH} "WinFsp nie został zainstalowany. ncsync mount to zgłosi; można go zainstalować później z https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_PORTUGUESEBR} "Montagem de unidade (WinFsp)"
+LangString WinFspPresent ${LANG_PORTUGUESEBR} "Montagem de unidade (WinFsp, já instalado)"
+LangString ClientDesc ${LANG_PORTUGUESEBR} "O cliente, o ncsync e o serviço de sincronização, só para este usuário."
+LangString WinFspDesc ${LANG_PORTUGUESEBR} "WinFsp, necessário só para o ncsync mount (uma pasta remota vista como unidade, sem cópia local). Instalado para todo o computador: o Windows pede permissões de administrador. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_PORTUGUESEBR} "O WinFsp não foi instalado. O ncsync mount vai avisar; você pode instalá-lo depois em https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_RUSSIAN} "Подключение диска (WinFsp)"
+LangString WinFspPresent ${LANG_RUSSIAN} "Подключение диска (WinFsp, уже установлен)"
+LangString ClientDesc ${LANG_RUSSIAN} "Клиент, ncsync и служба синхронизации, только для этого пользователя."
+LangString WinFspDesc ${LANG_RUSSIAN} "WinFsp нужен только для ncsync mount (удалённая папка как диск, без локальной копии). Устанавливается для всего компьютера: Windows запросит права администратора. ${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_RUSSIAN} "WinFsp не установлен. ncsync mount сообщит об этом; его можно установить позже с https://winfsp.dev/rel/"
+LangString WinFspName ${LANG_JAPANESE} "ドライブのマウント (WinFsp)"
+LangString WinFspPresent ${LANG_JAPANESE} "ドライブのマウント (WinFsp、インストール済み)"
+LangString ClientDesc ${LANG_JAPANESE} "クライアント、ncsync、同期サービス（このユーザーのみ）。"
+LangString WinFspDesc ${LANG_JAPANESE} "WinFsp は ncsync mount（ローカルにコピーせずリモートフォルダーをドライブとして表示）にのみ必要です。コンピューター全体にインストールされるため、Windows が管理者権限を求めます。${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_JAPANESE} "WinFsp はインストールされませんでした。ncsync mount がその旨を表示します。後で https://winfsp.dev/rel/ からインストールできます"
+LangString WinFspName ${LANG_SIMPCHINESE} "驱动器挂载 (WinFsp)"
+LangString WinFspPresent ${LANG_SIMPCHINESE} "驱动器挂载 (WinFsp，已安装)"
+LangString ClientDesc ${LANG_SIMPCHINESE} "客户端、ncsync 和同步服务，仅限当前用户。"
+LangString WinFspDesc ${LANG_SIMPCHINESE} "WinFsp 仅 ncsync mount 需要（将远程文件夹显示为驱动器，不保留本地副本）。为整台计算机安装：Windows 会请求管理员权限。${WINFSP_NOTICE}"
+LangString WinFspFailed ${LANG_SIMPCHINESE} "WinFsp 未安装。ncsync mount 会提示；以后可从 https://winfsp.dev/rel/ 安装"
+
 ; A running nc-client keeps its executable locked: ask it to close (its
 ; window), then end it. The engine resumes interrupted transfers.
 !macro CloseClient
@@ -86,7 +155,8 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-2.0-or-later"
   Sleep 500
 !macroend
 
-Section "nc-client"
+Section "nc-client" SecClient
+  SectionIn RO
   !insertmacro CloseClient
   SetOutPath "$INSTDIR"
   File "${SRC}\nc-client.exe"
@@ -131,6 +201,58 @@ Section "nc-client"
   SectionGetSize 0 $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
+
+; The WinFsp installer, unmodified, run by msiexec: Windows asks for
+; administrator rights then (its package is for the whole machine). Whether
+; it worked is read back from the registry, not from msiexec's exit code,
+; so a declined prompt or a failure only leaves `ncsync mount` saying what
+; is missing, as without this component.
+Section /o "$(WinFspName)" SecWinFsp
+  Call WinFspInstalled
+  Pop $0
+  StrCmp $0 "" 0 winfsp_done
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=winfsp.msi" "${WINFSP_MSI}"
+  DetailPrint "msiexec /i winfsp.msi"
+  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\winfsp.msi" /passive /norestart' $1
+  DetailPrint "msiexec: $1"
+  ; 3010: installed, Windows wants a restart.
+  StrCmp $1 "3010" 0 +2
+    SetRebootFlag true
+  Call WinFspInstalled
+  Pop $0
+  StrCmp $0 "" 0 winfsp_done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(WinFspFailed)" /SD IDOK
+  winfsp_done:
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+; Pushes WinFsp's install folder, or "" when it is not installed. The MSI
+; is 32-bit: its key is under WOW6432Node, which the 32-bit view reads.
+Function WinFspInstalled
+  SetRegView 32
+  ReadRegStr $0 HKLM "${WINFSP_KEY}" "InstallDir"
+  StrCmp $0 "" 0 +3
+    SetRegView 64
+    ReadRegStr $0 HKLM "${WINFSP_KEY}" "InstallDir"
+  SetRegView 32
+  Push $0
+FunctionEnd
+
+; Already there: nothing to offer.
+Function .onInit
+  Call WinFspInstalled
+  Pop $0
+  StrCmp $0 "" +3
+    SectionSetFlags ${SecWinFsp} ${SF_RO}
+    SectionSetText ${SecWinFsp} "$(WinFspPresent)"
+FunctionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "$(ClientDesc)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecWinFsp} "$(WinFspDesc)"
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   !insertmacro CloseClient

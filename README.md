@@ -192,8 +192,11 @@ It runs until Ctrl-C (edits not sent yet are uploaded first) or `fusermount3 -u`
 made while the file changed on the server is saved as a conflict copy next to it; the
 server's version is never overwritten. Needs FUSE (`fusermount3`) on Linux.
 
-On Windows it needs [WinFsp](https://winfsp.dev/rel/) (ncsync itself starts without it), and
-the mount point is a free drive letter or a folder that does not exist yet:
+On Windows it needs [WinFsp](https://winfsp.dev/rel/) (ncsync itself starts without it): the
+installer offers it as the optional "Drive mount" component, the one part that asks for
+administrator rights, since WinFsp is a driver for the whole computer. Unlike virtual files,
+a mount keeps no copy on the local disk beyond its size-limited cache. The
+mount point is a free drive letter or a folder that does not exist yet:
 `ncsync mount N: --remote /Photos`. Names ignore case there, as Windows programs expect
 (an exact match wins when the server has two names that differ by case only). Names
 Windows cannot hold (`a:b`, `what?`, `CON`, a trailing dot) are shown with look-alike
@@ -596,6 +599,10 @@ Nextcloud contributors, built on the ownCloud client by ownCloud GmbH and its co
 and on csync. Their copyright lines are kept in every ported file. Thanks to them; any bug
 here is the port's.
 
+`ncsync mount` on Windows uses WinFsp - Windows File System Proxy, Copyright (C) Bill
+Zissimopoulos ([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)), whose
+installer is shipped unmodified under its licence's FLOSS exception.
+
 "Nextcloud" is a trademark of Nextcloud GmbH. nextcloud-client-rs is an independent
 project, neither affiliated with nor endorsed by Nextcloud GmbH.
 
@@ -802,7 +809,11 @@ Il tourne jusqu'à Ctrl-C (les modifications pas encore envoyées partent d'abor
 enregistrée comme copie de conflit à côté ; la version du serveur n'est jamais écrasée.
 Il faut FUSE (`fusermount3`) sous Linux.
 
-Sous Windows il faut [WinFsp](https://winfsp.dev/rel/) (ncsync démarre sans), et le point de
+Sous Windows il faut [WinFsp](https://winfsp.dev/rel/) (ncsync démarre sans) : l'installeur le
+propose comme composant facultatif « Montage de lecteur », la seule partie qui demande les
+droits administrateur, car WinFsp est un pilote pour tout l'ordinateur. Contrairement aux
+fichiers virtuels, un montage ne garde aucune copie sur le disque local hors de son cache de
+taille limitée. Le point de
 montage est une lettre de lecteur libre ou un dossier qui n'existe pas encore :
 `ncsync mount N: --remote /Photos`. Les noms y ignorent la casse, comme les programmes
 Windows s'y attendent (le nom exact l'emporte quand le serveur a deux noms qui ne diffèrent
@@ -1209,6 +1220,10 @@ Ceci est un portage : la conception, les choix et les tests sont ceux du
 les contributeurs de Nextcloud, lui-même issu du client ownCloud d'ownCloud GmbH et de ses
 contributeurs, et de csync. Leurs lignes de copyright sont conservées dans chaque fichier
 porté. Merci à eux ; les bogues d'ici sont ceux du portage.
+
+Sous Windows, `ncsync mount` utilise WinFsp - Windows File System Proxy, Copyright (C) Bill
+Zissimopoulos ([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)), dont
+l'installeur est fourni sans modification selon l'exception FLOSS de sa licence.
 
 « Nextcloud » est une marque de Nextcloud GmbH. nextcloud-client-rs est un projet
 indépendant, ni affilié à Nextcloud GmbH ni approuvé par elle.

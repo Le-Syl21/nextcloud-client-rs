@@ -675,6 +675,11 @@ impl FileSystemContext for WinFs {
     }
 }
 
+/// The notice WinFsp's licence (its FLOSS exception, under which we link
+/// its DLL and ship its installer) asks to show to the user.
+pub const WINFSP_NOTICE: &str = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, \
+                                 https://github.com/winfsp/winfsp";
+
 /// Loads `winfsp-x64.dll` from where the WinFsp installer put it (it is not
 /// on the DLL search path), so that the delay-loaded imports find it.
 pub fn load_winfsp() -> std::result::Result<(), String> {
@@ -693,7 +698,8 @@ pub fn load_winfsp() -> std::result::Result<(), String> {
         }
     }
     winfsp::winfsp_init().map(|_| ()).map_err(|_| {
-        "ncsync mount needs WinFsp: install it from https://winfsp.dev/rel/ then try again"
+        "ncsync mount needs WinFsp: install it from https://winfsp.dev/rel/ (or tick \"Drive mount\" \
+         in the nc-client installer) then try again"
             .to_owned()
     })
 }

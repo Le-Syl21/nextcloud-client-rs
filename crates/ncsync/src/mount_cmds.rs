@@ -18,7 +18,9 @@ use crate::config_cmds::{self, ConfigArgs, HttpArgs, fail};
 pub struct MountArgs {
     /// Where to show the files: an empty folder (Linux, macOS); a free
     /// drive letter such as N: or a folder that does not exist yet
-    /// (Windows, with WinFsp from https://winfsp.dev).
+    /// (Windows, with WinFsp - Windows File System Proxy, Copyright (C) Bill
+    /// Zissimopoulos, https://github.com/winfsp/winfsp; get it from
+    /// https://winfsp.dev/rel/ or the installer's "Drive mount" component).
     mountpoint: PathBuf,
     /// Account id (needed when several accounts are configured; see
     /// `ncsync account list`).
@@ -173,6 +175,8 @@ pub fn run(args: MountArgs, config: ConfigArgs) -> ExitCode {
         account.display_name(),
         args.mountpoint.display()
     );
+    #[cfg(windows)]
+    println!("{}", nc_mount::win::WINFSP_NOTICE);
     match nc_mount::run(
         &rt,
         account,
