@@ -515,7 +515,7 @@ jobs:
 
           | system | file |
           |---|---|
-          | Windows x86_64 installer (signed, no administrator rights needed; optional WinFsp for `ncsync mount`) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
+          | Windows x86_64 installer (signed, no administrator rights needed; optional WinFsp for \`ncsync mount\`) | \`nextcloud-client-rs-windows-x86_64-setup.exe\` |
           | Windows x86_64 (signed, portable) | \`nextcloud-client-rs-windows-x86_64.zip\` |
           | macOS Apple silicon disk image (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.dmg\` |
           | macOS Intel disk image (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.dmg\` |
@@ -533,7 +533,7 @@ jobs:
           gh attestation verify nextcloud-client-rs-linux-x86_64.tar.gz -R ${GITHUB_REPOSITORY}
           \`\`\`
 
-          Install, usage and **limitations** (no end-to-end encryption, beta): see the README.
+          Install, usage and **limitations**: see the README.
           Not affiliated with Nextcloud GmbH; please report problems here, not to Nextcloud.
           EOF
           prerelease=""
