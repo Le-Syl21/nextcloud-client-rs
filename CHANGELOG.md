@@ -4,7 +4,7 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 0.1.0-rc.3 (2026-12-21)
 
 - Linux: .deb and .rpm packages, `nextcloud-client-rs-gui` (the desktop client and its
   desktop integration) and `nextcloud-client-rs-cli` (`ncsync`, `ncsyncd` and the systemd
