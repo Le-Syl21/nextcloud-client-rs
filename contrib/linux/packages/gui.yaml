@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# nfpm description of the desktop package (nc-client, its menu entry, icon,
-# file type and the Nautilus/Nemo/Caja extension), .deb and .rpm. Built by
+# nfpm description of the full package (nc-client, its menu entry, icon,
+# file type and the Nautilus/Nemo/Caja extension, and all the cli package
+# holds: it takes its place), .deb and .rpm. Built by
 # build.sh, which sets the variables and runs it from the staging directory.
 # nc-client loads the windowing libraries at run time (dlopen), hence the
 # explicit dependencies: EGL/GL, xkbcommon, D-Bus, and both the Wayland and
@@ -24,11 +25,32 @@ description: |-
   nc-client is the desktop client: a window and a tray icon, account
   setup in the browser, sync of several folders, activity and
   notifications, plus sync state emblems in Nautilus, Nemo and Caja.
+  The command line tools of nextcloud-client-rs-cli are included: ncsync
+  (one-shot sync, and mounting a Nextcloud as a drive) and ncsyncd (the
+  daemon, with its systemd units).
   Not affiliated with Nextcloud GmbH.
+provides:
+  - nextcloud-client-rs-cli
+conflicts:
+  - nextcloud-client-rs-cli
+replaces:
+  - nextcloud-client-rs-cli
 contents:
   - src: ./nc-client
     dst: /usr/bin/nc-client
     file_info: {mode: 0755}
+  - src: ./ncsync
+    dst: /usr/bin/ncsync
+    file_info: {mode: 0755}
+  - src: ./ncsyncd
+    dst: /usr/bin/ncsyncd
+    file_info: {mode: 0755}
+  - src: ./systemd/ncsyncd.service
+    dst: /usr/lib/systemd/user/ncsyncd.service
+    file_info: {mode: 0644}
+  - src: ./systemd/ncsyncd@.service
+    dst: /usr/lib/systemd/system/ncsyncd@.service
+    file_info: {mode: 0644}
   - src: ./share/
     dst: /usr/share/
     type: tree
@@ -56,7 +78,8 @@ overrides:
       - libxi6
       - libxrender1
     recommends:
-      - nextcloud-client-rs-cli
+      # ncsync mount (fusermount3, for mounts without root)
+      - fuse3
       # the passwords go to the Secret Service of the session
       - gnome-keyring | kwalletmanager | keepassxc
     suggests:
@@ -80,4 +103,4 @@ overrides:
       - libXi.so.6()(64bit)
       - libXrender.so.1()(64bit)
     recommends:
-      - nextcloud-client-rs-cli
+      - fuse3

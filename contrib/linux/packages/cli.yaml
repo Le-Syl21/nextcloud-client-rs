@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # nfpm description of the command line package (ncsync, ncsyncd and the
-# systemd units), .deb and .rpm. Built by build.sh, which sets the
+# systemd units, for servers; the gui package holds them too), .deb and .rpm. Built by build.sh, which sets the
 # variables and runs it from the staging directory (the src paths).
 name: nextcloud-client-rs-cli
 arch: ${ARCH}

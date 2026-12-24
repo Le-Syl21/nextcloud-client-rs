@@ -8,7 +8,10 @@
 # stay in the tar.gz). When it runs from the image, the autostart entry
 # starts the image itself ($APPIMAGE).
 #
-#   contrib/linux/build-appimage.sh <nc-client binary> <256x256 icon.png> <output.AppImage>
+#   contrib/linux/build-appimage.sh <folder of the binaries> <256x256 icon.png> <output.AppImage>
+#
+# It holds ncsync and ncsyncd too: `X.AppImage ncsync ...`, or a link to the
+# image named ncsync.
 #
 # appimagetool and the AppImage runtime are pinned releases, checked by
 # SHA-256 before use (no "continuous" build).
@@ -51,7 +54,7 @@ chmod +x "$work/appimagetool"
 app="$work/AppDir"
 mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/mime/packages" \
     "$app/usr/share/icons/hicolor/256x256/apps"
-install -m755 "$bin" "$app/usr/bin/nc-client"
+install -m755 "$bin/nc-client" "$bin/ncsync" "$bin/ncsyncd" "$app/usr/bin/"
 cp "$here/$id.desktop" "$app/usr/share/applications/"
 cp "$here/$id.xml" "$app/usr/share/mime/packages/"
 cp "$icon" "$app/usr/share/icons/hicolor/256x256/apps/$id.png"
@@ -62,6 +65,15 @@ ln -s "$id.png" "$app/.DirIcon"
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 here="$(dirname "$(readlink -f "$0")")"
+# started through a link named after a command line tool
+case "$(basename "${ARGV0:-}")" in
+    ncsync) exec "$here/usr/bin/ncsync" "$@" ;;
+    ncsyncd) exec "$here/usr/bin/ncsyncd" "$@" ;;
+esac
+# or with its name first
+case "${1:-}" in
+    ncsync | ncsyncd) tool=$1; shift; exec "$here/usr/bin/$tool" "$@" ;;
+esac
 exec "$here/usr/bin/nc-client" "$@"
 EOF
 chmod +x "$app/AppRun"

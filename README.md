@@ -64,31 +64,35 @@ How close it is:
 
 | system | archive |
 |---|---|
-| Debian 13, Ubuntu 24.04 and later, x86_64 or aarch64: packages, desktop client (`gui`) and command line with the daemon (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
+| Debian 13, Ubuntu 24.04 and later, x86_64 or aarch64: packages, with everything (`gui`) or for servers (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
 | Fedora 40, openSUSE Tumbleweed and later, x86_64 or aarch64: the same packages | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
-| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later): AppImage of the desktop client, or archive with the daemon and the systemd units | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
+| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later): AppImage, or archive with the systemd units | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 and 11, x86_64 (signed): installer, or portable archive | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
-| macOS 11 or later, Apple silicon or Intel (signed and notarized): disk image, or archive with the command line tools | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
+| macOS 11 or later, Apple silicon or Intel (signed and notarized): disk image, or archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 
 The AppImages and the disk images come with the releases after 0.1.0-beta.6, the .deb and
 .rpm packages with those after 0.1.0-rc.2.
 
-**Packages**: `gui` is the desktop client (`nc-client`, its menu entry, and the emblems in
-Nautilus, Nemo and Caja); `cli` holds `ncsync`, `ncsyncd` and the systemd units, nothing
-graphical, for servers. The `gui` package recommends the `cli` one. Install them with the
-system's package manager, which brings the dependencies:
+All of them hold `ncsync` and `ncsyncd` (up to 0.1.0-rc.3, the AppImages, the disk images
+and the `gui` packages had the desktop client only).
+
+**Packages**: `gui` has everything: the desktop client (`nc-client`, its menu entry, and the
+emblems in Nautilus, Nemo and Caja), `ncsync`, `ncsyncd` and the systemd units; `cli` is the
+same without anything graphical, for servers. One of the two is enough: `gui` takes the
+place of `cli`. Install it with the system's package manager, which brings the dependencies:
 
 ```sh
-sudo apt install ./nextcloud-client-rs-gui-linux-x86_64.deb ./nextcloud-client-rs-cli-linux-x86_64.deb   # Debian, Ubuntu
-sudo dnf install ./nextcloud-client-rs-gui-linux-x86_64.rpm ./nextcloud-client-rs-cli-linux-x86_64.rpm   # Fedora
+sudo apt install ./nextcloud-client-rs-gui-linux-x86_64.deb   # Debian, Ubuntu
+sudo dnf install ./nextcloud-client-rs-gui-linux-x86_64.rpm   # Fedora
 ```
 
 The packages enable no service: start `ncsyncd` as below. They are not in a repository yet,
 so updates mean installing the next release's packages the same way.
 
-The AppImage is the desktop client alone, like the official client's: make it executable
-(`chmod +x`) and start it; its autostart entry starts the AppImage itself. For `ncsync`,
-`ncsyncd` and the systemd units, take the archive.
+The AppImage: make it executable (`chmod +x`) and start it for the desktop client; its
+autostart entry starts the AppImage itself. The command line tools are inside: put their name
+first (`./nextcloud-client-rs-linux-x86_64.AppImage ncsync --help`), or start them through a
+link (`ln -s nextcloud-client-rs-linux-x86_64.AppImage ncsync`). It needs no FUSE library.
 
 On Linux, check them and install the programs where the systemd units expect them:
 
@@ -109,8 +113,13 @@ On Windows, run the installer: no administrator rights are needed, it installs f
 current user in `%LOCALAPPDATA%\Programs\nc-client` with a Start-menu shortcut, and
 "Installed apps" uninstalls it (your configuration and synced files are kept). Or unzip
 the portable archive anywhere and start `nc-client.exe`. On macOS, open the disk image
-and drag `nc-client.app` to `Applications`; or unpack the archive and move
-`nc-client.app` to `Applications`, `ncsync` and `ncsyncd` are next to it.
+and drag `nc-client.app` to `Applications`. The command line tools are inside the
+application; to call them by their name in the Terminal:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/nc-client.app/Contents/MacOS/ncsync /Applications/nc-client.app/Contents/MacOS/ncsyncd /usr/local/bin/
+```
 
 **From source** (Rust 1.89 or later; SQLite is built in, no system library is needed):
 
@@ -692,32 +701,39 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 
 | système | archive |
 |---|---|
-| Debian 13, Ubuntu 24.04 et suivantes, x86_64 ou aarch64 : paquets, client de bureau (`gui`) et ligne de commande avec le service (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
+| Debian 13, Ubuntu 24.04 et suivantes, x86_64 ou aarch64 : paquets, avec tout (`gui`) ou pour les serveurs (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
 | Fedora 40, openSUSE Tumbleweed et suivantes, x86_64 ou aarch64 : les mêmes paquets | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
-| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) : AppImage du client de bureau, ou archive avec le service et les unités systemd | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
+| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) : AppImage, ou archive avec les unités systemd | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 et 11, x86_64 (signé) : installateur, ou archive portable | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
-| macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) : image disque, ou archive avec les outils en ligne de commande | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
+| macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) : image disque, ou archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 
 Les AppImage et les images disque accompagnent les versions publiées après 0.1.0-beta.6,
 les paquets .deb et .rpm celles après 0.1.0-rc.2.
 
-**Paquets** : `gui` est le client de bureau (`nc-client`, son entrée de menu et les emblèmes
-dans Nautilus, Nemo et Caja) ; `cli` contient `ncsync`, `ncsyncd` et les unités systemd,
-rien de graphique, pour les serveurs. Le paquet `gui` recommande le paquet `cli`.
-Installez-les avec le gestionnaire de paquets du système, qui amène les dépendances :
+Tous contiennent `ncsync` et `ncsyncd` (jusqu'à la 0.1.0-rc.3, les AppImage, les images
+disque et les paquets `gui` n'avaient que le client de bureau).
+
+**Paquets** : `gui` contient tout : le client de bureau (`nc-client`, son entrée de menu et
+les emblèmes dans Nautilus, Nemo et Caja), `ncsync`, `ncsyncd` et les unités systemd ; `cli`
+contient la même chose sans rien de graphique, pour les serveurs. Un seul des deux suffit :
+`gui` prend la place de `cli`. Installez-le avec le gestionnaire de paquets du système, qui
+amène les dépendances :
 
 ```sh
-sudo apt install ./nextcloud-client-rs-gui-linux-x86_64.deb ./nextcloud-client-rs-cli-linux-x86_64.deb   # Debian, Ubuntu
-sudo dnf install ./nextcloud-client-rs-gui-linux-x86_64.rpm ./nextcloud-client-rs-cli-linux-x86_64.rpm   # Fedora
+sudo apt install ./nextcloud-client-rs-gui-linux-x86_64.deb   # Debian, Ubuntu
+sudo dnf install ./nextcloud-client-rs-gui-linux-x86_64.rpm   # Fedora
 ```
 
 Les paquets n'activent aucun service : démarrez `ncsyncd` comme indiqué plus bas. Ils ne
 sont pas encore dans un dépôt : pour mettre à jour, installez de la même façon les paquets
 de la version suivante.
 
-L'AppImage contient le seul client de bureau, comme celle du client officiel : rendez-la
-exécutable (`chmod +x`) et lancez-la ; son entrée de démarrage automatique lance l'AppImage
-elle-même. Pour `ncsync`, `ncsyncd` et les unités systemd, prenez l'archive.
+L'AppImage : rendez-la exécutable (`chmod +x`) et lancez-la pour le client de bureau ; son
+entrée de démarrage automatique lance l'AppImage elle-même. Les outils en ligne de commande
+sont dedans : mettez leur nom en premier
+(`./nextcloud-client-rs-linux-x86_64.AppImage ncsync --help`), ou lancez-les par un lien
+(`ln -s nextcloud-client-rs-linux-x86_64.AppImage ncsync`). Elle ne demande aucune
+bibliothèque FUSE.
 
 Sous Linux, vérifiez-les puis installez les programmes là où les unités systemd les
 attendent :
@@ -740,8 +756,13 @@ installe pour l'utilisateur courant dans `%LOCALAPPDATA%\Programs\nc-client` ave
 raccourci dans le menu Démarrer, et « Applications installées » le désinstalle (votre
 configuration et vos fichiers synchronisés sont gardés). Ou décompressez l'archive portable
 où vous voulez et lancez `nc-client.exe`. Sous macOS, ouvrez l'image disque et faites
-glisser `nc-client.app` dans `Applications` ; ou décompressez l'archive et déplacez
-`nc-client.app` dans `Applications`, `ncsync` et `ncsyncd` sont à côté.
+glisser `nc-client.app` dans `Applications`. Les outils en ligne de commande sont dans
+l'application ; pour les appeler par leur nom dans le Terminal :
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/nc-client.app/Contents/MacOS/ncsync /Applications/nc-client.app/Contents/MacOS/ncsyncd /usr/local/bin/
+```
 
 **Depuis les sources** (Rust 1.89 ou plus récent ; SQLite est intégré, aucune bibliothèque
 système n'est nécessaire) :

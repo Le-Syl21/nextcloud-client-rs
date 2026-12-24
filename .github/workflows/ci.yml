@@ -136,7 +136,9 @@ jobs:
           7z a -tzip "$name.zip" "$name"
           7z l "$name.zip"
 
-      # nc-client.app (the GUI, with its icon), ncsync and ncsyncd next to it.
+      # nc-client.app (the GUI, with its icon) holds ncsync and ncsyncd too, so
+      # that the disk image has everything. They are also next to it in the
+      # archive, as hard links: the archive stores them once.
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -144,7 +146,7 @@ jobs:
           version=$(cargo pkgid -p nc-client); version="${version##*[@#]}"
           app="$name/nc-client.app/Contents"
           mkdir -p "$app/MacOS" "$app/Resources"
-          cp target/release/nc-client "$app/MacOS/"
+          cp target/release/nc-client target/release/ncsync target/release/ncsyncd "$app/MacOS/"
           sed "s/@VERSION@/$version/g" contrib/macos/Info.plist > "$app/Info.plist"
           plutil -lint "$app/Info.plist"
           cargo run --locked --release -p nc-gui --example app_icon -- icons 16 32 64 128 256 512 1024
@@ -154,7 +156,8 @@ jobs:
             cp "icons/$((s * 2)).png" "$set/icon_${s}x${s}@2x.png"
           done
           iconutil -c icns -o "$app/Resources/nc-client.icns" "$set"
-          cp target/release/ncsync target/release/ncsyncd README.md CHANGELOG.md LICENSE "$name/"
+          ln "$app/MacOS/ncsync" "$app/MacOS/ncsyncd" "$name/"
+          cp README.md CHANGELOG.md LICENSE "$name/"
           tar czf "$name.tar.gz" "$name"
           tar tzvf "$name.tar.gz"
 
@@ -253,15 +256,21 @@ jobs:
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
           tar tzvf "$name.tar.gz"
 
-      # The AppImage of nc-client (gui-plan D7), like the official client's.
+      # The AppImage (gui-plan D7): nc-client, with ncsync and ncsyncd.
       - name: AppImage
         run: |
           name=nextcloud-client-rs-${{ matrix.label }}
-          contrib/linux/build-appimage.sh target/release/nc-client icons/256.png "$name.AppImage"
-          APPIMAGE_EXTRACT_AND_RUN=1 "./$name.AppImage" --version
+          contrib/linux/build-appimage.sh target/release icons/256.png "$name.AppImage"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          "./$name.AppImage" --version
+          "./$name.AppImage" ncsync --version | grep '^ncsync '
+          "./$name.AppImage" ncsyncd --version | grep '^ncsyncd '
+          ln -s "$name.AppImage" ncsync
+          ./ncsync --version | grep '^ncsync '
+          rm ncsync
 
       # .deb and .rpm packages, cli (ncsync, ncsyncd, systemd units) and gui
-      # (nc-client and its desktop integration), from the archive's files,
+      # (the same, nc-client and its desktop integration), from the archive's files,
       # then installed in clean Debian, Ubuntu, Fedora and openSUSE
       # containers (contrib/linux/packages).
       - name: Packages (.deb, .rpm)
@@ -362,7 +371,9 @@ jobs:
             mkdir -p "$work"
             tar xzf "dl/$name.tar.gz" -C "$work"
             for bin in ncsync ncsyncd; do
-              codesign --force --options runtime --timestamp --sign "$identity" "$work/$name/$bin"
+              nested="$work/$name/nc-client.app/Contents/MacOS/$bin"
+              codesign --force --options runtime --timestamp --sign "$identity" "$nested"
+              ln -f "$nested" "$work/$name/$bin" # signing wrote a new file
             done
             codesign --force --options runtime --timestamp --sign "$identity" "$work/$name/nc-client.app"
             codesign --verify --strict --deep --verbose=2 "$work/$name/nc-client.app"
@@ -544,16 +555,16 @@ jobs:
           | Windows x86_64 (signed, portable) | \`nextcloud-client-rs-windows-x86_64.zip\` |
           | macOS Apple silicon disk image (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.dmg\` |
           | macOS Intel disk image (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.dmg\` |
-          | macOS Apple silicon (signed, notarized, with the command line tools) | \`nextcloud-client-rs-macos-aarch64.tar.gz\` |
-          | macOS Intel (signed, notarized, with the command line tools) | \`nextcloud-client-rs-macos-x86_64.tar.gz\` |
+          | macOS Apple silicon archive (signed, notarized) | \`nextcloud-client-rs-macos-aarch64.tar.gz\` |
+          | macOS Intel archive (signed, notarized) | \`nextcloud-client-rs-macos-x86_64.tar.gz\` |
           | Linux x86_64 AppImage (glibc 2.39 or later) | \`nextcloud-client-rs-linux-x86_64.AppImage\` |
           | Linux aarch64 AppImage (glibc 2.39 or later) | \`nextcloud-client-rs-linux-aarch64.AppImage\` |
           | Linux x86_64 (glibc 2.39 or later, with the daemon and systemd units) | \`nextcloud-client-rs-linux-x86_64.tar.gz\` |
           | Linux aarch64 (glibc 2.39 or later, with the daemon and systemd units) | \`nextcloud-client-rs-linux-aarch64.tar.gz\` |
-          | Debian 13, Ubuntu 24.04 and later: desktop client | \`nextcloud-client-rs-gui-linux-x86_64.deb\`, \`nextcloud-client-rs-gui-linux-aarch64.deb\` |
-          | Debian 13, Ubuntu 24.04 and later: command line and daemon (servers) | \`nextcloud-client-rs-cli-linux-x86_64.deb\`, \`nextcloud-client-rs-cli-linux-aarch64.deb\` |
-          | Fedora 40, openSUSE Tumbleweed and later: desktop client | \`nextcloud-client-rs-gui-linux-x86_64.rpm\`, \`nextcloud-client-rs-gui-linux-aarch64.rpm\` |
-          | Fedora 40, openSUSE Tumbleweed and later: command line and daemon (servers) | \`nextcloud-client-rs-cli-linux-x86_64.rpm\`, \`nextcloud-client-rs-cli-linux-aarch64.rpm\` |
+          | Debian 13, Ubuntu 24.04 and later: everything (desktop client, command line, daemon) | \`nextcloud-client-rs-gui-linux-x86_64.deb\`, \`nextcloud-client-rs-gui-linux-aarch64.deb\` |
+          | Debian 13, Ubuntu 24.04 and later: command line and daemon only (servers) | \`nextcloud-client-rs-cli-linux-x86_64.deb\`, \`nextcloud-client-rs-cli-linux-aarch64.deb\` |
+          | Fedora 40, openSUSE Tumbleweed and later: everything (desktop client, command line, daemon) | \`nextcloud-client-rs-gui-linux-x86_64.rpm\`, \`nextcloud-client-rs-gui-linux-aarch64.rpm\` |
+          | Fedora 40, openSUSE Tumbleweed and later: command line and daemon only (servers) | \`nextcloud-client-rs-cli-linux-x86_64.rpm\`, \`nextcloud-client-rs-cli-linux-aarch64.rpm\` |
 
           **Verify:**
 

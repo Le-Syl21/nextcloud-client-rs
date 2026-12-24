@@ -43,7 +43,14 @@ fn set_pin_state(path: &str, state: PinState, mode: SetPinRecurseMode) {
         mode,
         SetPinRecurseMode::Recurse | SetPinRecurseMode::NoRecurse
     ));
-    assert!(cfapi::handle_for_path(path).is_some());
+    // Something else (a virus scanner) may hold a file just written.
+    let opened = (0..30).any(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        cfapi::handle_for_path(path).is_some()
+    });
+    assert!(opened, "{path} stays locked");
     assert!(cfapi::set_pin_state(path, to_cf(state), mode).is_ok());
     if mode == SetPinRecurseMode::NoRecurse {
         assert!(

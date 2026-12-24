@@ -12,6 +12,9 @@ official Nextcloud desktop client v34.0.5.
   server; a file replaced on the server by another of the same name is read anew; a file
   deleted or replaced while open can still be read; a cancelled download no longer keeps
   the next one of the same file out of the cache.
+- `ncsync` and `ncsyncd` are in every download: the macOS application (so its disk image),
+  the AppImages (`X.AppImage ncsync …`, or a link named `ncsync`) and the `gui` packages,
+  which take the place of the `cli` ones.
 
 ## 0.1.0-rc.3 (2026-12-21)
 
