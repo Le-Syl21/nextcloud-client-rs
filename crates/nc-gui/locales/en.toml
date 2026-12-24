@@ -160,6 +160,7 @@ advanced_edit_ignored = "Edit Ignored Files"
 
 info_about = "nc-client is an unofficial desktop sync client for Nextcloud, written in Rust. It keeps the configuration and the behaviour of the official Nextcloud desktop client."
 info_home_page = "Project page and documentation"
+info_discord = "Questions and ideas, on Discord"
 info_legal = "Legal notice"
 info_legal_text = "Copyright 2026 nextcloud-client-rs contributors. Licensed under the GNU General Public License version 2 or later. Large parts are ported from the Nextcloud desktop client (GPL-2.0-or-later), copyright Nextcloud GmbH and contributors, and ownCloud GmbH. Nextcloud is a trademark of Nextcloud GmbH; this project is not affiliated with it."
 

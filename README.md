@@ -5,7 +5,7 @@
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
 [![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](#limitations)
 [![Reference: nextcloud/desktop v34.0.5](https://img.shields.io/badge/reference-desktop%20v34.0.5-0082c9.svg)](https://github.com/nextcloud/desktop/tree/v34.0.5)
-[![Discord](https://img.shields.io/badge/Discord-Le--Syl21%20Tools-5865F2?logo=discord&logoColor=white)](https://discord.gg/T37DYHmt2j)
+[![Discord](https://img.shields.io/badge/Discord-Le--Syl21%20Tools-5865F2?logo=discord&logoColor=white)](https://discord.gg/BbmDMkUjdC)
 
 ## <a name="english"></a><img src=".github/flags/gb.svg" height="14" alt="GB"> English
 
@@ -595,7 +595,7 @@ Layout of the workspace:
 ### Help and feedback
 
 - Project: <https://github.com/Le-Syl21/nextcloud-client-rs> (issues welcome)
-- Discord: <https://discord.gg/T37DYHmt2j>
+- Discord: <https://discord.gg/BbmDMkUjdC>
 
 Please report problems here, not to Nextcloud: the official client's developers do not
 support this port.
@@ -1262,7 +1262,7 @@ L'organisation des crates est décrite dans le tableau de la partie anglaise
 ### Aide et retours
 
 - Projet : <https://github.com/Le-Syl21/nextcloud-client-rs> (les tickets sont bienvenus)
-- Discord : <https://discord.gg/T37DYHmt2j>
+- Discord : <https://discord.gg/BbmDMkUjdC>
 
 Signalez les problèmes ici, pas à Nextcloud : les développeurs du client officiel ne
 prennent pas en charge ce portage.

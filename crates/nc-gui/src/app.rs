@@ -51,6 +51,8 @@ const PREFS_KEY: &str = "nc-client-prefs";
 
 /// The project's home page (Info).
 pub const HOME_PAGE: &str = "https://github.com/Le-Syl21/nextcloud-client-rs";
+/// Opens the #nextcloud-client-rs channel.
+const DISCORD: &str = "https://discord.gg/BbmDMkUjdC";
 
 /// The window's own preferences (upstream has no such keys, so they stay
 /// out of `nextcloud.cfg`).
@@ -2143,6 +2145,7 @@ impl App {
         ui.label(t!("info_about"));
         ui.add_space(8.0);
         ui.hyperlink_to(t!("info_home_page"), HOME_PAGE);
+        ui.hyperlink_to(t!("info_discord"), DISCORD);
         self.updater_ui(ui);
         ui.add_space(8.0);
         egui::CollapsingHeader::new(t!("info_legal")).show(ui, |ui| {
