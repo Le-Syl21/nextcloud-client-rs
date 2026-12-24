@@ -1006,3 +1006,34 @@ async fn the_change_time_follows_every_change() {
     s.fs.unlink(ROOT, "h").await.unwrap();
     assert!(s.fs.getattr(ROOT).await.unwrap().ctime > renamed);
 }
+
+#[tokio::test]
+async fn the_marks_of_a_listing_follow_the_server() {
+    let remote = FakeRemote::new();
+    remote.add("/dir", true, b"");
+    remote.add("/f", false, b"1");
+    let s = setup_macos(remote).await;
+    assert_eq!(s.fs.listing_marks(ROOT), None);
+    s.fs.readdir(ROOT).await.unwrap();
+    let first = s.fs.listing_marks(ROOT).unwrap();
+    assert_eq!(first.len(), 2);
+    // Not on the server.
+    let (_, fh) = s.fs.create(ROOT, ".DS_Store").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.fs.listing_marks(ROOT).unwrap(), first);
+    // Uploaded from here: the next listing shows the same mark.
+    let (new, fh) = s.fs.create(ROOT, "new").await.unwrap();
+    s.fs.write(fh, 0, b"x").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.fs.place(new.ino), Some((ROOT, "new".to_owned())));
+    let uploaded = s.fs.mark_of(ROOT, "new").unwrap();
+    s.remote.modify("/f", b"2");
+    s.remote.add("/dir/below", false, b"3");
+    s.fs.server_changed();
+    s.fs.next_server_change().await;
+    s.fs.readdir(ROOT).await.unwrap();
+    let then = s.fs.listing_marks(ROOT).unwrap();
+    assert_eq!(then["new"], uploaded);
+    assert_eq!(then["dir"], first["dir"]);
+    assert_ne!(then["f"], first["f"]);
+}

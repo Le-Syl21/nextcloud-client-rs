@@ -18,7 +18,7 @@
 //!   conflict copy next to the file instead: the server's version is never
 //!   overwritten.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Seek as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -225,6 +225,8 @@ pub struct MountFs {
     /// Edits an earlier mount could not upload, found at start
     /// ([`MountFs::resend_pending`]).
     left_over: Mutex<Vec<PathBuf>>,
+    /// Told of each change on the server ([`MountFs::server_changed`]).
+    changed: tokio::sync::Notify,
     /// The lock on `work/` (released when the mount ends).
     _work_lock: std::fs::File,
 }
@@ -371,6 +373,20 @@ fn rw_file(path: &Path, truncate: bool) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// See [`MountFs::listing_marks`]; `None` for what the server does not have.
+fn mark(n: &Node) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    if n.local_only {
+        return None;
+    }
+    if n.kind == Kind::Dir {
+        return Some(0); // its etag moves with all that is below it
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    (&n.etag, n.size).hash(&mut h);
+    Some(h.finish())
+}
+
 /// The files macOS creates on its own: Finder's view of a folder and
 /// AppleDouble files (extended attributes).
 fn is_macos_metadata(name: &str) -> bool {
@@ -425,6 +441,7 @@ impl MountFs {
             next_work: AtomicU64::new(1),
             quota: Mutex::new(None),
             left_over: Mutex::new(left_over),
+            changed: tokio::sync::Notify::new(),
             _work_lock: work_lock,
             opts,
         }))
@@ -1770,15 +1787,59 @@ impl MountFs {
         self.attr(ino)
     }
 
-    /// Push notification: files changed on the server.
+    /// Listings and attributes are asked from the server again.
     pub fn invalidate_all(&self) {
         self.table().invalidate_all();
+    }
+
+    /// Push notification: files changed on the server.
+    pub fn server_changed(&self) {
+        self.invalidate_all();
+        self.changed.notify_one();
+    }
+
+    /// Waits for the next [`Self::server_changed`] (one waiter).
+    pub async fn next_server_change(&self) {
+        self.changed.notified().await;
+    }
+
+    /// What the last listing of `dir` showed of the server: each name, with
+    /// a mark that changes with the content of a file. `None` if it was
+    /// never listed.
+    pub fn listing_marks(&self, dir: u64) -> Option<BTreeMap<String, u64>> {
+        let t = self.table();
+        let listing = t.get(dir)?.listing.as_ref()?;
+        Some(
+            listing
+                .children
+                .iter()
+                .filter_map(|(name, ino)| Some((name.clone(), mark(t.get(*ino)?)?)))
+                .collect(),
+        )
+    }
+
+    /// The mark of `name` in `dir` ([`Self::listing_marks`]).
+    pub fn mark_of(&self, dir: u64, name: &str) -> Option<u64> {
+        let t = self.table();
+        mark(t.get(t.child(dir, name)?)?)
+    }
+
+    /// The folder and the name of `ino`.
+    pub fn place(&self, ino: u64) -> Option<(u64, String)> {
+        let t = self.table();
+        let n = t.get(ino)?;
+        (n.parent != 0).then(|| (n.parent, n.name.clone()))
+    }
+
+    /// The path of `ino` below the mount point.
+    pub fn rel_path(&self, ino: u64) -> Option<String> {
+        self.table().rel_path(ino)
     }
 
     /// The name `parent` lists `name` under: macOS programs write accents
     /// composed or decomposed, for the same file. A name not found is given
     /// composed (NFC).
-    fn listed_name<'a>(&self, parent: u64, name: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn listed_name<'a>(&self, parent: u64, name: &'a str) -> std::borrow::Cow<'a, str> {
         use unicode_normalization::UnicodeNormalization as _;
         if !self.opts.macos || name.is_ascii() || self.table().child(parent, name).is_some() {
             return name.into();

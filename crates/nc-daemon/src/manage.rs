@@ -1117,6 +1117,137 @@ pub fn hand_back(
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// End-to-end encryption (`ncsync e2ee …`)
+// ---------------------------------------------------------------------------
+
+/// A configured account with its credentials and the server's
+/// capabilities, ready for OCS requests.
+pub async fn connected_account(
+    ctx: &Context,
+    id: &str,
+    store: Option<&dyn SecretStore>,
+) -> Result<(AccountDefinition, Account), ManageError> {
+    let settings = ctx.load()?;
+    let acc = crate::account_config::load_account(&settings, id)
+        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
+    let resolver = CredentialResolver::new(ctx.location.mode.clone(), store);
+    let (password, _) = resolver.app_password(&acc)?;
+    let account = Account::new(parse_server_url(&acc.url)?, ctx.transport()?);
+    account.set_credentials(password.to_dav_credentials(&acc.credentials_user()));
+    if !acc.dav_user.is_empty() {
+        account.set_dav_user(&acc.dav_user);
+    }
+    let (json, _, reply) = nc_dav::jobs::json_api(
+        &account,
+        "ocs/v1.php/cloud/capabilities",
+        &JobOptions::default(),
+    )
+    .await;
+    if !reply.is_ok() {
+        return Err(ManageError::Server(format!(
+            "cannot read the capabilities: {}",
+            reply.error_string()
+        )));
+    }
+    let caps = json
+        .map(|j| j["ocs"]["data"]["capabilities"].clone())
+        .unwrap_or_default();
+    account.set_capabilities(nc_dav::Capabilities::from_json(caps));
+    Ok((acc, account))
+}
+
+/// The E2EE state of an account, for `ncsync e2ee status`.
+#[derive(Debug)]
+pub struct E2eeStatus {
+    pub account: AccountDefinition,
+    /// The server offers E2EE (capability).
+    pub available: bool,
+    /// Capability `api-version` as used (`NCRS_E2EE_API_VERSION` applied).
+    pub api_version: f64,
+    /// Keys stored locally, and their certificate fingerprint.
+    pub stored_fingerprint: Option<String>,
+    /// The user has a certificate on the server.
+    pub keys_on_server: bool,
+}
+
+pub async fn e2ee_status(
+    ctx: &Context,
+    id: &str,
+    store: Option<&dyn SecretStore>,
+) -> Result<E2eeStatus, ManageError> {
+    let (acc, account) = connected_account(ctx, id, store).await?;
+    let vault =
+        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
+    let stored = vault
+        .load(&acc)
+        .map_err(|e| ManageError::Io(e.to_string()))?;
+    let caps = account.capabilities();
+    let available = caps.client_side_encryption_available();
+    let keys_on_server = available
+        && nc_dav::e2ee_jobs::key_exists_on_server(&account, "public-key", &JobOptions::default())
+            .await;
+    Ok(E2eeStatus {
+        account: acc,
+        available,
+        api_version: caps.client_side_encryption_version(),
+        stored_fingerprint: stored.map(|k| k.certificate_fingerprint()),
+        keys_on_server,
+    })
+}
+
+/// `ncsync e2ee setup`: the keys from the server (with `mnemonic`) or new
+/// ones (`generate`), stored locally.
+pub async fn e2ee_setup(
+    ctx: &Context,
+    id: &str,
+    mnemonic: Option<&str>,
+    generate: bool,
+    store: Option<&dyn SecretStore>,
+) -> Result<(crate::e2ee::Initialized, crate::e2ee::VaultSource), ManageError> {
+    let (acc, account) = connected_account(ctx, id, store).await?;
+    let init = crate::e2ee::initialize_from_server(&account, mnemonic, generate)
+        .await
+        .map_err(|e| ManageError::Server(e.to_string()))?;
+    let vault =
+        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
+    let source = vault
+        .save(&acc, init.keys())
+        .map_err(|e| ManageError::Io(e.to_string()))?;
+    Ok((init, source))
+}
+
+/// The stored keys of an account (`ncsync e2ee show-mnemonic`).
+pub fn e2ee_stored_keys(
+    ctx: &Context,
+    id: &str,
+    store: Option<&dyn SecretStore>,
+) -> Result<Option<nc_e2ee::metadata::E2eKeys>, ManageError> {
+    let settings = ctx.load()?;
+    let acc = crate::account_config::load_account(&settings, id)
+        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
+    let vault =
+        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
+    vault.load(&acc).map_err(|e| ManageError::Io(e.to_string()))
+}
+
+/// `ncsync e2ee forget`: deletes the locally stored keys (the server keeps
+/// them). Returns how many items were deleted.
+pub fn e2ee_forget(
+    ctx: &Context,
+    id: &str,
+    store: Option<&dyn SecretStore>,
+) -> Result<usize, ManageError> {
+    let settings = ctx.load()?;
+    let acc = crate::account_config::load_account(&settings, id)
+        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
+    let vault =
+        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
+    vault
+        .forget(&acc)
+        .map_err(|e| ManageError::Io(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1282,135 +1413,4 @@ mod tests {
         assert_eq!(change.black_list, ["Photos/"]);
         assert!(change.changes.is_empty());
     }
-}
-
-// ---------------------------------------------------------------------------
-// End-to-end encryption (`ncsync e2ee …`)
-// ---------------------------------------------------------------------------
-
-/// A configured account with its credentials and the server's
-/// capabilities, ready for OCS requests.
-pub async fn connected_account(
-    ctx: &Context,
-    id: &str,
-    store: Option<&dyn SecretStore>,
-) -> Result<(AccountDefinition, Account), ManageError> {
-    let settings = ctx.load()?;
-    let acc = crate::account_config::load_account(&settings, id)
-        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
-    let resolver = CredentialResolver::new(ctx.location.mode.clone(), store);
-    let (password, _) = resolver.app_password(&acc)?;
-    let account = Account::new(parse_server_url(&acc.url)?, ctx.transport()?);
-    account.set_credentials(password.to_dav_credentials(&acc.credentials_user()));
-    if !acc.dav_user.is_empty() {
-        account.set_dav_user(&acc.dav_user);
-    }
-    let (json, _, reply) = nc_dav::jobs::json_api(
-        &account,
-        "ocs/v1.php/cloud/capabilities",
-        &JobOptions::default(),
-    )
-    .await;
-    if !reply.is_ok() {
-        return Err(ManageError::Server(format!(
-            "cannot read the capabilities: {}",
-            reply.error_string()
-        )));
-    }
-    let caps = json
-        .map(|j| j["ocs"]["data"]["capabilities"].clone())
-        .unwrap_or_default();
-    account.set_capabilities(nc_dav::Capabilities::from_json(caps));
-    Ok((acc, account))
-}
-
-/// The E2EE state of an account, for `ncsync e2ee status`.
-#[derive(Debug)]
-pub struct E2eeStatus {
-    pub account: AccountDefinition,
-    /// The server offers E2EE (capability).
-    pub available: bool,
-    /// Capability `api-version` as used (`NCRS_E2EE_API_VERSION` applied).
-    pub api_version: f64,
-    /// Keys stored locally, and their certificate fingerprint.
-    pub stored_fingerprint: Option<String>,
-    /// The user has a certificate on the server.
-    pub keys_on_server: bool,
-}
-
-pub async fn e2ee_status(
-    ctx: &Context,
-    id: &str,
-    store: Option<&dyn SecretStore>,
-) -> Result<E2eeStatus, ManageError> {
-    let (acc, account) = connected_account(ctx, id, store).await?;
-    let vault =
-        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
-    let stored = vault
-        .load(&acc)
-        .map_err(|e| ManageError::Io(e.to_string()))?;
-    let caps = account.capabilities();
-    let available = caps.client_side_encryption_available();
-    let keys_on_server = available
-        && nc_dav::e2ee_jobs::key_exists_on_server(&account, "public-key", &JobOptions::default())
-            .await;
-    Ok(E2eeStatus {
-        account: acc,
-        available,
-        api_version: caps.client_side_encryption_version(),
-        stored_fingerprint: stored.map(|k| k.certificate_fingerprint()),
-        keys_on_server,
-    })
-}
-
-/// `ncsync e2ee setup`: the keys from the server (with `mnemonic`) or new
-/// ones (`generate`), stored locally.
-pub async fn e2ee_setup(
-    ctx: &Context,
-    id: &str,
-    mnemonic: Option<&str>,
-    generate: bool,
-    store: Option<&dyn SecretStore>,
-) -> Result<(crate::e2ee::Initialized, crate::e2ee::VaultSource), ManageError> {
-    let (acc, account) = connected_account(ctx, id, store).await?;
-    let init = crate::e2ee::initialize_from_server(&account, mnemonic, generate)
-        .await
-        .map_err(|e| ManageError::Server(e.to_string()))?;
-    let vault =
-        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
-    let source = vault
-        .save(&acc, init.keys())
-        .map_err(|e| ManageError::Io(e.to_string()))?;
-    Ok((init, source))
-}
-
-/// The stored keys of an account (`ncsync e2ee show-mnemonic`).
-pub fn e2ee_stored_keys(
-    ctx: &Context,
-    id: &str,
-    store: Option<&dyn SecretStore>,
-) -> Result<Option<nc_e2ee::metadata::E2eKeys>, ManageError> {
-    let settings = ctx.load()?;
-    let acc = crate::account_config::load_account(&settings, id)
-        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
-    let vault =
-        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
-    vault.load(&acc).map_err(|e| ManageError::Io(e.to_string()))
-}
-
-/// `ncsync e2ee forget`: deletes the locally stored keys (the server keeps
-/// them). Returns how many items were deleted.
-pub fn e2ee_forget(
-    ctx: &Context,
-    id: &str,
-    store: Option<&dyn SecretStore>,
-) -> Result<usize, ManageError> {
-    let settings = ctx.load()?;
-    let acc = crate::account_config::load_account(&settings, id)
-        .ok_or_else(|| ManageError::Usage(format!("no account {id}")))?;
-    let vault =
-        crate::e2ee::E2eeVault::new(ctx.location.mode.clone(), store, &ctx.location.state_dir);
-    vault
-        .forget(&acc)
-        .map_err(|e| ManageError::Io(e.to_string()))
 }

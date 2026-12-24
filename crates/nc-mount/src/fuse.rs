@@ -67,6 +67,8 @@ pub struct FuseFs {
     gid: u32,
     dirs: Mutex<HashMap<u64, DirSnapshot>>,
     next_dir: AtomicU64,
+    #[cfg(target_os = "macos")]
+    finder: Arc<crate::finder::Finder>,
 }
 
 /// What an open folder lists.
@@ -81,6 +83,8 @@ impl FuseFs {
     /// The files are shown as owned by `uid:gid` (the mounting user).
     pub fn new(fs: Arc<MountFs>, uid: u32, gid: u32) -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            finder: crate::finder::Finder::new(fs.clone()),
             fs,
             uid,
             gid,
@@ -122,6 +126,20 @@ impl FuseFs {
 
     fn attr(&self, a: &Attr) -> AttrResponse {
         AttrResponse::new(KERNEL_TTL, self.file_attr(a))
+    }
+
+    /// The program that did it knows: Finder is not told of this change.
+    fn done_here(&self, ino: u64) {
+        #[cfg(target_os = "macos")]
+        self.finder.done_here(ino);
+        let _ = ino;
+    }
+
+    /// The same by its name, there or gone.
+    fn changed_here(&self, dir: INodeNo, name: &str) {
+        #[cfg(target_os = "macos")]
+        self.finder.changed_here(dir.0, name);
+        let _ = (dir, name);
     }
 }
 
@@ -197,6 +215,7 @@ impl AsyncFilesystem for FuseFs {
             )
             .await
             .map_err(errno)?;
+        self.done_here(a.ino);
         Ok(self.attr(&a))
     }
 
@@ -251,32 +270,38 @@ impl AsyncFilesystem for FuseFs {
     async fn flush(
         &self,
         _context: &RequestContext,
-        _ino: INodeNo,
+        ino: INodeNo,
         file_handle: FileHandle,
         _lock_owner: LockOwner,
     ) -> Result<()> {
-        self.fs.flush(file_handle.0).await.map_err(errno)
+        self.fs.flush(file_handle.0).await.map_err(errno)?;
+        self.done_here(ino.0);
+        Ok(())
     }
 
     async fn fsync(
         &self,
         _context: &RequestContext,
-        _ino: INodeNo,
+        ino: INodeNo,
         file_handle: FileHandle,
         _datasync: bool,
     ) -> Result<()> {
-        self.fs.fsync(file_handle.0).await.map_err(errno)
+        self.fs.fsync(file_handle.0).await.map_err(errno)?;
+        self.done_here(ino.0);
+        Ok(())
     }
 
     async fn release(
         &self,
-        _ino: INodeNo,
+        ino: INodeNo,
         file_handle: FileHandle,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         _flush: bool,
     ) -> Result<()> {
-        self.fs.release(file_handle.0).await.map_err(errno)
+        self.fs.release(file_handle.0).await.map_err(errno)?;
+        self.done_here(ino.0);
+        Ok(())
     }
 
     async fn opendir(
@@ -325,6 +350,10 @@ impl AsyncFilesystem for FuseFs {
             dir.entries = entries;
         }
         dir.read = true;
+        #[cfg(target_os = "macos")]
+        if offset == 0 {
+            self.finder.listed(ino.0);
+        }
         let entries = &dir.entries;
         let dots = [(".", ino.0), ("..", ino.0)];
         let all = dots
@@ -396,6 +425,7 @@ impl AsyncFilesystem for FuseFs {
             .mkdir(parent.0, name_str(name)?)
             .await
             .map_err(errno)?;
+        self.done_here(a.ino);
         Ok(self.entry(&a))
     }
 
@@ -403,14 +433,18 @@ impl AsyncFilesystem for FuseFs {
         self.fs
             .unlink(parent.0, name_str(name)?)
             .await
-            .map_err(errno)
+            .map_err(errno)?;
+        self.changed_here(parent, name_str(name)?);
+        Ok(())
     }
 
     async fn rmdir(&self, _context: &RequestContext, parent: INodeNo, name: &OsStr) -> Result<()> {
         self.fs
             .rmdir(parent.0, name_str(name)?)
             .await
-            .map_err(errno)
+            .map_err(errno)?;
+        self.changed_here(parent, name_str(name)?);
+        Ok(())
     }
 
     async fn rename(
@@ -435,7 +469,10 @@ impl AsyncFilesystem for FuseFs {
                 flags.contains(RENAME_NOREPLACE),
             )
             .await
-            .map_err(errno)
+            .map_err(errno)?;
+        self.changed_here(parent, name_str(name)?);
+        self.changed_here(new_parent, name_str(new_name)?);
+        Ok(())
     }
 
     /// Locks between programs of this computer: left to the system.
@@ -528,8 +565,13 @@ pub fn serve(
         let m = std::fs::metadata(&fs.options().cache_dir).map_err(|e| e.to_string())?;
         (m.uid(), m.gid())
     };
-    let adapter =
-        AsyncAdapter::with_runtime(FuseFs::new(fs.clone(), uid, gid), rt.handle().clone());
+    let fuse_fs = FuseFs::new(fs.clone(), uid, gid);
+    #[cfg(target_os = "macos")]
+    let finder = {
+        let mountpoint = std::path::absolute(mountpoint).map_err(|e| e.to_string())?;
+        rt.spawn(fuse_fs.finder.clone().run(mountpoint))
+    };
+    let adapter = AsyncAdapter::with_runtime(fuse_fs, rt.handle().clone());
     let mut session = fuser::Session::new(adapter, mountpoint, &config)
         .map_err(|e| format!("Cannot mount on {}: {e}", mountpoint.display()))?;
     let mut unmounter = session.unmount_callable();
@@ -573,5 +615,7 @@ pub fn serve(
         }
     });
     let _ = thread.join();
+    #[cfg(target_os = "macos")]
+    finder.abort();
     result
 }

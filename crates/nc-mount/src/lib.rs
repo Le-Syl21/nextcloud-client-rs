@@ -11,6 +11,8 @@
 
 pub mod cache;
 pub mod chunked;
+#[cfg(target_os = "macos")]
+mod finder;
 pub mod fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod fuse;
@@ -61,11 +63,11 @@ pub fn follow_push_notifications(
                     | PushNotificationsEvent::FileIdsChanged { .. },
                 )) => {
                     log::debug!(target: LOG, "Files changed on the server");
-                    fs.invalidate_all();
+                    fs.server_changed();
                 }
                 Ok(AccountPushEvent::PushNotificationsReady { .. }) => {
                     log::info!(target: LOG, "Push notifications ready: changes on the server show at once");
-                    fs.invalidate_all();
+                    fs.server_changed();
                 }
                 Ok(AccountPushEvent::PushNotificationsDisabled { .. }) => {
                     log::info!(

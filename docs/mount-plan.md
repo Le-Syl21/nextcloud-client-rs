@@ -259,4 +259,9 @@ M4 (macOS), checked on a MacBook Pro M1 Pro with macOS 27.3.1 on 2026-12-24:
   once, `AutoUnmount`).
 - Limits: no Trash on network volumes; `.DS_Store` and extended attributes
   (`._*`) stay on the Mac and last until the unmount.
-- Not checked yet: Finder, the desktop application.
+- Finder: opening, thumbnails, Quick Look, new folder, copy, rename with
+  accents, delete (it warns that there is no way back). An open window does
+  not follow a network volume by itself (nothing for 4 minutes): the
+  folders that changed on the server are announced to it (`finder.rs`), and
+  show within 3 seconds.
+- Not checked yet: the desktop application.

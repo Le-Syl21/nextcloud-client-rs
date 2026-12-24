@@ -37,6 +37,7 @@ nc-platform.workspace = true
 # pads a file whose size changed on the server (macfuse/macfuse#1222).
 [target.'cfg(target_os = "macos")'.dependencies]
 fuser = { version = "0.23.0", features = ["experimental-macos-nfs"] }
+tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
