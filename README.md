@@ -191,7 +191,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` also applies to the sync mode: the client status reporting database
 (below) goes there.
 
-### Mount without syncing: `ncsync mount` (Linux, Windows, preview)
+### Mount without syncing: `ncsync mount` (preview)
 
 Not in the official client: `ncsync mount` shows a remote folder of a configured account as
 a local folder, without copying it. Files are downloaded when they are read (into a cache
@@ -217,8 +217,13 @@ mount point is a free drive letter or a folder that does not exist yet:
 (an exact match wins when the server has two names that differ by case only). Names
 Windows cannot hold (`a:b`, `what?`, `CON`, a trailing dot) are shown with look-alike
 characters (`a：b`, `what？`, as rclone does) and keep their real name on the server.
-Ctrl-C, Ctrl-Break, closing the console or logging off upload what is left, then unmount. macOS (macFUSE) is
-planned; see [docs/mount-plan.md](docs/mount-plan.md).
+Ctrl-C, Ctrl-Break, closing the console or logging off upload what is left, then unmount.
+
+On macOS it needs macOS 27 or later and nothing else: the folder is mounted by the system's own
+network file client, without macFUSE. The first time a program opens the folder, macOS may ask
+whether it can use files on a network volume. Such a volume has no Trash: what is deleted there
+goes to the server's. `.DS_Store` files and extended attributes (Finder tags) stay on the Mac and
+last until the unmount. More in [docs/mount-plan.md](docs/mount-plan.md).
 
 ### The daemon: `ncsyncd`
 
@@ -823,7 +828,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` vaut aussi pour la synchronisation : la base des rapports d'état du client
 (voir plus bas) y est rangée.
 
-### Monter sans synchroniser : `ncsync mount` (Linux, Windows, aperçu)
+### Monter sans synchroniser : `ncsync mount` (aperçu)
 
 Absent du client officiel : `ncsync mount` affiche un dossier distant d'un compte configuré
 comme un dossier local, sans le copier. Les fichiers sont téléchargés quand on les lit (dans
@@ -853,7 +858,14 @@ Windows s'y attendent (le nom exact l'emporte quand le serveur a deux noms qui n
 que par la casse). Les noms que Windows refuse (`a:b`, `quoi?`, `CON`, un point final)
 s'affichent avec des caractères ressemblants (`a：b`, `quoi？`, comme rclone) et gardent leur
 vrai nom sur le serveur. Ctrl-C, Ctrl-Pause, la fermeture de la console ou la déconnexion
-de la session envoient ce qui reste, puis démontent. macOS (macFUSE) est prévu ; voir [docs/mount-plan.md](docs/mount-plan.md).
+de la session envoient ce qui reste, puis démontent.
+
+Sous macOS il faut macOS 27 ou plus récent, et rien d'autre : le dossier est monté par le client
+de fichiers réseau du système, sans macFUSE. La première fois qu'un programme ouvre le dossier,
+macOS peut demander s'il a le droit d'accéder aux fichiers d'un volume de réseau. Un tel volume
+n'a pas de Corbeille : ce qu'on y supprime va dans celle du serveur. Les fichiers `.DS_Store` et
+les attributs étendus (tags du Finder) restent sur le Mac et durent jusqu'au démontage. Détails
+dans [docs/mount-plan.md](docs/mount-plan.md).
 
 ### Le service : `ncsyncd`
 

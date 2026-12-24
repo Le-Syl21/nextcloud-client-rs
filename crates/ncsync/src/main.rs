@@ -105,7 +105,7 @@ enum Command {
     },
     /// Show a remote folder as a local folder, without syncing it: files
     /// are downloaded when read and uploaded when written (Linux; macOS
-    /// with macFUSE; Windows with WinFsp). Runs until Ctrl-C or until the
+    /// 27 or later; Windows with WinFsp). Runs until Ctrl-C or until the
     /// folder is unmounted.
     Mount {
         #[command(flatten)]

@@ -4,6 +4,15 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- `ncsync mount` on macOS 27 and later, through the system's own NFS client: nothing to
+  install, macFUSE is not used. Changes made on the server show within a second or less.
+- `ncsync mount`, every system: a program reading a file by its handle sees a change on the
+  server; a file replaced on the server by another of the same name is read anew; a file
+  deleted or replaced while open can still be read; a cancelled download no longer keeps
+  the next one of the same file out of the cache.
+
 ## 0.1.0-rc.3 (2026-12-21)
 
 - Linux: .deb and .rpm packages, `nextcloud-client-rs-gui` (the desktop client and its

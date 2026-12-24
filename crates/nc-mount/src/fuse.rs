@@ -497,6 +497,10 @@ pub fn serve(
     mountpoint: &Path,
     allow_other: bool,
 ) -> std::result::Result<(), String> {
+    if allow_other && cfg!(target_os = "macos") {
+        // Nothing would check the permissions of the other users there.
+        return Err("--allow-other is not available on macOS".to_owned());
+    }
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName("nextcloud".to_owned()),

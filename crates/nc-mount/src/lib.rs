@@ -7,7 +7,7 @@
 //!
 //! [`fs::MountFs`] is the platform-neutral filesystem; each platform has a
 //! thin backend that turns its requests into calls of it: FUSE on Linux
-//! and macOS ([`fuse`]), WinFsp on Windows (`win`).
+//! and macOS (NFS there, [`fuse`]), WinFsp on Windows (`win`).
 
 pub mod cache;
 pub mod chunked;

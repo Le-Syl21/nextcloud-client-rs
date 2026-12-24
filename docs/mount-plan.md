@@ -15,7 +15,7 @@ push notification code.
 | # | Decision |
 |---|----------|
 | D1 | One crate, `nc-mount`: a platform-neutral filesystem core (`MountFs`) plus one thin backend per platform. |
-| D2 | Linux and macOS: `fuser` (0.23). On macOS it uses macFUSE's FSKit backend (no kernel extension; macFUSE ≥ 5.5, macOS ≥ 27). Windows: `winfsp` (0.13, delay-loaded, so the binary still starts without WinFsp installed and says how to get it). |
+| D2 | Linux and macOS: `fuser` (0.23). On macOS it uses fuser's NFS backend (`experimental-macos-nfs`, macOS ≥ 27): macOS's own NFS client, nothing to install (see M4 below). Windows: `winfsp` (0.13, delay-loaded, so the binary still starts without WinFsp installed and says how to get it). |
 | D3 | The account is a configured `ncsyncd` account (`manage::connected_account`): same config, keyring and HTTP options as `ncsync sync`. No new login path. |
 | D4 | Metadata: Depth-1 PROPFIND per directory, cached with a TTL (default 10 s). `notify_push` file events invalidate the cache at once; the TTL is the fallback when push is unavailable. |
 | D5 | Content: an on-disk cache keyed by file id, validated by etag, evicted least-recently-used above a size limit (default 5 GiB). A file is downloaded on first read and reads are answered as soon as their range has arrived. Range requests for sparse reads come later (M6). |
@@ -44,7 +44,7 @@ ncsync mount [--account ID] [--remote /path/in/nextcloud] <mountpoint>
 | M1 ✅ | Linux read-only: browse, stat, read; metadata cache + push invalidation; content cache with LRU. | `ls`, `cp`, image viewers and Python scripts work on a mount of the itest server; new files appear within a second with push. |
 | M2 ✅ | Linux read-write: create, write, truncate, mkdir, delete, rename, mtime; upload on close; conflict copies. | A file written on the mount is visible in the web UI immediately, no scan; an edit racing a server change produces a conflict copy. |
 | M3 | Windows (WinFsp): same core, drive letter or folder. | Explorer browse/open/save in the VM; CI tests on `windows-latest`. |
-| M4 | macOS (macFUSE FSKit). | Builds and tests in CI; manual check on Sylvain's Mac. |
+| M4 | macOS (done 2026-12-24, see below). | Builds and tests in CI; checked on a real Mac. |
 | M5 | Managed mounts: `ncsyncd` keeps configured mounts mounted, GUI page, systemd unit. | Mount survives a reboot. |
 | M6 | Range reads, prefetch, offline read of cached files. | — |
 
@@ -238,8 +238,25 @@ closing the console tab with two files still open for writing (one
 write-through, one buffered): both uploaded, then N: gone. Without WinFsp,
 `ncsync mount N:` says it needs it and points to winfsp.dev (exit 1).
 
-What M4 (macOS) needs:
+M4 (macOS), checked on a MacBook Pro M1 Pro with macOS 27.3.1 on 2026-12-24:
 
-- M4: fuser already builds for macOS; it needs macFUSE ≥ 5.5 (FSKit, no
-  kernel extension) at run time, a check of `allow_other` (FSKit has none)
-  and a manual run on a Mac; CI can only build and unit-test.
+- macFUSE's FSKit backend was tried first and dropped. A file whose size
+  changed on the server is read cut short or padded, for as long as macOS
+  knows it (macfuse/macfuse#1222, no notification to the kernel); names it
+  did not find stay absent; and a signed ncsync (hardened runtime) may not
+  load its framework without disabling library validation.
+- fuser's NFS backend serves the same requests to macOS's own NFS client.
+  It is marked experimental upstream. What it asks of the filesystem: the
+  change time (`Node::ctime`) must move at each change, of a folder's
+  entries too, or the client keeps what it cached; the writes of a program
+  arrive when it closes the file, so an edit starts from the version that
+  was opened.
+- Checked: changes on the server (edit, replace, add, delete) while the
+  file is read, 40 of 40 exact, 0.2 s with `notify_push`; 30 MB copies;
+  conflicts; accents in both forms; `cp -p`, `ditto`, zip, tar, SQLite;
+  what applications do when they save (atomic write, `replaceItemAt`,
+  file coordination, tags); a read-only mount; `kill -9` (unmounted at
+  once, `AutoUnmount`).
+- Limits: no Trash on network volumes; `.DS_Store` and extended attributes
+  (`._*`) stay on the Mac and last until the unmount.
+- Not checked yet: Finder, the desktop application.
