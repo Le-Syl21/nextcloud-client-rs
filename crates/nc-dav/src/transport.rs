@@ -282,6 +282,18 @@ pub mod method {
     }
 }
 
+/// A request extension asking the transport not to follow redirects
+/// (`AbstractNetworkJob::setFollowRedirects(false)`): the 3xx reply itself
+/// is returned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoFollowRedirects;
+
+/// A request extension marking a job that handles a credential failure
+/// itself (`AbstractNetworkJob::setIgnoreCredentialFailure(true)`): its 401
+/// does not call [`crate::Account::handle_invalid_credentials`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IgnoreCredentialFailure;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,15 +338,3 @@ mod tests {
         assert_eq!(block_on(body.collect()).unwrap().as_ref(), b"abcd");
     }
 }
-
-/// A request extension asking the transport not to follow redirects
-/// (`AbstractNetworkJob::setFollowRedirects(false)`): the 3xx reply itself
-/// is returned.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NoFollowRedirects;
-
-/// A request extension marking a job that handles a credential failure
-/// itself (`AbstractNetworkJob::setIgnoreCredentialFailure(true)`): its 401
-/// does not call [`crate::Account::handle_invalid_credentials`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct IgnoreCredentialFailure;
