@@ -42,12 +42,18 @@ pub struct Node {
     pub kind: Kind,
     pub size: u64,
     pub mtime: SystemTime,
+    /// When the mount last saw anything of it change (a folder: its
+    /// entries too). Moves at each change, whatever the clock does.
+    pub ctime: SystemTime,
     pub etag: Option<String>,
     pub file_id: Option<u64>,
     pub permissions: String,
     pub encrypted: bool,
     /// Created on the mount and not on the server yet.
     pub local_only: bool,
+    /// Out of the tree because it was deleted (or replaced) through the
+    /// mount, not on the server.
+    pub deleted_here: bool,
     /// When the attributes were last read from the server.
     pub fetched: Instant,
     /// The kernel's lookup count.
@@ -64,18 +70,34 @@ impl Node {
             kind: if e.is_dir { Kind::Dir } else { Kind::File },
             size: e.size,
             mtime: e.mtime,
+            ctime: SystemTime::now(),
             etag: e.etag.clone(),
             file_id: e.file_id,
             permissions: e.permissions.clone(),
             encrypted: e.encrypted,
             local_only: false,
+            deleted_here: false,
             fetched: Instant::now(),
             nlookup: 0,
             listing: None,
         }
     }
 
+    /// Something of the node changed.
+    pub fn changed(&mut self) {
+        // At least a microsecond later, which every clock can tell.
+        let next = self.ctime + std::time::Duration::from_micros(1);
+        self.ctime = SystemTime::now().max(next);
+    }
+
     fn update(&mut self, e: &RemoteEntry) {
+        if self.etag != e.etag
+            || self.size != e.size
+            || self.mtime != e.mtime
+            || self.permissions != e.permissions
+        {
+            self.changed();
+        }
         self.kind = if e.is_dir { Kind::Dir } else { Kind::File };
         self.size = e.size;
         self.mtime = e.mtime;
@@ -111,6 +133,9 @@ pub struct InodeTable {
     /// Bumped by [`Self::invalidate_all`]: listings of an older generation
     /// are stale.
     pub generation: u64,
+    /// When [`Self::invalidate_all`] was last called: attributes fetched
+    /// before are stale.
+    invalidated: Instant,
 }
 
 impl InodeTable {
@@ -124,6 +149,7 @@ impl InodeTable {
             nodes,
             next_local: LOCAL_BASE,
             generation: 0,
+            invalidated: Instant::now(),
         }
     }
 
@@ -170,9 +196,19 @@ impl InodeTable {
             .is_some_and(|l| l.generation == self.generation && l.fetched.elapsed() < ttl)
     }
 
-    /// Marks every listing stale (a push notification said files changed).
+    /// Whether the attributes of `ino` are recent, and no change was
+    /// announced since they were fetched.
+    pub fn attr_fresh(&self, ino: u64, ttl: std::time::Duration) -> bool {
+        self.nodes
+            .get(&ino)
+            .is_some_and(|n| n.fetched.elapsed() < ttl && n.fetched >= self.invalidated)
+    }
+
+    /// Marks every listing and attribute stale (a push notification said
+    /// files changed).
     pub fn invalidate_all(&mut self) {
         self.generation += 1;
+        self.invalidated = Instant::now();
     }
 
     fn ino_for(&mut self, e: &RemoteEntry) -> u64 {
@@ -197,12 +233,17 @@ impl InodeTable {
         children: &[RemoteEntry],
         keep: impl Fn(&Node) -> bool,
     ) {
-        if dir != ROOT
-            && let Some(n) = self.nodes.get_mut(&dir)
-        {
-            let name = n.name.clone();
-            n.update(me);
-            n.name = name;
+        if let Some(n) = self.nodes.get_mut(&dir) {
+            if dir != ROOT {
+                let name = n.name.clone();
+                n.update(me);
+                n.name = name;
+            } else if n.etag != me.etag {
+                n.etag.clone_from(&me.etag);
+                n.mtime = me.mtime;
+                n.size = me.size;
+                n.changed();
+            }
         }
         let old: BTreeMap<String, u64> = self
             .nodes
@@ -251,12 +292,21 @@ impl InodeTable {
             new.insert(e.name.clone(), ino);
         }
         for (name, ino) in old {
-            if new.contains_key(&name) {
+            let now = new.get(&name).copied();
+            if now == Some(ino) {
                 continue;
             }
             let Some(n) = self.nodes.get(&ino) else {
                 continue;
             };
+            if now.is_some() {
+                // Replaced by another file of the same name. One edited here
+                // keeps its place: its upload becomes a conflict copy.
+                if n.parent == dir && n.name == name && !keep(n) {
+                    self.detach(ino);
+                }
+                continue;
+            }
             if n.parent == dir && keep(n) {
                 new.insert(name, ino);
             } else if n.parent == dir {
@@ -273,6 +323,14 @@ impl InodeTable {
         }
     }
 
+    /// [`Self::detach`] for a node deleted through the mount.
+    pub fn delete(&mut self, ino: u64) {
+        if let Some(n) = self.nodes.get_mut(&ino) {
+            n.deleted_here = true;
+        }
+        self.detach(ino);
+    }
+
     /// Takes a node out of the tree (and its subtree); it is forgotten
     /// once the kernel no longer knows it.
     pub fn detach(&mut self, ino: u64) {
@@ -287,10 +345,12 @@ impl InodeTable {
             .map(|l| l.children.into_values().collect())
             .unwrap_or_default();
         if parent != 0
-            && let Some(l) = self.nodes.get_mut(&parent).and_then(|p| p.listing.as_mut())
+            && let Some(p) = self.nodes.get_mut(&parent)
+            && let Some(l) = p.listing.as_mut()
             && l.children.get(&name) == Some(&ino)
         {
             l.children.remove(&name);
+            p.changed();
         }
         for c in children {
             self.detach(c);
@@ -302,7 +362,7 @@ impl InodeTable {
     /// the listing of `parent`, replacing what had that name.
     pub fn insert_child(&mut self, parent: u64, mut node: Node) -> u64 {
         if let Some(old) = self.child(parent, &node.name) {
-            self.detach(old);
+            self.delete(old);
         }
         let ino = node.ino;
         node.parent = parent;
@@ -312,6 +372,7 @@ impl InodeTable {
         }
         self.nodes.insert(ino, node);
         if let Some(p) = self.nodes.get_mut(&parent) {
+            p.changed();
             p.listing
                 .get_or_insert_with(|| Listing {
                     children: BTreeMap::new(),
@@ -335,7 +396,7 @@ impl InodeTable {
         if let Some(old) = self.child(new_parent, new_name)
             && old != ino
         {
-            self.detach(old);
+            self.delete(old);
         }
         let Some(n) = self.nodes.get_mut(&ino) else {
             return;
@@ -343,17 +404,20 @@ impl InodeTable {
         let (op, oname) = (n.parent, n.name.clone());
         n.parent = new_parent;
         n.name = new_name.to_owned();
-        if let Some(l) = self.nodes.get_mut(&op).and_then(|p| p.listing.as_mut())
-            && l.children.get(&oname) == Some(&ino)
-        {
-            l.children.remove(&oname);
+        n.changed();
+        if let Some(p) = self.nodes.get_mut(&op) {
+            p.changed();
+            if let Some(l) = p.listing.as_mut()
+                && l.children.get(&oname) == Some(&ino)
+            {
+                l.children.remove(&oname);
+            }
         }
-        if let Some(l) = self
-            .nodes
-            .get_mut(&new_parent)
-            .and_then(|p| p.listing.as_mut())
-        {
-            l.children.insert(new_name.to_owned(), ino);
+        if let Some(p) = self.nodes.get_mut(&new_parent) {
+            p.changed();
+            if let Some(l) = p.listing.as_mut() {
+                l.children.insert(new_name.to_owned(), ino);
+            }
         }
     }
 

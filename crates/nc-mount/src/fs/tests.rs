@@ -297,7 +297,22 @@ async fn setup(remote: Arc<FakeRemote>, root: &str) -> Setup {
 /// A mount using the cache folder `dir` (a later mount after an earlier
 /// one).
 async fn setup_in(remote: Arc<FakeRemote>, root: &str, dir: tempfile::TempDir) -> Setup {
+    setup_with(remote, root, dir, false).await
+}
+
+/// A mount as on macOS, on any system.
+async fn setup_macos(remote: Arc<FakeRemote>) -> Setup {
+    setup_with(remote, "/", tempfile::tempdir().unwrap(), true).await
+}
+
+async fn setup_with(
+    remote: Arc<FakeRemote>,
+    root: &str,
+    dir: tempfile::TempDir,
+    macos: bool,
+) -> Setup {
     let mut opts = MountOptions::new(dir.path().to_owned());
+    opts.macos = macos;
     opts.remote_root = root.to_owned();
     opts.dir_cache_ttl = Duration::from_secs(3600);
     let fs = MountFs::new(remote.clone(), opts).await.unwrap();
@@ -724,4 +739,270 @@ async fn a_second_mount_of_the_same_cache_leaves_the_first_ones_edits_alone() {
     assert_eq!(remote.data("/f").unwrap(), b"old");
     s.fs.release(fh).await.unwrap();
     assert_eq!(remote.data("/f").unwrap(), b"editing");
+}
+
+#[tokio::test]
+async fn attributes_asked_by_inode_follow_a_push_notification() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"1");
+    for macos in [false, true] {
+        remote.modify("/f", b"1");
+        let s = setup_with(remote.clone(), "/", tempfile::tempdir().unwrap(), macos).await;
+        let ino = s.fs.lookup(ROOT, "f").await.unwrap().ino;
+        remote.modify("/f", b"longer");
+        assert_eq!(
+            s.fs.getattr(ino).await.unwrap().size,
+            1,
+            "attributes reused"
+        );
+        s.fs.invalidate_all();
+        assert_eq!(s.fs.getattr(ino).await.unwrap().size, 6);
+        assert_eq!(read_all(&s.fs, ino).await, b"longer");
+    }
+}
+
+#[tokio::test]
+async fn macos_finds_a_file_deleted_on_the_server_gone_by_its_inode() {
+    let remote = FakeRemote::new();
+    remote.add("/gone", false, b"1");
+    remote.add("/open", false, b"2");
+    let s = setup_macos(remote).await;
+    let gone = s.fs.lookup(ROOT, "gone").await.unwrap().ino;
+    let open = s.fs.lookup(ROOT, "open").await.unwrap().ino;
+    let fh = s.fs.open(open, false, false).await.unwrap();
+    s.remote.delete("/gone").await.unwrap();
+    s.remote.delete("/open").await.unwrap();
+    s.fs.invalidate_all();
+    assert_eq!(s.fs.getattr(gone).await, Err(FsError::NotFound));
+    assert!(s.fs.getattr(open).await.is_ok(), "still open");
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.fs.getattr(open).await, Err(FsError::NotFound));
+    // Deleted or replaced through the mount: macOS still asks about it.
+    for name in ["a", "b", "c"] {
+        s.remote.add(&format!("/{name}"), false, b"3");
+    }
+    s.fs.invalidate_all();
+    let a = s.fs.lookup(ROOT, "a").await.unwrap().ino;
+    let c = s.fs.lookup(ROOT, "c").await.unwrap().ino;
+    s.fs.unlink(ROOT, "a").await.unwrap();
+    s.fs.rename(ROOT, "b", ROOT, "c", false).await.unwrap();
+    s.fs.invalidate_all();
+    s.fs.readdir(ROOT).await.unwrap();
+    assert!(s.fs.getattr(a).await.is_ok());
+    assert!(s.fs.getattr(c).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn macos_uploads_a_new_file_once() {
+    let s = setup_macos(FakeRemote::new()).await;
+    // Created and closed, then opened to be written.
+    let (attr, fh) = s.fs.create(ROOT, "new.txt").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert!(s.remote.puts.lock().unwrap().is_empty());
+    let fh = s.fs.open(attr.ino, true, false).await.unwrap();
+    s.fs.write(fh, 0, b"hello").await.unwrap();
+    s.fs.flush(fh).await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.remote.data("/new.txt").unwrap(), b"hello");
+    // Emptied by its name, then written.
+    s.fs.setattr(attr.ino, None, Some(0), None).await.unwrap();
+    let fh = s.fs.open(attr.ino, true, false).await.unwrap();
+    s.fs.write(fh, 0, b"again").await.unwrap();
+    s.fs.flush(fh).await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.remote.data("/new.txt").unwrap(), b"again");
+    tokio::time::sleep(RETRY_INTERVAL * 2).await;
+    assert_eq!(s.remote.puts.lock().unwrap().len(), 2);
+    assert!(work_files(&s).is_empty());
+    assert_eq!(read_all(&s.fs, attr.ino).await, b"again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn macos_uploads_an_empty_file_a_moment_later() {
+    let s = setup_macos(FakeRemote::new()).await;
+    let (_, fh) = s.fs.create(ROOT, "empty").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    let (_, fh) = s.fs.create(ROOT, "deleted").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    s.fs.unlink(ROOT, "deleted").await.unwrap();
+    assert_eq!(s.remote.data("/empty"), None);
+    tokio::time::sleep(EMPTY_DELAY * 2).await;
+    assert_eq!(s.remote.data("/empty").unwrap(), b"");
+    assert_eq!(s.remote.data("/deleted"), None);
+    assert!(work_files(&s).is_empty());
+    // Not waited for by the unmount.
+    let (_, fh) = s.fs.create(ROOT, "last").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert!(s.fs.flush_all().await.is_empty());
+    assert_eq!(s.remote.data("/last").unwrap(), b"");
+}
+
+#[tokio::test(start_paused = true)]
+async fn macos_metadata_files_stay_on_this_computer() {
+    let remote = FakeRemote::new();
+    remote.add("/dir", true, b"");
+    let s = setup_macos(remote).await;
+    for name in [".DS_Store", "._photo.jpg"] {
+        let (attr, fh) = s.fs.create(ROOT, name).await.unwrap();
+        s.fs.write(fh, 0, b"finder").await.unwrap();
+        s.fs.flush(fh).await.unwrap();
+        s.fs.release(fh).await.unwrap();
+        s.fs.invalidate_all();
+        assert_eq!(s.fs.lookup(ROOT, name).await.unwrap().size, 6);
+        assert_eq!(read_all(&s.fs, attr.ino).await, b"finder");
+    }
+    tokio::time::sleep(RETRY_INTERVAL * 2).await;
+    assert!(s.remote.puts.lock().unwrap().is_empty());
+    // Deleted: its data goes too.
+    let before = work_files(&s).len();
+    s.fs.unlink(ROOT, "._photo.jpg").await.unwrap();
+    assert!(work_files(&s).len() < before);
+    // Renamed to an ordinary name: it is a file like any other.
+    let (attr, fh) = s.fs.create(ROOT, "._tmp").await.unwrap();
+    s.fs.write(fh, 0, b"kept").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    s.fs.rename(ROOT, "._tmp", ROOT, "real.txt", false)
+        .await
+        .unwrap();
+    assert_eq!(s.remote.data("/real.txt").unwrap(), b"kept");
+    assert_eq!(read_all(&s.fs, attr.ino).await, b"kept");
+    // Nothing is left for the next mount.
+    assert!(s.fs.flush_all().await.is_empty());
+    assert!(work_files(&s).is_empty(), "{:?}", work_files(&s));
+    assert_eq!(s.remote.data("/.DS_Store"), None);
+}
+
+#[tokio::test]
+async fn macos_finds_accents_in_both_forms() {
+    const NFC: &str = "\u{e9}t\u{e9}.txt";
+    const NFD: &str = "e\u{301}te\u{301}.txt";
+    let remote = FakeRemote::new();
+    remote.add("/dir", true, b"");
+    remote.add(&format!("/dir/{NFD}"), false, b"old Mac");
+    let s = setup_macos(remote).await;
+    // Created composed, whatever the program wrote.
+    let (attr, fh) = s.fs.create(ROOT, NFD).await.unwrap();
+    s.fs.write(fh, 0, b"x").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert!(s.remote.data(&format!("/{NFC}")).is_some());
+    for name in [NFC, NFD] {
+        assert_eq!(s.fs.lookup(ROOT, name).await.unwrap().ino, attr.ino);
+        assert_eq!(s.fs.mkdir(ROOT, name).await, Err(FsError::Exists));
+    }
+    // A decomposed name on the server keeps it.
+    let dir = s.fs.lookup(ROOT, "dir").await.unwrap().ino;
+    assert_eq!(s.fs.lookup(dir, NFC).await.unwrap().size, 7);
+    s.fs.unlink(dir, NFC).await.unwrap();
+    assert_eq!(s.remote.data(&format!("/dir/{NFD}")), None);
+    s.fs.unlink(ROOT, NFD).await.unwrap();
+    assert_eq!(s.remote.data(&format!("/{NFC}")), None);
+}
+
+#[tokio::test]
+async fn macos_edits_the_version_the_program_opened() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"first version");
+    let s = setup_macos(remote).await;
+    let ino = s.fs.lookup(ROOT, "f").await.unwrap().ino;
+    assert_eq!(read_all(&s.fs, ino).await, b"first version");
+    let fh = s.fs.open(ino, true, false).await.unwrap();
+    s.remote.modify("/f", b"changed on the web");
+    s.fs.invalidate_all();
+    s.fs.getattr(ino).await.unwrap();
+    // What the program wrote before arrives when it closes the file.
+    s.fs.write(fh, 0, b"FIRST").await.unwrap();
+    s.fs.flush(fh).await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.remote.data("/f").unwrap(), b"changed on the web");
+    let puts: Vec<String> = s
+        .remote
+        .puts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.0.clone())
+        .collect();
+    assert_eq!(puts.len(), 2);
+    assert_eq!(s.remote.data(&puts[1]).unwrap(), b"FIRST version");
+
+    // The change is only found out by the download the write needs.
+    s.remote.add("/g", false, b"first version");
+    s.fs.invalidate_all();
+    let ino = s.fs.lookup(ROOT, "g").await.unwrap().ino;
+    let fh = s.fs.open(ino, true, false).await.unwrap();
+    s.remote.modify("/g", b"changed on the web");
+    s.fs.write(fh, 0, b"FIRST").await.unwrap();
+    s.fs.flush(fh).await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    assert_eq!(s.remote.data("/g").unwrap(), b"changed on the web");
+    assert_eq!(s.remote.puts.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn an_upload_moves_the_version_of_the_other_handles() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"1234");
+    let s = setup_macos(remote).await;
+    let ino = s.fs.lookup(ROOT, "f").await.unwrap().ino;
+    let a = s.fs.open(ino, true, false).await.unwrap();
+    let b = s.fs.open(ino, true, false).await.unwrap();
+    for (fh, data) in [(a, b"a"), (b, b"b"), (a, b"c")] {
+        s.fs.write(fh, 0, data).await.unwrap();
+        s.fs.flush(fh).await.unwrap();
+    }
+    s.fs.release(a).await.unwrap();
+    s.fs.release(b).await.unwrap();
+    assert_eq!(s.remote.data("/f").unwrap(), b"c234");
+    assert_eq!(
+        s.fs.readdir(ROOT).await.unwrap().len(),
+        1,
+        "no conflict copy"
+    );
+}
+
+#[tokio::test]
+async fn a_file_deleted_or_replaced_while_open_can_still_be_read() {
+    let remote = FakeRemote::new();
+    for name in ["a", "b", "c"] {
+        remote.add(&format!("/{name}"), false, name.as_bytes());
+    }
+    let s = setup(remote, "/").await;
+    let mut open = Vec::new();
+    for name in ["a", "c"] {
+        let ino = s.fs.lookup(ROOT, name).await.unwrap().ino;
+        open.push((name, s.fs.open(ino, false, false).await.unwrap()));
+    }
+    s.fs.unlink(ROOT, "a").await.unwrap();
+    s.fs.rename(ROOT, "b", ROOT, "c", false).await.unwrap();
+    for (name, fh) in open {
+        assert_eq!(s.fs.read(fh, 0, 10).await.unwrap(), name.as_bytes());
+        s.fs.release(fh).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_change_time_follows_every_change() {
+    let remote = FakeRemote::new();
+    remote.add("/f", false, b"1");
+    let s = setup(remote, "/").await;
+    let f = s.fs.lookup(ROOT, "f").await.unwrap();
+    let root = s.fs.getattr(ROOT).await.unwrap().ctime;
+    s.fs.invalidate_all();
+    s.fs.readdir(ROOT).await.unwrap();
+    assert_eq!(s.fs.getattr(f.ino).await.unwrap(), f, "nothing changed");
+    // Same size, same second.
+    s.remote.modify("/f", b"2");
+    s.fs.invalidate_all();
+    s.fs.readdir(ROOT).await.unwrap();
+    assert!(s.fs.getattr(f.ino).await.unwrap().ctime > f.ctime);
+    // A folder changes with its entries.
+    let (_, fh) = s.fs.create(ROOT, "g").await.unwrap();
+    s.fs.release(fh).await.unwrap();
+    let created = s.fs.getattr(ROOT).await.unwrap().ctime;
+    assert!(created > root);
+    s.fs.rename(ROOT, "g", ROOT, "h", false).await.unwrap();
+    let renamed = s.fs.getattr(ROOT).await.unwrap().ctime;
+    assert!(renamed > created);
+    s.fs.unlink(ROOT, "h").await.unwrap();
+    assert!(s.fs.getattr(ROOT).await.unwrap().ctime > renamed);
 }

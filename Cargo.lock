@@ -3307,6 +3307,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "unicode-normalization",
  "windows-registry 0.101.0",
  "winfsp",
 ]

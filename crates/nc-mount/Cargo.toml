@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tokio-util = { workspace = true, features = ["io"] }
+unicode-normalization.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 fuser = { version = "0.23.0", features = ["tokio"] }
@@ -32,7 +33,13 @@ winfsp = "0.13.3"
 windows-registry.workspace = true
 nc-platform.workspace = true
 
+# macOS's own NFS client instead of macFUSE. macFUSE's FSKit backend cuts or
+# pads a file whose size changed on the server (macfuse/macfuse#1222).
+[target.'cfg(target_os = "macos")'.dependencies]
+fuser = { version = "0.23.0", features = ["experimental-macos-nfs"] }
+
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 
 [lints]

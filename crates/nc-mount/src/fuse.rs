@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 nextcloud-client-rs contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! The FUSE backend (Linux; macOS through macFUSE's FSKit backend), on
+//! The FUSE backend (Linux; macOS through fuser's NFS backend, which serves
+//! the same requests to macOS's own NFS client: nothing to install), on
 //! fuser's async API: every request runs as a task of the mount's Tokio
 //! runtime and calls [`MountFs`].
 
@@ -64,8 +65,16 @@ pub struct FuseFs {
     fs: Arc<MountFs>,
     uid: u32,
     gid: u32,
-    dirs: Mutex<HashMap<u64, Vec<DirEntry>>>,
+    dirs: Mutex<HashMap<u64, DirSnapshot>>,
     next_dir: AtomicU64,
+}
+
+/// What an open folder lists.
+struct DirSnapshot {
+    entries: Vec<DirEntry>,
+    /// Read from its start already: the next read from there is another
+    /// listing (`rewinddir`).
+    read: bool,
 }
 
 impl FuseFs {
@@ -87,7 +96,11 @@ impl FuseFs {
             blocks: a.size.div_ceil(512),
             atime: a.mtime,
             mtime: a.mtime,
-            ctime: a.mtime,
+            ctime: if cfg!(target_os = "macos") {
+                a.ctime
+            } else {
+                a.mtime
+            },
             crtime: a.mtime,
             kind: match a.kind {
                 Kind::Dir => FileType::Directory,
@@ -276,7 +289,13 @@ impl AsyncFilesystem for FuseFs {
         // consistent.
         let entries = self.fs.readdir(ino.0).await.map_err(errno)?;
         let fh = self.next_dir.fetch_add(1, Ordering::SeqCst);
-        self.dirs.lock().expect("dirs").insert(fh, entries);
+        self.dirs.lock().expect("dirs").insert(
+            fh,
+            DirSnapshot {
+                entries,
+                read: false,
+            },
+        );
         Ok(OpenResponse::new(FileHandle(fh), FopenFlags::empty()))
     }
 
@@ -288,8 +307,25 @@ impl AsyncFilesystem for FuseFs {
         offset: u64,
         mut builder: DirEntListBuilder,
     ) -> Result<DirEntList> {
-        let dirs = self.dirs.lock().expect("dirs");
-        let entries = dirs.get(&file_handle.0).ok_or(Errno::EBADF)?;
+        let again = offset == 0
+            && self
+                .dirs
+                .lock()
+                .expect("dirs")
+                .get(&file_handle.0)
+                .is_some_and(|d| d.read);
+        let fresh = if again {
+            Some(self.fs.readdir(ino.0).await.map_err(errno)?)
+        } else {
+            None
+        };
+        let mut dirs = self.dirs.lock().expect("dirs");
+        let dir = dirs.get_mut(&file_handle.0).ok_or(Errno::EBADF)?;
+        if let Some(entries) = fresh {
+            dir.entries = entries;
+        }
+        dir.read = true;
+        let entries = &dir.entries;
         let dots = [(".", ino.0), ("..", ino.0)];
         let all = dots
             .iter()
@@ -402,6 +438,38 @@ impl AsyncFilesystem for FuseFs {
             .map_err(errno)
     }
 
+    /// Locks between programs of this computer: left to the system.
+    #[cfg(target_os = "macos")]
+    async fn setlk(
+        &self,
+        _context: &RequestContext,
+        _ino: INodeNo,
+        _file_handle: FileHandle,
+        _lock_owner: LockOwner,
+        _start: u64,
+        _end: u64,
+        _lock_type: fuser::LockType,
+        _pid: u32,
+        _non_blocking: bool,
+    ) -> Result<()> {
+        Err(Errno::ENOSYS)
+    }
+
+    /// The NFS client of macOS asks, and checks no permission itself.
+    #[cfg(target_os = "macos")]
+    async fn access(
+        &self,
+        _context: &RequestContext,
+        ino: INodeNo,
+        mask: fuser::AccessFlags,
+    ) -> Result<()> {
+        let a = self.fs.getattr(ino.0).await.map_err(errno)?;
+        if mask.contains(fuser::AccessFlags::W_OK) && a.perm & 0o200 == 0 {
+            return Err(Errno::EACCES);
+        }
+        Ok(())
+    }
+
     async fn statfs(&self, _context: &RequestContext, _ino: INodeNo) -> Result<StatfsResponse> {
         let s = self.fs.statfs().await;
         let blocks = |b: u64| b / u64::from(BLOCK);
@@ -433,9 +501,15 @@ pub fn serve(
     config.mount_options = vec![
         MountOption::FSName("nextcloud".to_owned()),
         MountOption::Subtype("ncsync".to_owned()),
-        MountOption::DefaultPermissions,
         MountOption::NoDev,
         MountOption::NoSuid,
+        // Linux: the kernel checks the permissions reported. macOS: the
+        // mount goes when this process does, however it ends.
+        if cfg!(target_os = "macos") {
+            MountOption::AutoUnmount
+        } else {
+            MountOption::DefaultPermissions
+        },
     ];
     if fs.options().read_only {
         config.mount_options.push(MountOption::RO);

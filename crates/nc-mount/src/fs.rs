@@ -41,6 +41,9 @@ pub const KERNEL_TTL: Duration = Duration::from_secs(1);
 const QUOTA_TTL: Duration = Duration::from_secs(60);
 const WORK_LOCK: &str = ".lock";
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
+/// How long an empty file waits for its content before it is uploaded
+/// ([`MountOptions::macos`]).
+const EMPTY_DELAY: Duration = Duration::from_secs(1);
 const MAX_NAME_LEN: usize = 255;
 
 /// What a mount shows and how.
@@ -55,6 +58,22 @@ pub struct MountOptions {
     pub cache_size: u64,
     /// How long a folder listing is reused without push notifications.
     pub dir_cache_ttl: Duration,
+    /// What the NFS client of macOS needs (on by default there):
+    ///
+    /// * `.DS_Store` and `._*`, which Finder and copies create everywhere
+    ///   (extended attributes go to `._*` files), stay on this computer
+    ///   until the unmount: the sync client does not upload them either
+    ///   (`sync-exclude.lst`);
+    /// * a file is created or emptied, closed, then opened again to be
+    ///   written: its empty version is uploaded only if nothing follows;
+    /// * what a program writes arrives when it closes the file: the edit
+    ///   started from the version it opened, not from the one the server
+    ///   has by then;
+    /// * a file deleted on the server is found gone by its inode, which
+    ///   macOS asks about rather than looking its name up again;
+    /// * accented names are found in both Unicode forms, and created in the
+    ///   composed one (NFC), as the sync client does.
+    pub macos: bool,
 }
 
 impl MountOptions {
@@ -65,6 +84,7 @@ impl MountOptions {
             cache_dir,
             cache_size: 5 << 30,
             dir_cache_ttl: Duration::from_secs(10),
+            macos: cfg!(target_os = "macos"),
         }
     }
 }
@@ -126,6 +146,9 @@ pub struct Attr {
     pub kind: Kind,
     pub size: u64,
     pub mtime: SystemTime,
+    /// When anything of it last changed, as far as the mount knows (the
+    /// NFS client keeps what it cached until then).
+    pub ctime: SystemTime,
     /// Permission bits (`0o644`, `0o555`, …).
     pub perm: u16,
 }
@@ -182,6 +205,8 @@ struct Handle {
     ino: u64,
     writable: bool,
     state: Option<Arc<OpenFile>>,
+    /// The server version when it was opened, or since uploaded from here.
+    opened: Option<String>,
 }
 
 pub struct MountFs {
@@ -346,6 +371,12 @@ fn rw_file(path: &Path, truncate: bool) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// The files macOS creates on its own: Finder's view of a folder and
+/// AppleDouble files (extended attributes).
+fn is_macos_metadata(name: &str) -> bool {
+    name == ".DS_Store" || name.starts_with("._")
+}
+
 impl MountFs {
     /// Reads the remote root and opens the cache. Fails when the remote
     /// folder does not exist or is not a folder.
@@ -440,6 +471,7 @@ impl MountFs {
             kind: node.kind,
             size: node.size,
             mtime: node.mtime,
+            ctime: node.ctime,
             perm: self.perm(node),
         };
         if let Some(state) = self.current_state(node.ino)
@@ -450,6 +482,7 @@ impl MountFs {
             }
             if let Some(t) = *state.mtime.lock().expect("mtime") {
                 attr.mtime = t;
+                attr.ctime = attr.ctime.max(t);
             }
         }
         attr
@@ -533,6 +566,7 @@ impl MountFs {
             return Err(FsError::NameTooLong);
         }
         self.ensure_listing(parent).await?;
+        let name = &*self.listed_name(parent, name);
         let mut t = self.table();
         let ino = t.child(parent, name).ok_or(FsError::NotFound)?;
         t.add_lookup(ino);
@@ -550,7 +584,7 @@ impl MountFs {
             let t = self.table();
             let n = t.get(ino).ok_or(FsError::NotFound)?;
             (
-                n.fetched.elapsed() >= self.opts.dir_cache_ttl && !n.local_only,
+                !n.local_only && !t.attr_fresh(ino, self.opts.dir_cache_ttl),
                 n.parent,
             )
         };
@@ -564,13 +598,52 @@ impl MountFs {
                     n.etag = e.etag;
                     n.size = e.size;
                     n.fetched = Instant::now();
+                    n.changed();
                 }
             } else if parent != 0 {
                 // Refreshes the attributes of all siblings at once.
                 let _ = self.ensure_listing(parent).await;
             }
         }
+        if self.opts.macos && ino != ROOT && !self.in_use(ino) {
+            // Not one deleted through the mount, which programs may still
+            // have open.
+            let gone = self
+                .table()
+                .get(ino)
+                .is_none_or(|n| n.parent == 0 && !n.deleted_here);
+            if gone {
+                return Err(FsError::NotFound);
+            }
+        }
         self.attr(ino)
+    }
+
+    /// A handle is open on `ino`, or its data is not uploaded yet.
+    fn in_use(&self, ino: u64) -> bool {
+        self.current_state(ino).is_some()
+            || self
+                .handles
+                .lock()
+                .expect("handles")
+                .values()
+                .any(|h| h.ino == ino)
+    }
+
+    /// A file macOS made for itself, kept on this computer.
+    fn stays_local(&self, node: &Node) -> bool {
+        self.opts.macos && node.local_only && is_macos_metadata(&node.name)
+    }
+
+    /// Drops the data of a file kept on this computer, once deleted or
+    /// replaced.
+    fn drop_local_data(self: &Arc<Self>, ino: u64) {
+        if let Some(s) = self.current_state(ino)
+            && s.working
+            && !s.dirty.load(Ordering::SeqCst)
+        {
+            self.release_if_unused(ino, &s);
+        }
     }
 
     pub async fn readdir(&self, ino: u64) -> FsResult<Vec<DirEntry>> {
@@ -621,6 +694,7 @@ impl MountFs {
         if let Some(s) = &state {
             s.handles.fetch_add(1, Ordering::SeqCst);
         }
+        let opened = self.table().get(ino).and_then(|n| n.etag.clone());
         let fh = self.next_fh.fetch_add(1, Ordering::SeqCst);
         self.handles.lock().expect("handles").insert(
             fh,
@@ -628,6 +702,7 @@ impl MountFs {
                 ino,
                 writable,
                 state,
+                opened,
             },
         );
         fh
@@ -704,6 +779,7 @@ impl MountFs {
                 n.file_id = e.file_id.or(n.file_id);
                 n.permissions = e.permissions;
                 n.fetched = Instant::now();
+                n.changed();
             }
         }
         let (file_id, etag) = {
@@ -737,7 +813,12 @@ impl MountFs {
             }
         } else {
             let part = match &key {
-                Some(k) => self.cache.part_path(k),
+                // Its own name: a cancelled download of the same version
+                // still deletes its file when a new one starts.
+                Some(k) => self.cache.part_path(&format!(
+                    "{k}.{}",
+                    self.next_work.fetch_add(1, Ordering::SeqCst)
+                )),
                 None => self.work_path(ino),
             };
             let file = Arc::new(rw_file(&part, true)?);
@@ -831,12 +912,16 @@ impl MountFs {
                 // listed: keep what was received under its own etag.
                 let mut final_key = key.clone();
                 if let Some(n) = self.table().get_mut(ino) {
-                    n.size = size;
+                    if n.size != size {
+                        n.size = size;
+                        n.changed();
+                    }
                     if let (Some(e), Some(id)) = (etag, n.file_id)
                         && n.etag.as_deref() != Some(e.as_str())
                     {
                         final_key = Some(cache::key(id, &e));
                         n.etag = Some(e);
+                        n.changed();
                     }
                 }
                 if let (Some(_), Some(fk)) = (&key, &final_key) {
@@ -910,6 +995,18 @@ impl MountFs {
     /// The working copy of `ino`, made from its content (or empty with
     /// `truncate`).
     async fn working_state(self: &Arc<Self>, ino: u64, truncate: bool) -> FsResult<Arc<OpenFile>> {
+        self.working_state_from(ino, truncate, None).await
+    }
+
+    /// [`Self::working_state`] of the version `opened`, when the program
+    /// that writes had that one before it. Its content is still in the cache
+    /// unless little of the file was read; the upload conflicts either way.
+    async fn working_state_from(
+        self: &Arc<Self>,
+        ino: u64,
+        truncate: bool,
+        opened: Option<String>,
+    ) -> FsResult<Arc<OpenFile>> {
         let current = self.current_state(ino);
         if let Some(s) = &current
             && s.working
@@ -921,15 +1018,23 @@ impl MountFs {
             }
             return Ok(s.clone());
         }
-        let (local_only, size, etag) = {
+        let (local_only, size, etag, file_id) = {
             let t = self.table();
             let n = t.get(ino).ok_or(FsError::NotFound)?;
-            (n.local_only, n.size, n.etag.clone())
+            (n.local_only, n.size, n.etag.clone(), n.file_id)
         };
+        let opened = opened.filter(|_| !local_only);
+        let old_content = opened
+            .as_ref()
+            .filter(|o| etag.as_ref() != Some(*o))
+            .zip(file_id)
+            .and_then(|(o, id)| self.cache.lookup(&cache::key(id, o)));
         let path = self.work_path(ino);
         let file = rw_file(&path, true)?;
         let mut base_etag = etag;
-        if !truncate && !local_only && size > 0 {
+        if let Some(old) = old_content.filter(|_| !truncate) {
+            std::io::copy(&mut std::fs::File::open(old)?, &mut file.try_clone()?)?;
+        } else if !truncate && !local_only && size > 0 {
             // The current content, from the data being read or a download.
             let source = match current {
                 Some(s) => s,
@@ -947,6 +1052,10 @@ impl MountFs {
                 base_etag = n.etag.clone();
             }
             self.release_if_unused(ino, &source);
+        }
+        if opened.is_some() {
+            // Also when the download above brought a newer version.
+            base_etag = opened;
         }
         let (_tx, rx) = watch::channel(Progress {
             received: 0,
@@ -1001,6 +1110,7 @@ impl MountFs {
             }
         };
         let new = node.local_only || node.file_id.is_none();
+        let pending = pending && !self.stays_local(&node);
         let edit = PendingEdit {
             path: self.remote_path(&rel),
             base_etag: if new {
@@ -1030,7 +1140,14 @@ impl MountFs {
         let state = match state {
             Some(s) if s.working => s,
             _ => {
-                let s = self.working_state(ino, false).await?;
+                let opened = self
+                    .handles
+                    .lock()
+                    .expect("handles")
+                    .get(&fh)
+                    .and_then(|h| h.opened.clone())
+                    .filter(|_| self.opts.macos);
+                let s = self.working_state_from(ino, false, opened).await?;
                 self.set_handle_state(fh, &s);
                 s
             }
@@ -1077,13 +1194,19 @@ impl MountFs {
         let Some(state) = h.state else {
             return Ok(());
         };
-        let result = if h.writable && state.working {
+        let result = if h.writable && state.working && !self.may_get_content(&state) {
             self.upload(&state).await
         } else {
             Ok(())
         };
         self.drop_handle_ref(h.ino, state);
         result
+    }
+
+    /// macOS creates (or empties) a file, closes it and opens it again to
+    /// write it: the upload of an empty file waits [`EMPTY_DELAY`].
+    fn may_get_content(&self, state: &OpenFile) -> bool {
+        self.opts.macos && state.file.metadata().is_ok_and(|m| m.len() == 0)
     }
 
     fn drop_handle_ref(self: &Arc<Self>, ino: u64, state: Arc<OpenFile>) {
@@ -1098,8 +1221,22 @@ impl MountFs {
             return;
         }
         if state.working && state.dirty.load(Ordering::SeqCst) {
-            self.schedule_retry(ino, state.clone());
+            let delay = if self.may_get_content(state) {
+                EMPTY_DELAY
+            } else {
+                RETRY_INTERVAL
+            };
+            self.schedule_upload(ino, state.clone(), delay);
             return;
+        }
+        if state.working {
+            let target = state.target.load(Ordering::SeqCst);
+            let t = self.table();
+            if t.get(target)
+                .is_some_and(|n| n.parent != 0 && self.stays_local(n))
+            {
+                return; // this is the only copy
+            }
         }
         {
             // A working copy may have moved to its conflict copy's inode.
@@ -1138,15 +1275,21 @@ impl MountFs {
         }
     }
 
-    fn schedule_retry(self: &Arc<Self>, ino: u64, state: Arc<OpenFile>) {
+    /// Uploads a working copy no handle uses after `delay`, then every
+    /// [`RETRY_INTERVAL`] until it succeeds.
+    fn schedule_upload(self: &Arc<Self>, ino: u64, state: Arc<OpenFile>, mut delay: Duration) {
         // Weak: the retries end with the mount (its edits stay in work/
         // for the next one).
         let this = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(RETRY_INTERVAL).await;
+                tokio::time::sleep(delay).await;
+                delay = RETRY_INTERVAL;
                 if state.handles.load(Ordering::SeqCst) > 0 {
                     return; // the next close uploads it
+                }
+                if !state.dirty.load(Ordering::SeqCst) {
+                    return; // opened, written and uploaded meanwhile
                 }
                 let Some(this) = this.upgrade() else {
                     return;
@@ -1194,6 +1337,9 @@ impl MountFs {
                 None => return Ok(()),
             }
         };
+        if self.stays_local(&node) {
+            return Ok(());
+        }
         let path = self.remote_path(&rel);
         let base = state.base_etag.lock().expect("base etag").clone();
         let precondition = if node.local_only || node.file_id.is_none() {
@@ -1218,7 +1364,15 @@ impl MountFs {
             .await
         {
             Ok(r) => {
-                *state.base_etag.lock().expect("base etag") = r.etag.clone();
+                let base = std::mem::replace(
+                    &mut *state.base_etag.lock().expect("base etag"),
+                    r.etag.clone(),
+                );
+                for h in self.handles.lock().expect("handles").values_mut() {
+                    if h.ino == target && h.opened == base {
+                        h.opened.clone_from(&r.etag);
+                    }
+                }
                 if let Some(n) = self.table().get_mut(target) {
                     n.etag = r.etag;
                     n.file_id = r.file_id.or(n.file_id);
@@ -1226,6 +1380,7 @@ impl MountFs {
                     n.mtime = mtime;
                     n.local_only = false;
                     n.fetched = Instant::now();
+                    n.changed();
                 }
                 log::info!(target: LOG, "Uploaded {path} ({len} bytes)");
                 Ok(())
@@ -1308,6 +1463,7 @@ impl MountFs {
     pub async fn create(self: &Arc<Self>, parent: u64, name: &str) -> FsResult<(Attr, u64)> {
         check_name(name)?;
         self.check_dir_writable(parent).await?;
+        let name = &*self.listed_name(parent, name);
         if self.table().child(parent, name).is_some() {
             return Err(FsError::Exists);
         }
@@ -1355,6 +1511,7 @@ impl MountFs {
     pub async fn mkdir(&self, parent: u64, name: &str) -> FsResult<Attr> {
         check_name(name)?;
         self.check_dir_writable(parent).await?;
+        let name = &*self.listed_name(parent, name);
         if self.table().child(parent, name).is_some() {
             return Err(FsError::Exists);
         }
@@ -1389,12 +1546,36 @@ impl MountFs {
         t.get(ino).cloned().ok_or(FsError::NotFound)
     }
 
-    pub async fn unlink(&self, parent: u64, name: &str) -> FsResult<()> {
+    /// Gets the content of a file about to be deleted (or replaced) for the
+    /// programs that have it open and did not read it yet.
+    async fn keep_for_open_handles(self: &Arc<Self>, ino: u64) {
+        let unread: Vec<u64> = self
+            .handles
+            .lock()
+            .expect("handles")
+            .iter()
+            .filter(|(_, h)| h.ino == ino && h.state.is_none())
+            .map(|(fh, _)| *fh)
+            .collect();
+        if unread.is_empty() {
+            return;
+        }
+        if let Ok(state) = self.read_state(ino).await {
+            for fh in unread {
+                self.set_handle_state(fh, &state);
+            }
+            let _ = Self::wait_for(&state, 0, u64::MAX).await;
+        }
+    }
+
+    pub async fn unlink(self: &Arc<Self>, parent: u64, name: &str) -> FsResult<()> {
         self.check_dir_writable(parent).await?;
+        let name = &*self.listed_name(parent, name);
         let node = self.child_node(parent, name)?;
         if node.kind == Kind::Dir {
             return Err(FsError::IsDir);
         }
+        self.keep_for_open_handles(node.ino).await;
         if !node.local_only {
             let path = self.path_of(node.ino)?;
             match self.remote.delete(&path).await {
@@ -1403,12 +1584,16 @@ impl MountFs {
                 Err(e) => return Err(e.into()),
             }
         }
-        self.table().detach(node.ino);
+        self.table().delete(node.ino);
+        if node.local_only {
+            self.drop_local_data(node.ino);
+        }
         Ok(())
     }
 
     pub async fn rmdir(&self, parent: u64, name: &str) -> FsResult<()> {
         self.check_dir_writable(parent).await?;
+        let name = &*self.listed_name(parent, name);
         let node = self.child_node(parent, name)?;
         if node.kind != Kind::Dir {
             return Err(FsError::NotDir);
@@ -1420,7 +1605,7 @@ impl MountFs {
             Err(e) if e.status == 404 => {}
             Err(e) => return Err(e.into()),
         }
-        self.table().detach(node.ino);
+        self.table().delete(node.ino);
         Ok(())
     }
 
@@ -1442,7 +1627,7 @@ impl MountFs {
     }
 
     pub async fn rename(
-        &self,
+        self: &Arc<Self>,
         parent: u64,
         name: &str,
         new_parent: u64,
@@ -1454,6 +1639,8 @@ impl MountFs {
         if new_parent != parent {
             self.check_dir_writable(new_parent).await?;
         }
+        let name = &*self.listed_name(parent, name);
+        let new_name = &*self.listed_name(new_parent, new_name);
         let src = self.child_node(parent, name)?;
         let dst = self.child_node(new_parent, new_name).ok();
         if let Some(dst) = &dst {
@@ -1481,6 +1668,9 @@ impl MountFs {
                 cur = t.get(cur).map_or(0, |n| n.parent);
             }
         }
+        if let Some(dst) = dst.as_ref().filter(|d| d.kind == Kind::File) {
+            self.keep_for_open_handles(dst.ino).await;
+        }
         let to = join(&self.path_of(new_parent)?, new_name);
         if src.local_only {
             // Not on the server yet: its upload goes to the new name.
@@ -1498,6 +1688,21 @@ impl MountFs {
             self.remote.move_(&from, &to, true).await?;
         }
         self.table().rename(src.ino, new_parent, new_name);
+        if let Some(dst) = dst.filter(|d| d.local_only) {
+            self.drop_local_data(dst.ino);
+        }
+        if self.stays_local(&src)
+            && !is_macos_metadata(new_name)
+            && let Some(state) = self.current_state(src.ino).filter(|s| s.working)
+        {
+            // No longer one of macOS's own files: it goes to the server.
+            self.mark_dirty(&state);
+            if state.handles.load(Ordering::SeqCst) == 0 {
+                let r = self.upload(&state).await;
+                self.release_if_unused(src.ino, &state);
+                return r;
+            }
+        }
         Ok(())
     }
 
@@ -1530,6 +1735,8 @@ impl MountFs {
                 Some(fh) if self.handle(fh).is_ok_and(|(_, w, _)| w) => {
                     self.set_handle_state(fh, &state);
                 }
+                // About to be opened and written.
+                _ if self.may_get_content(&state) => self.release_if_unused(ino, &state),
                 // No open file to close: upload now.
                 _ => {
                     let r = self.upload(&state).await;
@@ -1557,6 +1764,7 @@ impl MountFs {
             }
             if let Some(n) = self.table().get_mut(ino) {
                 n.mtime = t;
+                n.changed();
             }
         }
         self.attr(ino)
@@ -1565,6 +1773,24 @@ impl MountFs {
     /// Push notification: files changed on the server.
     pub fn invalidate_all(&self) {
         self.table().invalidate_all();
+    }
+
+    /// The name `parent` lists `name` under: macOS programs write accents
+    /// composed or decomposed, for the same file. A name not found is given
+    /// composed (NFC).
+    fn listed_name<'a>(&self, parent: u64, name: &'a str) -> std::borrow::Cow<'a, str> {
+        use unicode_normalization::UnicodeNormalization as _;
+        if !self.opts.macos || name.is_ascii() || self.table().child(parent, name).is_some() {
+            return name.into();
+        }
+        let nfc: String = name.nfc().collect();
+        let nfd: String = name.nfd().collect();
+        if self.table().child(parent, &nfc).is_none() && self.table().child(parent, &nfd).is_some()
+        {
+            nfd.into()
+        } else {
+            nfc.into()
+        }
     }
 
     /// Uploads every edit not sent yet (before unmounting). Returns the
@@ -1582,6 +1808,13 @@ impl MountFs {
         for s in states {
             if self.upload(&s).await.is_err() {
                 failed.push(s.data_path.clone());
+                continue;
+            }
+            let target = s.target.load(Ordering::SeqCst);
+            let local = self.table().get(target).is_none_or(|n| self.stays_local(n));
+            if local {
+                pending::remove(&s.data_path);
+                let _ = std::fs::remove_file(&s.data_path);
             }
         }
         failed
