@@ -149,6 +149,111 @@ pub fn tray_overall_status<'a>(folders: &[&'a FolderSnapshot]) -> OverallStatus<
     out
 }
 
+/// What the status line of a folder says, before it is put into words: in
+/// English by `Display`, in the language of the interface by nc-client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderMessage {
+    Undefined,
+    Waiting,
+    Preparing,
+    /// Changes without data to transfer. `eta_msecs`: the time left, when
+    /// there is an estimate to trust (0: a few seconds).
+    SyncingFiles {
+        current: i64,
+        total: i64,
+        eta_msecs: Option<u64>,
+    },
+    SyncingSize {
+        total: i64,
+        eta_msecs: Option<u64>,
+    },
+    Running,
+    Conflicts,
+    Success,
+    /// The line is the error itself.
+    Error,
+    SetupError,
+    Cancelled,
+    Paused,
+}
+
+impl FolderMessage {
+    /// The cases of `FolderMan::trayTooltipStatusString`.
+    pub fn new(
+        sync_status: SyncStatus,
+        has_unresolved_conflicts: bool,
+        progress: Option<&ProgressSummary>,
+    ) -> Self {
+        match sync_status {
+            SyncStatus::Undefined => Self::Undefined,
+            SyncStatus::NotYetStarted => Self::Waiting,
+            SyncStatus::SyncPrepare => Self::Preparing,
+            SyncStatus::SyncRunning => match progress {
+                Some(p) if p.status == ProgressPhase::Propagation => {
+                    // trustEta(): the estimate, when there is one to trust.
+                    let eta_msecs = p.eta_msecs;
+                    if p.total_size == 0 {
+                        Self::SyncingFiles {
+                            current: p.current_file,
+                            total: p.total_files.max(p.current_file),
+                            eta_msecs,
+                        }
+                    } else {
+                        Self::SyncingSize {
+                            total: p.total_size,
+                            eta_msecs,
+                        }
+                    }
+                }
+                _ => Self::Running,
+            },
+            SyncStatus::Success | SyncStatus::Problem if has_unresolved_conflicts => {
+                Self::Conflicts
+            }
+            SyncStatus::Success | SyncStatus::Problem => Self::Success,
+            SyncStatus::Error => Self::Error,
+            SyncStatus::SetupError => Self::SetupError,
+            SyncStatus::SyncAbortRequested => Self::Cancelled,
+            SyncStatus::Paused => Self::Paused,
+        }
+    }
+}
+
+impl std::fmt::Display for FolderMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use nc_sync::utility::{duration_to_descriptive_string1, octets_to_string};
+        let eta = |f: &mut std::fmt::Formatter<'_>, eta_msecs: Option<u64>| match eta_msecs {
+            Some(0) => f.write_str(" (A few seconds left)"),
+            Some(ms) => write!(f, " ({} left)", duration_to_descriptive_string1(ms)),
+            None => Ok(()),
+        };
+        f.write_str(match *self {
+            Self::Undefined => "Undefined state.",
+            Self::Waiting => "Waiting to start syncing.",
+            Self::Preparing => "Preparing for sync.",
+            Self::SyncingFiles {
+                current,
+                total,
+                eta_msecs,
+            } => {
+                write!(f, "Syncing {current} of {total}")?;
+                return eta(f, eta_msecs);
+            }
+            Self::SyncingSize { total, eta_msecs } => {
+                write!(f, "Syncing {}", octets_to_string(total))?;
+                return eta(f, eta_msecs);
+            }
+            Self::Running => "Sync is running.",
+            Self::Conflicts => "Sync finished with unresolved conflicts.",
+            Self::Success => "Last sync was successful.",
+            Self::Error => "",
+            Self::SetupError => "Setup error.",
+            Self::Cancelled => "Sync request was cancelled.",
+            Self::Paused => "Sync is paused.",
+        })
+    }
+}
+
 /// `FolderMan::trayTooltipStatusString(syncStatus, hasUnresolvedConflicts,
 /// paused, progress)`.
 pub fn tray_tooltip_status_string(
@@ -157,59 +262,12 @@ pub fn tray_tooltip_status_string(
     paused: bool,
     progress: Option<&ProgressSummary>,
 ) -> String {
-    use nc_sync::utility::{duration_to_descriptive_string1, octets_to_string};
-    let folder_message = match sync_status {
-        SyncStatus::Undefined => "Undefined state.".to_owned(),
-        SyncStatus::NotYetStarted => "Waiting to start syncing.".to_owned(),
-        SyncStatus::SyncPrepare => "Preparing for sync.".to_owned(),
-        SyncStatus::SyncRunning => match progress {
-            Some(p) if p.status == ProgressPhase::Propagation => {
-                // trustEta(): the estimate, when there is one to trust.
-                let eta = p.eta_msecs;
-                if p.total_size == 0 {
-                    let current_file = p.current_file;
-                    let total_file_count = p.total_files.max(current_file);
-                    match eta {
-                        Some(0) => format!(
-                            "Syncing {current_file} of {total_file_count} (A few seconds left)"
-                        ),
-                        Some(ms) => format!(
-                            "Syncing {current_file} of {total_file_count} ({} left)",
-                            duration_to_descriptive_string1(ms)
-                        ),
-                        None => format!("Syncing {current_file} of {total_file_count}"),
-                    }
-                } else {
-                    let total_size_str = octets_to_string(p.total_size);
-                    match eta {
-                        Some(0) => format!("Syncing {total_size_str} (A few seconds left)"),
-                        Some(ms) => format!(
-                            "Syncing {total_size_str} ({} left)",
-                            duration_to_descriptive_string1(ms)
-                        ),
-                        None => format!("Syncing {total_size_str}"),
-                    }
-                }
-            }
-            _ => "Sync is running.".to_owned(),
-        },
-        SyncStatus::Success | SyncStatus::Problem => {
-            if has_unresolved_conflicts {
-                "Sync finished with unresolved conflicts.".to_owned()
-            } else {
-                "Last sync was successful.".to_owned()
-            }
-        }
-        SyncStatus::Error => String::new(),
-        SyncStatus::SetupError => "Setup error.".to_owned(),
-        SyncStatus::SyncAbortRequested => "Sync request was cancelled.".to_owned(),
-        SyncStatus::Paused => "Sync is paused.".to_owned(),
-    };
+    let folder_message = FolderMessage::new(sync_status, has_unresolved_conflicts, progress);
     if paused {
         // sync is disabled.
         format!("{folder_message} (Sync is paused)")
     } else {
-        folder_message
+        folder_message.to_string()
     }
 }
 

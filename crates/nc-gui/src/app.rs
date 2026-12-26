@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use nc_daemon::account_state::State;
 use nc_daemon::control::{PinStateArg, Request, Secret, TransferLimit};
 use nc_daemon::sync_result::SyncStatus;
 use nc_daemon::tray_status::{StateIcon, TooltipStyle, sync_state_icon};
@@ -508,7 +509,7 @@ impl App {
         let Some(a) = self.model.account(account) else {
             return;
         };
-        let (w, start) = Wizard::reauth(account, &a.url);
+        let (w, start) = Wizard::reauth(account, &a.user, &a.url);
         self.dialog = Some(Dialog::Wizard(Box::new(w)));
         self.wizard_out(vec![start]);
     }
@@ -1183,6 +1184,12 @@ impl App {
         }
     }
 
+    /// The server refused the account's password, or there was none to be
+    /// found at start-up.
+    fn account_needs_login(&self, a: &AccountSnapshot) -> bool {
+        self.needs_login.contains(&a.id) || a.state == State::AskingCredentials
+    }
+
     /// The account page's connection label
     /// (`AccountSettings::slotAccountStateChanged`).
     fn connection_label(&self, a: &AccountSnapshot) -> String {
@@ -1204,13 +1211,13 @@ impl App {
             }
             return s;
         }
-        if self.needs_login.contains(&a.id) {
+        if self.account_needs_login(a) {
             return t!("account_reauth_needed", server = server).into_owned();
         }
         let mut s = t!(
             "account_not_connected",
             server = server,
-            state = a.state_string
+            state = crate::status_text::account_state(a.state)
         )
         .into_owned();
         for e in &a.errors {
@@ -1262,17 +1269,7 @@ impl App {
                 self.folder_row_names(ui, f, icon);
             }
         });
-        // the folder's line of the tray tooltip (upstream's wording)
-        let mut status = nc_daemon::tray_status::tray_tooltip_status_string(
-            f.status,
-            f.unresolved_conflicts,
-            f.paused,
-            f.progress.as_ref(),
-        );
-        if status.is_empty() {
-            status = f.status_string.clone();
-        }
-        ui.label(status);
+        ui.label(crate::status_text::folder_line(f));
         if f.syncing
             && let Some(p) = &f.progress
             && p.status == ProgressPhase::Propagation
@@ -1660,9 +1657,10 @@ impl App {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let attached = self.is_attached();
-            if account.signed_out || self.needs_login.contains(id) {
+            let needs_login = self.account_needs_login(&account);
+            if account.signed_out || needs_login {
                 if ui.button(t!("account_log_in")).clicked() {
-                    if self.needs_login.contains(id) {
+                    if needs_login {
                         self.open_reauth(id);
                     } else {
                         self.request(Request::SignIn {

@@ -427,6 +427,11 @@ pub enum UiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// `PushNotifications::notificationsChanged(account)`: the server has
+    /// other notifications than before.
+    NotificationsChanged { account: String },
+    /// `PushNotifications::activitiesChanged(account)`.
+    ActivitiesChanged { account: String },
     /// The subscriber missed this many events: ask for the status again.
     Lagged { missed: u64 },
     /// A file manager asked for the window (the socket API's `SHARE`,

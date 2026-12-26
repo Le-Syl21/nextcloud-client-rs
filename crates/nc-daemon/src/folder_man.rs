@@ -1813,6 +1813,18 @@ impl FolderMan {
                 self.slot_process_file_ids_push_notification(account_id, &ids)
             }
             PushEvent::FilesChanged | PushEvent::FileIdsChanged(_) => {}
+            // User::slotReceivedPushNotification / slotReceivedPushActivity:
+            // the GUI asks the server for them.
+            PushEvent::NotificationsChanged => self.emit(|| {
+                Some(UiEvent::NotificationsChanged {
+                    account: account_id.to_owned(),
+                })
+            }),
+            PushEvent::ActivitiesChanged => self.emit(|| {
+                Some(UiEvent::ActivitiesChanged {
+                    account: account_id.to_owned(),
+                })
+            }),
         }
     }
 
@@ -2225,6 +2237,12 @@ fn forward_push_events(id: &str, account: &Arc<Account>, tx: &UnboundedSender<Ev
                 Ok(AccountPushEvent::PushNotification(
                     PushNotificationsEvent::FileIdsChanged { file_ids, .. },
                 )) => PushEvent::FileIdsChanged(file_ids),
+                Ok(AccountPushEvent::PushNotification(
+                    PushNotificationsEvent::NotificationsChanged { .. },
+                )) => PushEvent::NotificationsChanged,
+                Ok(AccountPushEvent::PushNotification(
+                    PushNotificationsEvent::ActivitiesChanged { .. },
+                )) => PushEvent::ActivitiesChanged,
                 Ok(_) => continue,
                 // Missed notifications: sync everything of the account.
                 Err(RecvError::Lagged(_)) => PushEvent::FilesChanged,

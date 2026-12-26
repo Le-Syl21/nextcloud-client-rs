@@ -175,6 +175,10 @@ pub enum PushEvent {
     FilesChanged,
     /// `PushNotifications::fileIdsChanged(account, fileIds)`.
     FileIdsChanged(Vec<i64>),
+    /// `PushNotifications::notificationsChanged(account)`.
+    NotificationsChanged,
+    /// `PushNotifications::activitiesChanged(account)`.
+    ActivitiesChanged,
     /// `Account::pushNotificationsDisabled(account)`: the push connection
     /// is gone (failed setup, connection lost, authentication failed).
     Disabled,

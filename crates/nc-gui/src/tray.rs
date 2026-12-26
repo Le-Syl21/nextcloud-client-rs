@@ -319,9 +319,13 @@ impl Tray {
         let menu = MenuModel::of(model, &Activities::default());
         let mut builder = TrayIconBuilder::new()
             .with_id(crate::autostart::APP_ID)
-            .with_title(crate::autostart::APP_NAME)
             .with_menu(Box::new(menu.build()))
             .with_tooltip(crate::autostart::APP_NAME);
+        // The name of the item on Linux. macOS would write it in the menu bar,
+        // next to the icon.
+        if cfg!(not(target_os = "macos")) {
+            builder = builder.with_title(crate::autostart::APP_NAME);
+        }
         if let Some(icon) = tray_icon(StateIcon::Offline) {
             #[cfg(target_os = "macos")]
             {

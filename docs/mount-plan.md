@@ -264,4 +264,6 @@ M4 (macOS), checked on a MacBook Pro M1 Pro with macOS 27.3.1 on 2026-12-24:
   not follow a network volume by itself (nothing for 4 minutes): the
   folders that changed on the server are announced to it (`finder.rs`), and
   show within 3 seconds.
-- Not checked yet: the desktop application.
+- The desktop application was checked on the same Mac on 2026-12-26: login in the
+  browser, keychain, sync both ways (about a second with `notify_push`), menu bar,
+  notifications, start at login in the background, quit from the menu.

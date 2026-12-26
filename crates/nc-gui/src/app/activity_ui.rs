@@ -300,6 +300,13 @@ impl App {
             UiEvent::AccountRemoved { account } => {
                 self.activities.forget_account(account);
             }
+            // Asked for at the next `poll_servers`, without waiting.
+            UiEvent::NotificationsChanged { account } => {
+                self.polls.notifications.remove(account);
+            }
+            UiEvent::ActivitiesChanged { account } => {
+                self.polls.activity.remove(account);
+            }
             _ => {}
         }
     }

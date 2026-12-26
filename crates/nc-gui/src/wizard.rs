@@ -137,9 +137,10 @@ impl Wizard {
 
     /// The re-authentication window of an account: the browser page for
     /// its server, started at once.
-    pub fn reauth(account: &str, server: &str) -> (Self, Out) {
+    pub fn reauth(account: &str, user: &str, server: &str) -> (Self, Out) {
         let mut w = Self::new(Vec::new());
         w.reauth = Some(account.to_owned());
+        w.user = user.to_owned();
         w.server = server.to_owned();
         w.step = Step::Browser {
             login: None,
@@ -316,9 +317,9 @@ impl Wizard {
         url: Option<String>,
         out: &mut Vec<Out>,
     ) {
-        if let Some(a) = &self.reauth {
+        if self.reauth.is_some() {
             ui.heading(t!("reauth_title"));
-            ui.label(t!("reauth_text", account = a, server = self.server));
+            ui.label(t!("reauth_text", account = self.user, server = self.server));
         } else {
             ui.heading(t!("wizard_browser_title"));
         }
@@ -595,7 +596,7 @@ mod tests {
             }
         );
 
-        let (mut r, start) = Wizard::reauth("1", "https://x");
+        let (mut r, start) = Wizard::reauth("1", "alice", "https://x");
         assert_eq!(start, Out::StartLogin("https://x".to_owned()));
         r.on_login_started(&json!({"ok": true, "login": 4, "login_url": "u"}));
         let out = r.on_login_finished(4, Some("1"), None, home.path());

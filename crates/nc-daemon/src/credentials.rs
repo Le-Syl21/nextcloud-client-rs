@@ -77,10 +77,19 @@ impl std::fmt::Debug for AppPassword {
     }
 }
 
+/// What the user knows the credential store as.
+const STORE_NAME: &str = if cfg!(target_os = "macos") {
+    "keychain"
+} else if cfg!(windows) {
+    "Windows Credential Manager"
+} else {
+    "keyring (Secret Service)"
+};
+
 /// Errors about credentials.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialsError {
-    #[error("the keyring (Secret Service) is not available: {0}")]
+    #[error("the {STORE_NAME} is not available: {0}")]
     StoreUnavailable(String),
     #[error("keyring error: {0}")]
     Store(String),

@@ -16,6 +16,14 @@ official Nextcloud desktop client v34.0.5.
 - `ncsync` and `ncsyncd` are in every download: the macOS application (so its disk image),
   the AppImages (`X.AppImage ncsync …`, or a link named `ncsync`) and the `gui` packages,
   which take the place of the `cli` ones.
+- `nc-client`: notifications and activities of the server show at once with `notify_push`,
+  instead of within a minute.
+- `nc-client`: an account whose password is no longer in the keyring offers "Log in" at
+  once; the reconnection window names the account instead of showing its number.
+- `nc-client` in French: the status of the folders and of the accounts is translated.
+- macOS: no more false warning, at each start, that the changes of the synchronized folder
+  cannot be followed (it made each sync look through the whole folder); only the icon in
+  the menu bar, without the name; an error of the keychain calls it by its name.
 
 ## 0.1.0-rc.3 (2026-12-21)
 

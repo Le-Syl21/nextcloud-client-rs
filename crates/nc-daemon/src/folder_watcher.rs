@@ -518,6 +518,11 @@ impl FolderWatcher {
     /// [`FolderWatcherEvent::BecameUnreliable`]. The path must be ignored by
     /// the folder (upstream uses `<root>.nextcloudsync.log`).
     pub fn start_notificaton_test(&self, path: &str) {
+        // As upstream: macOS keeps the changes made by our own process from
+        // us, so the test cannot succeed there.
+        if cfg!(target_os = "macos") {
+            return;
+        }
         let mut inner = self.inner.borrow_mut();
         debug_assert!(inner.core.test_notification_path.is_empty());
         inner.core.test_notification_path = path.to_owned();
