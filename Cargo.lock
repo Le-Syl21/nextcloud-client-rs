@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "nc-client"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "clap",
  "nc-gui",
@@ -3140,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "nc-daemon"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "apple-native-keyring-store",
  "base64",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "nc-dav"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64",
  "bytes",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "nc-e2ee"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3233,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "nc-gui"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "dirs",
  "eframe",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "nc-journal"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "adler2",
  "log",
@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "nc-mount"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bytes",
  "fuser",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "nc-platform"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3334,7 +3334,7 @@ dependencies = [
 
 [[package]]
 name = "nc-shellext"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64",
  "interprocess",
@@ -3350,7 +3350,7 @@ dependencies = [
 
 [[package]]
 name = "nc-sync"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64",
  "bytes",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "nc-testutils"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64",
  "bytes",
@@ -3405,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "ncsync"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "clap",
  "dirs",
@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "ncsyncd"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "clap",
  "env_logger",
