@@ -64,9 +64,9 @@ How close it is:
 
 | system | archive |
 |---|---|
-| Debian 13, Ubuntu 24.04 and later, x86_64 or aarch64: packages, with everything (`gui`) or for servers (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
-| Fedora 40, openSUSE Tumbleweed and later, x86_64 or aarch64: the same packages | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
-| Linux x86_64, aarch64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later): AppImage, or archive with the systemd units | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
+| Debian 13, Ubuntu 24.04 and later, x86_64 or arm64: packages, with everything (`gui`) or for servers (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
+| Fedora 40, openSUSE Tumbleweed and later, x86_64 or arm64: the same packages | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
+| Linux x86_64, arm64 (glibc 2.39 or later: Debian 13, Ubuntu 24.04 and later): AppImage, or archive with the systemd units | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 and 11, x86_64 (signed): installer, or portable archive | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 or later, Apple silicon or Intel (signed and notarized): disk image, or archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 
@@ -701,9 +701,9 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 
 | système | archive |
 |---|---|
-| Debian 13, Ubuntu 24.04 et suivantes, x86_64 ou aarch64 : paquets, avec tout (`gui`) ou pour les serveurs (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
-| Fedora 40, openSUSE Tumbleweed et suivantes, x86_64 ou aarch64 : les mêmes paquets | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
-| Linux x86_64, aarch64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) : AppImage, ou archive avec les unités systemd | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
+| Debian 13, Ubuntu 24.04 et suivantes, x86_64 ou arm64 : paquets, avec tout (`gui`) ou pour les serveurs (`cli`) | `nextcloud-client-rs-gui-linux-*.deb`, `nextcloud-client-rs-cli-linux-*.deb` |
+| Fedora 40, openSUSE Tumbleweed et suivantes, x86_64 ou arm64 : les mêmes paquets | `nextcloud-client-rs-gui-linux-*.rpm`, `nextcloud-client-rs-cli-linux-*.rpm` |
+| Linux x86_64, arm64 (glibc 2.39 ou plus récente : Debian 13, Ubuntu 24.04 et suivantes) : AppImage, ou archive avec les unités systemd | `nextcloud-client-rs-linux-*.AppImage`, `nextcloud-client-rs-linux-*.tar.gz` |
 | Windows 10 et 11, x86_64 (signé) : installateur, ou archive portable | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) : image disque, ou archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 

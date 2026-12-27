@@ -7,7 +7,7 @@
 # binaries and checks the files land where expected: cli alone, then gui,
 # which holds the same tools and takes its place, then neither.
 #
-#   test.sh <directory of the packages> <x86_64|aarch64>
+#   test.sh <directory of the packages> <x86_64|arm64>
 #
 # Needs docker. Debian 13 and Ubuntu 24.04 for the .deb, Fedora and
 # openSUSE Tumbleweed for the .rpm.

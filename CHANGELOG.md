@@ -4,6 +4,10 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
+## Unreleased
+
+- The ARM downloads are named `arm64` on every system (`aarch64` before).
+
 ## 0.1.0-rc.4 (2026-12-26)
 
 - `ncsync mount` on macOS 27 and later, through the system's own NFS client: nothing to

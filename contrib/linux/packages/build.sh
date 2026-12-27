@@ -5,7 +5,7 @@
 # Builds the .deb and .rpm packages (cli and gui) from the Linux archive's
 # directory (the one the CI packs into nextcloud-client-rs-linux-*.tar.gz).
 #
-#   build.sh <archive dir> <version> <x86_64|aarch64> <output dir>
+#   build.sh <archive dir> <version> <x86_64|arm64> <output dir>
 #
 # Writes nextcloud-client-rs-{cli,gui}-linux-<arch>.{deb,rpm}. Needs nfpm.
 set -eu
@@ -32,7 +32,7 @@ find "$stage/share" -type f -exec chmod 0644 {} +
 export VERSION="$version"
 case $arch in
     x86_64) export ARCH=amd64 ;;
-    aarch64) export ARCH=arm64 ;;
+    arm64) export ARCH=arm64 ;;
     *) echo "unknown architecture $arch" >&2; exit 1 ;;
 esac
 cd "$stage"
