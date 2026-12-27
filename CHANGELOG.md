@@ -4,9 +4,17 @@ All notable changes to this project are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the behavioural reference is the
 official Nextcloud desktop client v34.0.5.
 
-## Unreleased
+## 1.0.0 (2026-12-27)
 
+The first stable release: 0.1.0-rc.4 with the following changes.
+
+- `nc-client`: the links of the Info page (home page, Discord, the new release's page) open
+  in the browser; a click on them did nothing.
+- `ncsync mount`: an edit that lost a race with the server is saved as `name (conflicting
+  edit DATE).ext`. It was named like the sync's own conflict copies, which every sync client
+  skips, the official one included: it did not reach the synced folders.
 - The ARM downloads are named `arm64` on every system (`aarch64` before).
+- The README says what has been tried on Linux, Windows and macOS, and what has not.
 
 ## 0.1.0-rc.4 (2026-12-26)
 

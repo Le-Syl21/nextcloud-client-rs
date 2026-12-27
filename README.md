@@ -3,7 +3,7 @@
 # nextcloud-client-rs
 
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
-[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](#limitations)
+[![Latest release](https://img.shields.io/github/v/release/Le-Syl21/nextcloud-client-rs)](https://github.com/Le-Syl21/nextcloud-client-rs/releases/latest)
 [![Reference: nextcloud/desktop v34.0.5](https://img.shields.io/badge/reference-desktop%20v34.0.5-0082c9.svg)](https://github.com/nextcloud/desktop/tree/v34.0.5)
 [![Discord](https://img.shields.io/badge/Discord-Le--Syl21%20Tools-5865F2?logo=discord&logoColor=white)](https://discord.gg/BbmDMkUjdC)
 
@@ -13,9 +13,10 @@
 window and tray icon, `nc-client`, a command-line tool, `ncsync`, and a headless daemon,
 `ncsyncd`.**
 
-> **Beta.** It syncs, and it is checked against the official client (below), but it has
-> not run for long on real desktops yet: see [Limitations](#limitations) before you trust
-> it with data you have no other copy of. What is in it: [CHANGELOG.md](CHANGELOG.md).
+> **Version 1.** It is checked against the official client (below) and has been tried on
+> Linux, Windows and macOS, but it is young: it has not run for months on many computers
+> yet. Read the [Limitations](#limitations), and keep another copy of what matters. What is
+> in it: [CHANGELOG.md](CHANGELOG.md).
 
 This project is not affiliated with, endorsed by, or supported by Nextcloud GmbH.
 "Nextcloud" is a trademark of Nextcloud GmbH, used here only to name the server this
@@ -70,11 +71,7 @@ How close it is:
 | Windows 10 and 11, x86_64 (signed): installer, or portable archive | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 or later, Apple silicon or Intel (signed and notarized): disk image, or archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 
-The AppImages and the disk images come with the releases after 0.1.0-beta.6, the .deb and
-.rpm packages with those after 0.1.0-rc.2.
-
-All of them hold `ncsync` and `ncsyncd` (up to 0.1.0-rc.3, the AppImages, the disk images
-and the `gui` packages had the desktop client only).
+All of them hold `ncsync` and `ncsyncd`.
 
 **Packages**: `gui` has everything: the desktop client (`nc-client`, its menu entry, and the
 emblems in Nautilus, Nemo and Caja), `ncsync`, `ncsyncd` and the systemd units; `cli` is the
@@ -200,7 +197,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` also applies to the sync mode: the client status reporting database
 (below) goes there.
 
-### Mount without syncing: `ncsync mount` (preview)
+### Mount without syncing: `ncsync mount`
 
 Not in the official client: `ncsync mount` shows a remote folder of a configured account as
 a local folder, without copying it. Files are downloaded when they are read (into a cache
@@ -214,8 +211,9 @@ ncsync mount ~/nextcloud-photos --remote /Photos [--account ID] [--read-only]
 ```
 
 It runs until Ctrl-C (edits not sent yet are uploaded first) or `fusermount3 -u`. An edit
-made while the file changed on the server is saved as a conflict copy next to it; the
-server's version is never overwritten. Needs FUSE (`fusermount3`) on Linux.
+made while the file changed on the server is saved next to it as
+`name (conflicting edit DATE).ext`, which reaches the synced folders of your other computers
+too; the server's version is never overwritten. Needs FUSE (`fusermount3`) on Linux.
 
 On Windows it needs [WinFsp](https://winfsp.dev/rel/) (ncsync itself starts without it): the
 installer offers it as the optional "Drive mount" component, the one part that asks for
@@ -479,14 +477,12 @@ Deliberate behavioural differences with the official client v34.0.5:
 
 ### Limitations
 
-- **Linux first.** The engine now builds and is tested in CI on Windows and macOS too
-  (`docs/gui-plan.md`, phases P1 to P3) and Windows and macOS archives are published, but
-  Linux is the system that is fully ported and used every day. On
-  Windows the folder watcher (`ReadDirectoryChangesW`), the Credential Manager takeover,
-  long paths, file attributes and share-mode lock detection, case-clash handling and folder ACLs are
-  ported; the lock watcher is not. macOS is **experimental**: built and tested in CI on GitHub's macOS runners only, never
-  validated by hand on a real Mac (GUI window, menu-bar tray, Keychain prompt, takeover from
-  the sandboxed official app); its folder watcher (FSEvents) is only exercised by CI.
+- **Three systems, not used equally.** Linux is the one used every day. Windows was gone
+  through by hand in a Windows 11 virtual machine (installer, account wizard, sync, takeover
+  from the official client and back, virtual files in Explorer, `ncsync mount`), and macOS on
+  an Apple silicon Mac with macOS 27 (login, keychain, sync, menu bar, notifications, start at
+  login, `ncsync mount`). The Intel Mac build is only tested by the CI, and so is taking over
+  from the official client on macOS.
 - **End-to-end encryption.** With the account's E2EE keys set up (account page, or `ncsync
   e2ee`), encrypted folders are synced both ways, an empty folder can be encrypted, an
   encrypted top-level folder can be shared with users, secure file drops are taken in and
@@ -529,23 +525,14 @@ Deliberate behavioural differences with the official client v34.0.5:
   "Share" in Explorer or Finder). The updater only checks and links to the release (no
   download or install). The server search is a "Search" page of the window (the tray is a menu,
   without the official tray window's search field); the user status is set from the account
-  page, and emoji show as boxes (no emoji font). The desktop client has the official client's window,
-  wizard and tray, but it has been tested on Linux (desktop session, containers with a
-  test tray and notification server) far more than on Windows and macOS.
+  page, and emoji are drawn in one colour.
 - **Bulk upload is off**, as in v34.0.5, which disables it: it is ported (one
   `POST /remote.php/dav/bulk` for many small files) but not exposed.
-- **Not verified on a real desktop yet** (everything below is covered by tests and
-  containers, not by everyday use):
-  - storing and reading app passwords in a real Secret Service keyring (GNOME Keyring,
-    KWallet);
-  - reading the official client's app password from its keyring entry (QtKeychain) during
-    `ncsync takeover`; if it cannot be read, Login Flow v2 or `--app-password-file` is used
-    instead;
-  - a long run under a real systemd (user service with linger, `ncsyncd@` with
-    `ImportCredential=` and `systemd-creds`).
-- **Beta.** The version is `0.x`: the command line and the files under
-  `~/.config/ncsyncd` may still change. Keep another copy of what matters, and please
-  report what you find (see [Help and feedback](#help-and-feedback)).
+- **Not tried for long yet**: `ncsyncd` running for weeks as a system service per user
+  (`ncsyncd@` with `ImportCredential=` and `systemd-creds`), and app passwords in KWallet
+  (GNOME Keyring, the Windows Credential Manager and the macOS keychain are tried). Keep
+  another copy of what matters, and please report what you find (see
+  [Help and feedback](#help-and-feedback)).
 
 ### Building and testing
 
@@ -644,10 +631,10 @@ project, neither affiliated with nor endorsed by Nextcloud GmbH.
 sa fenêtre et son icône de notification, `nc-client`, un outil en ligne de commande,
 `ncsync`, et un service sans interface, `ncsyncd`.**
 
-> **Bêta.** Il synchronise, et il est comparé au client officiel (voir plus bas), mais il
-> n'a pas encore tourné longtemps sur de vrais postes : lisez les [Limites](#limites) avant
-> de lui confier des données dont vous n'avez pas d'autre copie. Ce qu'il contient :
-> [CHANGELOG.md](CHANGELOG.md).
+> **Version 1.** Il est comparé au client officiel (voir plus bas) et il a été essayé sous
+> Linux, Windows et macOS, mais il est jeune : il n'a pas encore tourné des mois sur de
+> nombreux postes. Lisez les [Limites](#limites), et gardez une autre copie de ce qui
+> compte. Ce qu'il contient : [CHANGELOG.md](CHANGELOG.md).
 
 Ce projet n'est ni affilié à Nextcloud GmbH, ni approuvé ni pris en charge par elle.
 « Nextcloud » est une marque de Nextcloud GmbH, citée ici uniquement pour nommer le serveur
@@ -707,11 +694,7 @@ du client officiel, un dossier peut passer du client officiel à `ncsyncd` et re
 | Windows 10 et 11, x86_64 (signé) : installateur, ou archive portable | `nextcloud-client-rs-windows-x86_64-setup.exe`, `nextcloud-client-rs-windows-x86_64.zip` |
 | macOS 11 ou plus récent, Apple silicon ou Intel (signé et notarisé) : image disque, ou archive | `nextcloud-client-rs-macos-*.dmg`, `nextcloud-client-rs-macos-*.tar.gz` |
 
-Les AppImage et les images disque accompagnent les versions publiées après 0.1.0-beta.6,
-les paquets .deb et .rpm celles après 0.1.0-rc.2.
-
-Tous contiennent `ncsync` et `ncsyncd` (jusqu'à la 0.1.0-rc.3, les AppImage, les images
-disque et les paquets `gui` n'avaient que le client de bureau).
+Tous contiennent `ncsync` et `ncsyncd`.
 
 **Paquets** : `gui` contient tout : le client de bureau (`nc-client`, son entrée de menu et
 les emblèmes dans Nautilus, Nemo et Caja), `ncsync`, `ncsyncd` et les unités systemd ; `cli`
@@ -849,7 +832,7 @@ ncsync sync --userid alice --serverurl https://cloud.example.com --apppassword "
 `--confdir DIR` vaut aussi pour la synchronisation : la base des rapports d'état du client
 (voir plus bas) y est rangée.
 
-### Monter sans synchroniser : `ncsync mount` (aperçu)
+### Monter sans synchroniser : `ncsync mount`
 
 Absent du client officiel : `ncsync mount` affiche un dossier distant d'un compte configuré
 comme un dossier local, sans le copier. Les fichiers sont téléchargés quand on les lit (dans
@@ -865,7 +848,8 @@ ncsync mount ~/photos-nextcloud --remote /Photos [--account ID] [--read-only]
 
 Il tourne jusqu'à Ctrl-C (les modifications pas encore envoyées partent d'abord) ou
 `fusermount3 -u`. Une modification faite pendant que le fichier changeait sur le serveur est
-enregistrée comme copie de conflit à côté ; la version du serveur n'est jamais écrasée.
+enregistrée à côté, sous le nom `nom (conflicting edit DATE).ext`, et arrive aussi dans les
+dossiers synchronisés de vos autres ordinateurs ; la version du serveur n'est jamais écrasée.
 Il faut FUSE (`fusermount3`) sous Linux.
 
 Sous Windows il faut [WinFsp](https://winfsp.dev/rel/) (ncsync démarre sans) : l'installeur le
@@ -1147,18 +1131,20 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
 
 ### Limites
 
-- **Linux d'abord.** Le moteur se compile et est testé en CI sous Windows et macOS aussi
-  (`docs/gui-plan.md`, phases P1 à P3) et des archives Windows et macOS sont publiées, mais
-  Linux est le seul système entièrement porté et utilisé au quotidien. Sous
-  Windows, le surveillant de dossiers (`ReadDirectoryChangesW`), la reprise via le
-  gestionnaire d'identifiants, les chemins longs, les attributs de fichiers et la détection
-  de verrous, la gestion des conflits de casse et les ACL de dossiers sont portés ; le
-  surveillant de verrous ne l'est pas. macOS est **expérimental** : compilé et testé uniquement en CI sur les machines macOS de
-  GitHub, jamais validé à la main sur un vrai Mac (fenêtre, icône de barre de menus, invite
-  du Trousseau, reprise depuis l'application officielle sandboxée), son surveillant de
-  dossiers (FSEvents) n'est exercé que par la CI.
-- **Pas de chiffrement de bout en bout.** Les dossiers chiffrés sont ignorés, comme le fait
-  le client officiel quand le chiffrement de bout en bout n'est pas configuré.
+- **Trois systèmes, pas utilisés autant.** Linux est celui qui sert tous les jours. Windows a
+  été parcouru à la main dans une machine virtuelle Windows 11 (installateur, assistant de
+  compte, synchronisation, reprise depuis le client officiel et retour, fichiers virtuels dans
+  l'Explorateur, `ncsync mount`), et macOS sur un Mac Apple silicon avec macOS 27 (connexion,
+  trousseau, synchronisation, barre des menus, notifications, ouverture avec la session,
+  `ncsync mount`). La version pour Mac Intel n'est testée que par la CI, comme la reprise
+  depuis le client officiel sous macOS.
+- **Chiffrement de bout en bout.** Avec les clés de chiffrement du compte (page du compte, ou
+  `ncsync e2ee`), les dossiers chiffrés sont synchronisés dans les deux sens, un dossier vide
+  peut être chiffré, un dossier chiffré de premier niveau peut être partagé avec des
+  utilisateurs, les dépôts de fichiers sécurisés sont repris et les métadonnées 1.x sont
+  migrées en 2.x. Les clés matérielles (PKCS#11) et la migration de certificats ne sont pas
+  prises en charge. Sans les clés, les dossiers chiffrés sont ignorés, comme le fait le client
+  officiel quand le chiffrement n'est pas configuré.
 - **Assistant.** Avec l'app Assistant du serveur : discuter avec lui ou lancer ses tâches
   de texte, depuis la page du compte.
 - **Import depuis le client officiel.** Au premier lancement, les dossiers du client
@@ -1203,25 +1189,15 @@ Différences de comportement voulues avec le client officiel v34.0.5 :
   téléchargement ni d'installation). La recherche sur le serveur est une page « Recherche » de la fenêtre
   (l'icône de notification est un menu, sans le champ de recherche de la fenêtre de
   l'icône du client officiel) ; le statut se règle depuis la page du compte, et les émojis
-  s'affichent en carrés (pas de police d'émojis). Le client de bureau
-  a la fenêtre, l'assistant et l'icône du client officiel, mais il a été testé sous Linux
-  (session de bureau, conteneurs avec une zone de notification et un serveur de
-  notifications de test) bien plus que sous Windows et macOS.
+  sont dessinés en une seule couleur.
 - **L'envoi groupé (bulk upload) est désactivé**, comme dans la v34.0.5 qui le désactive :
   il est porté (un seul `POST /remote.php/dav/bulk` pour beaucoup de petits fichiers) mais
   pas proposé.
-- **Pas encore vérifié sur un vrai poste de travail** (tout ce qui suit est couvert par des
-  tests et des conteneurs, pas par un usage quotidien) :
-  - l'enregistrement et la lecture des mots de passe dans un vrai trousseau Secret Service
-    (GNOME Keyring, KWallet) ;
-  - la lecture du mot de passe du client officiel dans son entrée de trousseau
-    (QtKeychain) pendant `ncsync takeover` ; si elle échoue, Login Flow v2 ou
-    `--app-password-file` prend le relais ;
-  - un fonctionnement prolongé sous un vrai systemd (service utilisateur avec linger,
-    `ncsyncd@` avec `ImportCredential=` et `systemd-creds`).
-- **Bêta.** La version est en `0.x` : la ligne de commande et les fichiers de
-  `~/.config/ncsyncd` peuvent encore changer. Gardez une autre copie de ce qui compte, et
-  signalez ce que vous trouvez (voir [Aide et retours](#aide-et-retours)).
+- **Pas encore essayé longtemps** : `ncsyncd` pendant des semaines en service système par
+  utilisateur (`ncsyncd@` avec `ImportCredential=` et `systemd-creds`), et les mots de passe
+  d'application dans KWallet (GNOME Keyring, le gestionnaire d'identifiants de Windows et le
+  trousseau de macOS sont essayés). Gardez une autre copie de ce qui compte, et signalez ce
+  que vous trouvez (voir [Aide et retours](#aide-et-retours)).
 
 ### Compiler et tester
 

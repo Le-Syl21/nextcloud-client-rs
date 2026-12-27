@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0-rc.4"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 repository = "https://github.com/Le-Syl21/nextcloud-client-rs"
@@ -66,7 +66,7 @@ dirs = "7.0.0"
 unicode-normalization = "0.1.26"
 interprocess = { version = "2.4.7", features = ["tokio"] }
 ini-preserve = "0.1.4"
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11", "persistence"] }
 egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
 egui_kittest = "0.38.0"
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
