@@ -62,8 +62,9 @@ and port, 18083 by default):
 - `echo > f`, `>>`, `mkdir`, `mv`, `cp` of 30 MB in, `touch -d`, `rm`,
   `rmdir` (refused while not empty) are on the server when the command
   returns;
-- an edit racing a web edit ends as `name (conflicted copy DATE).ext`,
-  the web version untouched;
+- an edit racing a web edit ends as `name (conflicting edit DATE).ext`,
+  the web version untouched (up to 0.1.0-rc.4 it was named `conflicted
+  copy`, a name every sync client skips);
 - with 4 MB chunks (`OWNCLOUD_CHUNK_SIZE` and friends), the 30 MB copy is
   uploaded in 8 chunks and is byte-identical through WebDAV; replacing it
   (5 MB, `If` on its etag) takes 2 chunks; a 9.5 MB edit racing a web

@@ -460,7 +460,7 @@ async fn a_racing_server_change_makes_a_conflict_copy() {
         .lock()
         .unwrap()
         .keys()
-        .filter(|p| p.starts_with("/f (conflicted copy "))
+        .filter(|p| p.starts_with("/f (conflicting edit "))
         .cloned()
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
@@ -660,7 +660,10 @@ async fn a_pending_edit_of_a_file_changed_since_becomes_a_conflict_copy() {
     assert!(report.uploaded.is_empty() && report.kept.is_empty());
     assert_eq!(report.conflicts.len(), 1);
     let conflict = &report.conflicts[0];
-    assert!(conflict.starts_with("/d/f (conflicted copy "), "{conflict}");
+    assert!(
+        conflict.starts_with("/d/f (conflicting edit "),
+        "{conflict}"
+    );
     // Never overwritten.
     assert_eq!(remote.data("/d/f").unwrap(), b"theirs");
     assert_eq!(remote.data(conflict).unwrap(), b"mine");

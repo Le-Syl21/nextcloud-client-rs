@@ -116,6 +116,18 @@ pub fn make_conflict_file_name(fname: &str, mtime: i64, user: &str) -> String {
     out
 }
 
+/// The name `ncsync mount` gives to an edit that lost a race with the
+/// server. Not in the official client: every sync client skips the names of
+/// `make_conflict_file_name` (`is_conflict_file`), because their copies stay
+/// on one computer; this one is on the server and has to reach them all.
+pub fn make_conflicting_edit_file_name(fname: &str, mtime: i64) -> String {
+    let pos = conflict_tag_position(fname);
+    let marker = format!(" (conflicting edit {})", local_conflict_timestamp(mtime));
+    let mut out = fname.to_owned();
+    out.insert_str(pos, &marker);
+    out
+}
+
 /// `Utility::makeCaseClashConflictFileName`.
 pub fn make_case_clash_conflict_file_name(fname: &str, mtime: i64) -> String {
     let pos = conflict_tag_position(fname);
@@ -256,6 +268,11 @@ mod tests {
         assert!(n.starts_with("foo.bar/file (conflicted copy "));
         let n = make_conflict_file_name("noext", 0, "");
         assert!(n.starts_with("noext (conflicted copy "));
+        assert!(nc_journal::utility::is_conflict_file(&n));
+        // The name of the mount is one the sync clients do not skip.
+        let n = make_conflicting_edit_file_name("a/b.txt", 0);
+        assert!(n.starts_with("a/b (conflicting edit ") && n.ends_with(").txt"));
+        assert!(!nc_journal::utility::is_conflict_file(&n));
         let n = make_case_clash_conflict_file_name("A/x.y.z", 0);
         assert!(n.starts_with("A/x.y (case clash from "));
         assert!(n.ends_with(").z"));

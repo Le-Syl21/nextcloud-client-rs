@@ -139,7 +139,7 @@ no_upload_folders() {
 # conflict_copy_of STEM: the href of the conflict copy of STEM.ext
 conflict_copy_of() {
     curl -s "${auth[@]}" -X PROPFIND -H 'Depth: 1' "$dav/mounttest/" \
-        | grep -o "<d:href>[^<]*/$1%20[^<]*conflicted[^<]*" | sed 's/<d:href>//' | head -1 || true
+        | grep -o "<d:href>[^<]*/$1%20[^<]*conflicting[^<]*" | sed 's/<d:href>//' | head -1 || true
 }
 has_conflict_copy() { [[ -n "$(conflict_copy_of "$1")" ]]; }
 # server_has PATH CONTENT
@@ -264,7 +264,7 @@ copy="$(conflict_copy_of conflict-big)"
 [[ -n "$copy" ]] || fail "no conflict copy of conflict-big.bin"
 echo "   conflict copy: $(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1]))' "$copy")"
 cmp -s "$run/out/conflict-big-mine.bin" <(curl -s "${auth[@]}" "$url$copy") || fail "chunked conflict copy content"
-grep -q "conflict-big (conflicted copy [^)]*).bin in 3 chunk(s)" "$run/mount.log" || fail "conflict copy not chunked"
+grep -q "conflict-big (conflicting edit [^)]*).bin in 3 chunk(s)" "$run/mount.log" || fail "conflict copy not chunked"
 no_upload_folders || fail "upload folders left on the server after the 412"
 
 echo "8. edits a killed mount could not upload are sent by the next mount"

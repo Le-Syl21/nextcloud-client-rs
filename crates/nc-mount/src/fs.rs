@@ -16,7 +16,8 @@
 //!   (closed) or synced, with `If-Match` on the etag it started from. When
 //!   the server has another version by then, the edit is uploaded as a
 //!   conflict copy next to the file instead: the server's version is never
-//!   overwritten.
+//!   overwritten. The copy's name is not the one of the sync's own conflict
+//!   copies, which the sync clients skip, so that it reaches them too.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Seek as _;
@@ -1425,8 +1426,10 @@ impl MountFs {
     ) -> FsResult<()> {
         let parent = node.parent;
         let parent_rel = self.table().rel_path(parent).ok_or(FsError::NotFound)?;
-        let name =
-            nc_sync::utility::make_conflict_file_name(&node.name, unix_secs(SystemTime::now()), "");
+        let name = nc_sync::utility::make_conflicting_edit_file_name(
+            &node.name,
+            unix_secs(SystemTime::now()),
+        );
         let parent_path = self.remote_path(&parent_rel);
         let path = join(&parent_path, &name);
         let r = self
@@ -1914,10 +1917,9 @@ impl MountFs {
             if result.as_ref().is_err_and(|e| e.status == 412) {
                 conflict = true;
                 let (parent, name) = edit.path.rsplit_once('/').unwrap_or(("", &edit.path));
-                let name = nc_sync::utility::make_conflict_file_name(
+                let name = nc_sync::utility::make_conflicting_edit_file_name(
                     name,
                     unix_secs(SystemTime::now()),
-                    "",
                 );
                 let path = join(if parent.is_empty() { "/" } else { parent }, &name);
                 result = self
