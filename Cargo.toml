@@ -43,7 +43,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "fs", "io-util"] }
 tokio-util = "0.7.19"
 futures-util = "0.3.34"
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 base64 = "0.23.1"
 uuid = { version = "1.27.0", features = ["v4"] }
 jiff = "1.0.3"
