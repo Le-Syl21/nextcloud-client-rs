@@ -8,6 +8,7 @@
 // `FakeWebSocketServer` is a real websocket server on 127.0.0.1 (an
 // ephemeral port instead of upstream's fixed 12345, so that the tests can
 // run in parallel), plus a `wss` variant with a self-signed certificate.
+// It does not answer pings (see `serve_connection`).
 // `CredentialsStub` is not needed: `nc_dav::Credentials` is plain data.
 // `QSignalSpy` is `SignalSpy`, on the broadcast channels of the signals.
 
@@ -424,6 +425,7 @@ async fn serve_connection(
 ) {
     let (commands, mut commands_rx) = mpsc::unbounded_channel();
     let socket = ServerSocket { id, commands };
+    let mut reading = true;
     loop {
         tokio::select! {
             command = commands_rx.recv() => match command {
@@ -436,11 +438,21 @@ async fn serve_connection(
                 // websocket closing handshake.
                 Some(SocketCommand::Abort) | None => return,
             },
-            message = ws.next() => match message {
+            message = ws.next(), if reading => match message {
                 // processTextMessageInternal()
                 Some(Ok(Message::Text(text))) => {
                     let _ = tx.send((socket.clone(), text.as_str().to_owned()));
                 }
+                // Adapted: a ping gets no pong. Upstream's test makes the
+                // ping time out with a ping interval of zero: a zero `QTimer`
+                // fires on the next pass of the event loop, always before
+                // the pong of `QWebSocketServer` can come back. A Tokio
+                // timer fires on its next millisecond, and the pong of this
+                // server comes back sooner, so the ping would only time out
+                // by chance. tungstenite writes the pong it has queued with
+                // its next read or write: the connection stays open, but
+                // what the client sends is not read any more.
+                Some(Ok(Message::Ping(_))) => reading = false,
                 Some(Ok(_)) => {}
                 // socketDisconnected()
                 Some(Err(_)) | None => return,
